@@ -1,4 +1,4 @@
-# WASM DOM Rendering, Hydration & Dev-Server (`lumen-web`)
+# WASM, Hydration, `lumen-cli` & Size Optimization (`lumen-web`)
 
 `lumen-web` mounts or hydrates a `View` once inside an owned `Scope`, binding one `Effect` per reactive node or attribute. Dropping the returned `Mount` disposes the root `Scope` and removes all effects, DOM event listeners, portals, and `NodeRef` handles.
 
@@ -25,7 +25,7 @@
   - `<dialog>` with `BoundBool` `"open"` syncs via `showModal()` / `close()`.
   - `<a data-lumen-link>` (from `lumen::router::link` / `nav_link`) automatically calls `prevent_default()` on click.
 
-## Dev-Server (`scripts/dev_server.py`)
+## Rust CLI (`lumen-cli`) & Dev-Server
 
 Requires `wasm32-unknown-unknown` target and `wasm-bindgen-cli`:
 
@@ -33,15 +33,16 @@ Requires `wasm32-unknown-unknown` target and `wasm-bindgen-cli`:
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli
 
-# POSIX
-./scripts/dev.sh --example todo-app --port 8080
+# Built-in zero-dependency Rust CLI (new / dev / build):
+cargo run -p lumen-cli -- new my-app
+cargo run -p lumen-cli -- dev --example todo-app --port 8080
+cargo run -p lumen-cli -- build --example demo --release
 
-# Windows PowerShell
-.\scripts\dev.ps1 -Example todo-app -Port 8080
+# Or run the fullstack SSR + Hydration showcase:
+cargo run -p lumen-cli -- build --example fullstack-app --release
+cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 ```
 
-Options:
-- `--example <name>` (`-Example` in PowerShell): directory under `examples/` (default `todo-app`).
-- `--port <n>` (`-Port`): localhost port (default `8080`).
-- `--release` (`-Release`): builds with `--release` and runs `wasm-opt -Oz` automatically if present on `PATH`.
-- Serves `target/dist-<example>` with `application/wasm` MIME type, SPA fallback to `index.html`, and auto-reload via `/__lumen_version`.
+Passing `--release` uses `[profile.wasm-release]` (`opt-level = "z"`, `lto = true`, `strip = true`, `panic = "abort"` — shrinking `lumen_demo_bg.wasm` to **87,341 bytes raw / 32,482 bytes gzip**) and automatically runs `wasm-opt -Oz` when installed on `PATH`.
+
+The standalone Python wrapper (`scripts/dev_server.py`, `scripts/dev.ps1`, `scripts/dev.sh`) remains available with the same `--example`, `--port`, and `--release` flags.

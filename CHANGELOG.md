@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`add_guard`, `add_route_guard`, `try_navigate` with redirect loop
   detection), and SPA UI helpers (`link`, `nav_link`, `router_view`,
   `attach_popstate`).
+- `lumen-cli`: zero-dependency Rust CLI (`lumen new`, `lumen dev`, `lumen build`).
+- `[profile.wasm-release]` in root `Cargo.toml` (`opt-level = "z"`, `lto = true`,
+  `strip = true`), reducing `lumen_demo_bg.wasm` to ~85 KiB raw / ~32 KiB gzip.
+- `examples/fullstack-app`: fullstack SSR HTTP server + WASM cursor `hydrate()`
+  showcase combining `Scope` context, auth route guard, `Resource` + `suspense`,
+  `for_each`, `Portal` modal, `NodeRef`, and DE/EN `lumen-i18n`.
 - `scripts/dev_server.py`, `scripts/dev.ps1`, `scripts/dev.sh`: WASM dev
   server with auto-rebuild, live reload, and optional `wasm-opt -Oz`.
 - `lumen-i18n` added to the root workspace and re-exported as `lumen::i18n`,

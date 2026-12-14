@@ -98,8 +98,15 @@ Serve the demo in a real browser (requires the
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli   # once
-./scripts/dev.sh --example todo-app --port 8080   # auto-rebuild + live reload
-# Windows PowerShell: .\scripts\dev.ps1 -Example todo-app -Port 8080
+cargo run -p lumen-cli -- dev --example todo-app --port 8080   # auto-rebuild + live reload
+cargo run -p lumen-cli -- build --example demo --release       # ~85 KiB raw / ~32 KiB gzip WASM
+```
+
+Or run the fullstack SSR + Hydration app (`examples/fullstack-app`):
+
+```sh
+cargo run -p lumen-cli -- build --example fullstack-app --release
+cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 ```
 
 ## Workspace layout
@@ -112,9 +119,11 @@ cargo install wasm-bindgen-cli   # once
 | `lumen-web` | WASM DOM renderer (native builds use SSR) |
 | `lumen-router` | Routing, params, query strings, SPA outlets |
 | `lumen-i18n` | Localization primitives |
+| `lumen-cli` | Zero-dependency Rust CLI (`lumen new`, `lumen dev`, `lumen build`) |
 | `lumen` | Facade re-exporting the crates above |
 | `examples/demo` | Counter demo (native SSR + WASM) |
-| `examples/todo-app` | Todo demo with two-way bound input |
+| `examples/todo-app` | Todo demo with two-way bound input & keyed list |
+| `examples/fullstack-app` | Fullstack SSR HTTP server + WASM cursor `hydrate()`, Context, Auth-Guard, Resource, Portal |
 
 ## Status
 
