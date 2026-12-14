@@ -182,6 +182,8 @@ enum AttrKind {
     StaticEmpty,
     Expr(TokenStream),
     ClassExpr(TokenStream),
+    BindValue,
+    BindChecked,
 }
 
 enum Node {
@@ -200,6 +202,8 @@ enum Node {
         on_keydown: Option<TokenStream>,
         on_blur: Option<TokenStream>,
         on_focus: Option<TokenStream>,
+        bind_value: Option<TokenStream>,
+        bind_checked: Option<TokenStream>,
         children: Vec<Node>,
     },
     Component {
@@ -434,6 +438,9 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
     let mut on_keydown: Option<TokenStream> = None;
     let mut on_blur: Option<TokenStream> = None;
     let mut on_focus: Option<TokenStream> = None;
+    let mut bind_value: Option<TokenStream> = None;
+    let mut bind_checked: Option<TokenStream> = None;
+    let mut literal_type: Option<String> = None;
     let mut seen: Vec<String> = Vec::new();
 
     // Parse attributes until '>' or '/>'
@@ -524,6 +531,84 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
             continue;
         }
 
+        // Two-way binding `bind:value={sig}` / `bind:checked={sig}`
+        if attr_name == "bind" && c.peek_punct(':') {
+            c.next(); // ':'
+            let (bind_name, bind_span) = parse_name(c)?;
+            if !c.peek_punct('=') {
+                return Err(compile_error(
+                    c.cur_span(),
+                    "expected `={signal}` after `bind:` name",
+                ));
+            }
+            c.next(); // '='
+            let expr = match c.next() {
+                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+                    if g.stream().is_empty() {
+                        return Err(compile_error(g.span(), "empty `{}` expression in `bind:`"));
+                    }
+                    g.stream()
+                }
+                other => {
+                    let span = other.map_or(bind_span, |t| t.span());
+                    return Err(compile_error(span, "expected `{signal}` after `=`"));
+                }
+            };
+            match bind_name.as_str() {
+                "value" => {
+                    if tag != "input" && tag != "textarea" {
+                        return Err(compile_error(
+                            bind_span,
+                            &format!(
+                                "`bind:value` is only supported on `<input>` and `<textarea>`, not `<{tag}>`"
+                            ),
+                        ));
+                    }
+                    check_seen(
+                        &mut seen,
+                        "value".to_string(),
+                        bind_span,
+                        format!("duplicate attribute `value` on `<{tag}>`"),
+                    )?;
+                    bind_value = Some(expr);
+                    attrs.push(AttrItem {
+                        name: "value".to_string(),
+                        value: AttrKind::BindValue,
+                    });
+                }
+                "checked" => {
+                    if tag != "input" {
+                        return Err(compile_error(
+                            bind_span,
+                            &format!(
+                                "`bind:checked` is only supported on `<input type=\"checkbox\">`, not `<{tag}>`"
+                            ),
+                        ));
+                    }
+                    check_seen(
+                        &mut seen,
+                        "checked".to_string(),
+                        bind_span,
+                        format!("duplicate attribute `checked` on `<{tag}>`"),
+                    )?;
+                    bind_checked = Some(expr);
+                    attrs.push(AttrItem {
+                        name: "checked".to_string(),
+                        value: AttrKind::BindChecked,
+                    });
+                }
+                other => {
+                    return Err(compile_error(
+                        bind_span,
+                        &format!(
+                            "unknown binding `bind:{other}`; supported bindings are `bind:value` and `bind:checked`"
+                        ),
+                    ));
+                }
+            }
+            continue;
+        }
+
         // Event handler `on:click={...}`
         if attr_name == "on" && c.peek_punct(':') {
             c.next(); // ':'
@@ -605,6 +690,9 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
             c.next(); // '='
             match c.next() {
                 Some(TokenTree::Literal(lit)) if is_string_literal(&lit) => {
+                    if attr_name == "type" {
+                        literal_type = Some(lit.to_string());
+                    }
                     if attr_name == "class" {
                         class_lits.push(lit);
                     } else {
@@ -678,6 +766,21 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
         }
     };
 
+    if bind_checked.is_some() {
+        if let Some(ty) = &literal_type {
+            let ty_value = ty
+                .trim_start_matches('r')
+                .trim_start_matches('#')
+                .trim_matches('"');
+            if ty_value != "checkbox" {
+                return Err(compile_error(
+                    tag_span,
+                    "`bind:checked` is only supported on `<input type=\"checkbox\">`",
+                ));
+            }
+        }
+    }
+
     if !self_closing && is_void_tag(&tag) {
         let empty_close = c.peek_punct('<')
             && c.peek_punct_at(1, '/')
@@ -736,6 +839,13 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
         children
     };
 
+    if tag == "textarea" && bind_value.is_some() && !children.is_empty() {
+        return Err(compile_error(
+            tag_span,
+            "`<textarea bind:value>` takes its content from the signal: remove the children",
+        ));
+    }
+
     Ok(Node::Element {
         tag,
         attrs,
@@ -751,6 +861,8 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
         on_keydown,
         on_blur,
         on_focus,
+        bind_value,
+        bind_checked,
         children,
     })
 }
@@ -919,6 +1031,27 @@ fn emit_option_rc(opt: Option<TokenStream>) -> TokenStream {
     }
 }
 
+fn emit_view_convert_call(
+    krate: &[TokenTree],
+    fn_name: &str,
+    args: Vec<TokenStream>,
+) -> TokenStream {
+    let mut out = Vec::new();
+    push_path(&mut out, krate, "__view_convert");
+    out.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+    out.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+    out.push(TokenTree::Ident(Ident::new(fn_name, Span::call_site())));
+    let mut joined = Vec::new();
+    for (i, a) in args.into_iter().enumerate() {
+        if i > 0 {
+            joined.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+        }
+        joined.extend(a);
+    }
+    out.push(paren(joined.into_iter().collect()));
+    out.into_iter().collect()
+}
+
 fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
     let s = Span::call_site();
     match node {
@@ -986,8 +1119,13 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
             on_keydown,
             on_blur,
             on_focus,
+            bind_value,
+            bind_checked,
             children,
         } => {
+            let mixed = Span::mixed_site();
+            let bind_value_local = Ident::new("__lumen_bind_value", mixed);
+            let bind_checked_local = Ident::new("__lumen_bind_checked", mixed);
             let has_class_expr = attrs
                 .iter()
                 .any(|a| matches!(a.value, AttrKind::ClassExpr(_)));
@@ -1041,6 +1179,24 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
                             4,
                             expr,
                         ));
+                    }
+                    AttrKind::BindValue => {
+                        push_path(&mut pair, krate, "AttrValue");
+                        pair.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+                        pair.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+                        pair.push(TokenTree::Ident(Ident::new("Bound", s)));
+                        pair.push(paren(TokenStream::from(TokenTree::Ident(
+                            bind_value_local.clone(),
+                        ))));
+                    }
+                    AttrKind::BindChecked => {
+                        push_path(&mut pair, krate, "AttrValue");
+                        pair.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+                        pair.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+                        pair.push(TokenTree::Ident(Ident::new("BoundBool", s)));
+                        pair.push(paren(TokenStream::from(TokenTree::Ident(
+                            bind_checked_local.clone(),
+                        ))));
                     }
                     AttrKind::ClassExpr(expr) => {
                         let wrap =
@@ -1106,6 +1262,43 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
                 .map(|ch| emit_node(krate, ch))
                 .collect();
 
+            let on_input = match (bind_value.is_some(), on_input) {
+                (true, Some(user)) => Some(emit_view_convert_call(
+                    krate,
+                    "bind_value_with",
+                    vec![
+                        TokenStream::from(TokenTree::Ident(bind_value_local.clone())),
+                        user,
+                    ],
+                )),
+                (true, None) => Some(emit_view_convert_call(
+                    krate,
+                    "bind_value",
+                    vec![TokenStream::from(TokenTree::Ident(
+                        bind_value_local.clone(),
+                    ))],
+                )),
+                (false, user) => user,
+            };
+            let on_change = match (bind_checked.is_some(), on_change) {
+                (true, Some(user)) => Some(emit_view_convert_call(
+                    krate,
+                    "bind_checked_with",
+                    vec![
+                        TokenStream::from(TokenTree::Ident(bind_checked_local.clone())),
+                        user,
+                    ],
+                )),
+                (true, None) => Some(emit_view_convert_call(
+                    krate,
+                    "bind_checked",
+                    vec![TokenStream::from(TokenTree::Ident(
+                        bind_checked_local.clone(),
+                    ))],
+                )),
+                (false, user) => user,
+            };
+
             let mut fields = Vec::new();
             let push_field = |fields: &mut Vec<TokenTree>, name: &str, val: TokenStream| {
                 fields.push(TokenTree::Ident(Ident::new(name, s)));
@@ -1122,9 +1315,20 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
             push_field(&mut fields, "node_ref", emit_option_direct(node_ref));
             push_field(&mut fields, "on_mount", emit_option_rc(on_mount));
             push_field(&mut fields, "on_click", emit_option_rc(on_click));
-            push_field(&mut fields, "on_input", emit_option_rc(on_input));
+            // Bind helpers already return `Rc<dyn Fn(String)>`: no extra wrap.
+            let on_input_field = if bind_value.is_some() {
+                emit_option_direct(on_input)
+            } else {
+                emit_option_rc(on_input)
+            };
+            let on_change_field = if bind_checked.is_some() {
+                emit_option_direct(on_change)
+            } else {
+                emit_option_rc(on_change)
+            };
+            push_field(&mut fields, "on_input", on_input_field);
             push_field(&mut fields, "on_submit", emit_option_rc(on_submit));
-            push_field(&mut fields, "on_change", emit_option_rc(on_change));
+            push_field(&mut fields, "on_change", on_change_field);
             push_field(&mut fields, "on_keydown", emit_option_rc(on_keydown));
             push_field(&mut fields, "on_blur", emit_option_rc(on_blur));
             push_field(&mut fields, "on_focus", emit_option_rc(on_focus));
@@ -1139,7 +1343,36 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
             out.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
             out.push(TokenTree::Ident(Ident::new("Element", s)));
             out.push(paren(el_struct.into_iter().collect()));
-            out.into_iter().collect()
+            let element_ts: TokenStream = out.into_iter().collect();
+            if bind_value.is_some() || bind_checked.is_some() {
+                let mut block = Vec::new();
+                if let Some(expr) = bind_value {
+                    block.push(TokenTree::Ident(Ident::new("let", s)));
+                    block.push(TokenTree::Ident(bind_value_local));
+                    block.push(TokenTree::Punct(Punct::new('=', Spacing::Alone)));
+                    block.extend(emit_view_convert_call(
+                        krate,
+                        "bind_value_signal",
+                        vec![expr],
+                    ));
+                    block.push(TokenTree::Punct(Punct::new(';', Spacing::Alone)));
+                }
+                if let Some(expr) = bind_checked {
+                    block.push(TokenTree::Ident(Ident::new("let", s)));
+                    block.push(TokenTree::Ident(bind_checked_local));
+                    block.push(TokenTree::Punct(Punct::new('=', Spacing::Alone)));
+                    block.extend(emit_view_convert_call(
+                        krate,
+                        "bind_checked_signal",
+                        vec![expr],
+                    ));
+                    block.push(TokenTree::Punct(Punct::new(';', Spacing::Alone)));
+                }
+                block.extend(element_ts);
+                TokenStream::from(brace(block.into_iter().collect()))
+            } else {
+                element_ts
+            }
         }
     }
 }

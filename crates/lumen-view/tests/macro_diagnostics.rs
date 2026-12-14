@@ -61,6 +61,51 @@ const CASES: &[(&str, &str, &str)] = &[
         r##"view! { <p title={vec![1u8]}></p> }"##,
         "__lumen_into_attr",
     ),
+    (
+        "bind_value_tag",
+        r##"{ let s = lumen_core::signal(String::new()); view! { <section bind:value={s}></section> } }"##,
+        "`bind:value` is only supported on `<input>` and `<textarea>`, not `<section>`",
+    ),
+    (
+        "bind_checked_tag",
+        r##"{ let s = lumen_core::signal(false); view! { <div bind:checked={s}></div> } }"##,
+        "`bind:checked` is only supported on `<input type=\"checkbox\">`, not `<div>`",
+    ),
+    (
+        "bind_checked_radio",
+        r##"{ let s = lumen_core::signal(false); view! { <input type="radio" bind:checked={s} /> } }"##,
+        "`bind:checked` is only supported on `<input type=\"checkbox\">`",
+    ),
+    (
+        "bind_unknown",
+        r##"{ let s = lumen_core::signal(false); view! { <input bind:open={s} /> } }"##,
+        "unknown binding `bind:open`; supported bindings are `bind:value` and `bind:checked`",
+    ),
+    (
+        "bind_textarea_children",
+        r##"{ let s = lumen_core::signal(String::new()); view! { <textarea bind:value={s}>"x"</textarea> } }"##,
+        "`<textarea bind:value>` takes its content from the signal: remove the children",
+    ),
+    (
+        "bind_value_dup",
+        r##"{ let s = lumen_core::signal(String::new()); view! { <input value="x" bind:value={s} /> } }"##,
+        "duplicate attribute `value` on `<input>`",
+    ),
+    (
+        "bind_missing_value",
+        r##"view! { <input bind:value /> }"##,
+        "expected `={signal}` after `bind:` name",
+    ),
+    (
+        "bind_literal_value",
+        r##"view! { <input bind:value="x" /> }"##,
+        "expected `{signal}` after `=`",
+    ),
+    (
+        "bind_value_wrong_type",
+        r##"{ let s = lumen_core::signal(0i32); view! { <input bind:value={s} /> } }"##,
+        "mismatched types",
+    ),
 ];
 
 #[test]
