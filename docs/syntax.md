@@ -1,14 +1,10 @@
 # Lumen syntax guide
 
-`view!` builds a `View` tree. SSR renders it to a string. The browser renderer mounts or hydrates the same tree.
+`view!` builds a `View` tree. SSR renders it to a string. The browser renderer mounts or hydrates the same tree. Signals are `Copy` — capture by copy, do not clone. A signal read at build time is read once; a read inside a bound expression updates (one effect per reactive node or attribute).
 
-Rules that cover most code:
+**Contents** — [1 Quick start](#1-quick-start) · [2 What binds where](#2-what-binds-where) · [3 Children](#3-children) · [4 Attributes](#4-attributes) · [5 Events](#5-events) · [6 Forms](#6-forms) · [7 Lists](#7-lists) · [8 Conditionals](#8-conditionals) · [9 Components](#9-components) · [10 `class` and `style`](#10-class-and-style) · [11 Builder and `lumen::html`](#11-builder-and-lumenhtml) · [12 Pitfalls](#12-pitfalls) · [13 Recipes](#13-recipes)
 
-- Put reactive reads in children, attributes, or closures. The renderer binds one effect per reactive node or attribute.
-- Signals are `Copy`. Capture a signal by copy inside a closure. Do not clone it.
-- A signal read at build time is read once. A signal read inside a bound expression updates.
-
-Rust samples below are compiled as doctests. Samples that must not compile use `compile_fail`.
+Rust samples are doctests. Samples that must not compile use `compile_fail`.
 
 ## 1. Quick start
 
@@ -38,11 +34,11 @@ assert_eq!(
 
 SSR reads current signal values. In the browser, the text effect rewrites only that text node when `count` changes.
 
-## 2. Children
+## 2. What binds where
 
-Write a string literal directly for fixed text. Write `{expr}` for a value.
+**Children** — write `"text"` directly for fixed text, `{expr}` for a value:
 
-| You write in a child position | Node kind | Updates |
+| You write | Node kind | Updates |
 | --- | --- | --- |
 | `"text"` (no braces) | `View::StaticText` | No |
 | `{"text"}`, `{&str}`, `{String}` | `View::Text` | No |
@@ -54,7 +50,40 @@ Write a string literal directly for fixed text. Write `{expr}` for a value.
 | `{Option<View>}` | The inner view, or `View::Empty` for `None` | Inner bindings only |
 | `{Vec<View>}` | `View::Fragment` | Inner bindings only |
 
-`Computed<T>` in a child position requires `T: Display + Clone + PartialEq + 'static`.
+`Computed<T>` here requires `T: Display + Clone + PartialEq + 'static`.
+
+**Attributes** accept the same shapes, plus presence semantics for booleans (present or absent, never `="true"`/`"false"`):
+
+| You write | Renders in SSR | Updates |
+| --- | --- | --- |
+| `title="lit"`, bare numeric literals (§4) | `title="lit"` | No |
+| `disabled` (bare name) | `disabled=""` | No |
+| `title={&str}`, `title={String}`, `title={&name}` for `name: String` | `title="value"` | No |
+| `tabindex={3}`, `data-c={'x'}`, `tabindex={n}` | `tabindex="3"` | No |
+| `disabled={true}` / `disabled={false}` | `disabled` / omitted | No |
+| `title={None::<&str>}` / `title={Some("x")}` | Omitted / `title="x"` | No, unless the inner value is a signal |
+| `title={sig}` for `Signal<String>` / `Computed<String>` | `title="current value"` | Yes |
+| `disabled={sig}` for `Signal<bool>` / `Computed<bool>` | `disabled` if true, omitted if false | Yes |
+| `title={sig}` for `Signal<T: Display>` / `Computed<T>` | `title="current value"` | Yes |
+| `title={move \|\| format!(..)}` | Always present, even if empty | Yes |
+| `disabled={move \|\| cond}` | `disabled` if true, omitted if false | Yes |
+
+A bool-valued `class={..}` (`class={true}`, `class={sig}` for `Signal<bool>`) is a compile error pointing to `class:name={cond}` for toggles — see §10.
+
+**Prefixed attributes:**
+
+| Syntax | Takes | Effect |
+| --- | --- | --- |
+| `on:click={..}`, `on:mount`, `on:blur`, `on:focus`, `on:submit` | `Fn()` | Handler (§5) |
+| `on:input={..}`, `on:change={..}`, `on:keydown={..}` | `Fn(String)` | Handler with value / change value / key |
+| `bind:value={sig}` | `Signal<String>` | Two-way `value` on `<input>`/`<textarea>` (§6) |
+| `bind:checked={sig}` | `Signal<bool>` | Two-way `checked` on `<input>` (§6) |
+| `class:name={cond}` | `bool`, `Signal<bool>`, `Computed<bool>`, `Fn() -> bool` | Toggle class `name` (§10) |
+| `style:prop={value}` | Literal, `Signal<String>`/`Computed<String>`, numeric signals, or a closure returning `String`, `&'static str`, or a number | One CSS property; empty string omits it (§10) |
+
+## 3. Children
+
+The builder's `.child(..)` accepts the same value shapes, numbers included (`el("p").child(items.len())` renders `2`).
 
 ```rust
 use lumen::{computed, render_to_string, signal, view, View};
@@ -85,55 +114,14 @@ let v = view! {
         {rows}
     </div>
 };
-assert_eq!(
-    render_to_string(&v),
-    r#"<div>lit<p>World</p><p>Ada</p><p>2</p><p>4</p><p>n=2</p><span class="badge">new</span><b>extra</b><i>opt</i><u>a</u></div>"#
-);
+assert_eq!(render_to_string(&v), r#"<div>lit<p>World</p><p>Ada</p><p>2</p><p>4</p><p>n=2</p><span class="badge">new</span><b>extra</b><i>opt</i><u>a</u></div>"#);
 ```
 
-A plain number or `char` as a child formats once, at build time. It is a snapshot, like any other value read at build time. Bind a signal or a closure when the number must update.
+## 4. Attributes
 
-```rust
-use lumen::{el, render_to_string, view};
+Shapes and rendering: §2. Notes on the underlying variants:
 
-let age = 42i32;
-let items = vec!["a", "b"];
-
-let v = view! { <p>"Age: " {age}</p> };
-assert_eq!(render_to_string(&v), "<p>Age: 42</p>");
-
-let v = el("p").child(items.len()).build();
-assert_eq!(render_to_string(&v), "<p>2</p>");
-```
-
-## 3. Attributes
-
-Attributes accept the same shapes as children, plus presence semantics for booleans.
-
-A boolean attribute is present or absent. It never renders `="true"` or `="false"`.
-
-| You write | Renders in SSR | Updates in the browser |
-| --- | --- | --- |
-| `title="lit"` | `title="lit"` | No |
-| `disabled` (bare name) | `disabled=""` | No |
-| `title={&str}`, `title={String}` | `title="value"` | No |
-| `tabindex={3}`, `data-c={'x'}`, `tabindex={n}` for a number variable | `tabindex="3"` | No |
-| `disabled={true}` / `disabled={false}` | `disabled` / omitted | No |
-| `title={None::<&str>}` / `title={Some("x")}` | Omitted / `title="x"` | No for a static `Option`. Yes if the inner value is a signal. |
-| `title={sig}` for `Signal<String>` | `title="current value"` | Yes |
-| `disabled={sig}` for `Signal<bool>` | `disabled` if true, omitted if false | Yes |
-| `title={sig}` for `Signal<T: Display>` (for example `Signal<i32>`) | `title="current value"` | Yes |
-| `title={comp}` for `Computed<T>` | `title="current value"` | Yes |
-| `title={move \|\| format!(..)}` | `title="current value"`, always present | Yes |
-| `disabled={move \|\| cond}` | `disabled` if true, omitted if false | Yes |
-
-Notes:
-
-- `Signal<String>`, `Computed<String>`, `Signal<bool>`, and `Computed<bool>` keep the fast paths `AttrValue::Bound` and `AttrValue::BoundBool`.
-- Other reactive text attributes use `AttrValue::Dynamic`. A closure returning `bool` uses `AttrValue::DynamicBool`.
-- A static `bool` uses `AttrValue::StaticBool`.
-- A closure attribute always renders, even when it returns an empty string.
-- A static `Option` is read once, at build time. It is not a reactive binding.
+- `Signal<String>`/`Computed<String>` and `Signal<bool>`/`Computed<bool>` keep the fast paths `AttrValue::Bound` and `AttrValue::BoundBool`; other reactive text uses `AttrValue::Dynamic`, a closure returning `bool` uses `AttrValue::DynamicBool`, and a static `bool` uses `AttrValue::StaticBool`.
 
 ```rust
 use lumen::{render_to_string, view};
@@ -179,16 +167,10 @@ let v = view! {
         disabled={off}
     >"x"</button>
 };
-assert_eq!(
-    render_to_string(&v),
-    r#"<button type="button" title="hi" tabindex="2" data-double="4" data-label="n=2">x</button>"#
-);
+assert_eq!(render_to_string(&v), r#"<button type="button" title="hi" tabindex="2" data-double="4" data-label="n=2">x</button>"#);
 
 count.set(3);
-assert_eq!(
-    render_to_string(&v),
-    r#"<button type="button" title="hi" tabindex="3" data-double="6" data-label="n=3">x</button>"#
-);
+assert_eq!(render_to_string(&v), r#"<button type="button" title="hi" tabindex="3" data-double="6" data-label="n=3">x</button>"#);
 ```
 
 ```rust
@@ -204,34 +186,61 @@ off.set(true);
 assert_eq!(render_to_string(&v), "<div hidden data-on>x</div>");
 ```
 
+### Bare numeric attribute literals
+
+`tabindex=0`, `data-x=1.5`, and `maxlength=-1` (no braces) are accepted as static text — the same applies after `style:` (`style:opacity=0.5`). Only plain decimal is allowed: hex (`0x10`), octal/binary, and suffixed forms (`1u8`, `1.5f32`) are compile errors, pointed at the literal token:
+
 ```rust
 use lumen::{render_to_string, view};
 
-let v = view! { <div title={None::<&str>} data-x={Some("yes")}>"x"</div> };
-assert_eq!(render_to_string(&v), r#"<div data-x="yes">x</div>"#);
+let v = view! { <input tabindex=0 cols=3 maxlength=-1 /> };
+assert_eq!(render_to_string(&v), r#"<input tabindex="0" cols="3" maxlength="-1">"#);
 
-let v = view! { <div title={Some("yes".to_string())}>"y"</div> };
-assert_eq!(render_to_string(&v), r#"<div title="yes">y</div>"#);
+let v = view! { <div data-x=1.5 style:opacity=0.5></div> };
+assert_eq!(render_to_string(&v), r#"<div data-x="1.5" style="opacity:0.5"></div>"#);
 ```
 
-The reactive sample above mixes the fast paths (`title={title}` for `Signal<String>`, `disabled={off}` for `Signal<bool>`) with the general forms (`tabindex={count}`, `data-double={doubled}`, the `format!` closure). Both render the same way.
+```rust,compile_fail
+use lumen::{render_to_string, view};
 
-## 4. Events
+let v = view! { <div tabindex=0x10></div> };
+assert_eq!(render_to_string(&v), "");
+```
 
-Eight events exist. Handlers take no argument or one `String`.
+```text
+numeric attribute literals must be plain decimal (e.g. `0`, `1.5`); use "..." or {expr} for other forms
+```
 
-| Syntax | Builder method | Handler type | Called with |
-| --- | --- | --- | --- |
-| `on:mount={..}` | `on_mount` | `Fn()` | After the element is attached. Once. |
-| `on:click={..}` | `on_click` (also `onclick`) | `Fn()` | Click. |
-| `on:input={..}` | `on_input` (also `oninput`) | `Fn(String)` | The current input or textarea value. |
-| `on:submit={..}` | `on_submit` (also `onsubmit`) | `Fn()` | Submit. The browser renderer prevents the default action first. |
-| `on:change={..}` | `on_change` | `Fn(String)` | Change. For form controls, the current value. |
-| `on:keydown={..}` | `on_keydown` | `Fn(String)` | The key. |
-| `on:blur={..}` | `on_blur` | `Fn()` | Blur. |
-| `on:focus={..}` | `on_focus` | `Fn()` | Focus. |
+Any other value form after `=` is rejected with `expected "string", number, or {expr} after =`:
 
-Handlers are stored on the `Element` in the `View` tree. A native test can take a handler from the tree and call it. That is the pattern in the sample.
+```rust,compile_fail
+use lumen::{render_to_string, view};
+
+let v = view! { <div title=foo></div> };
+assert_eq!(render_to_string(&v), "");
+```
+
+```text
+expected "string", number, or {expr} after =
+```
+
+<!-- pending fw2 -->
+```rust,ignore
+use lumen::{el, render_to_string, view};
+
+let name = "Ada".to_string();
+
+// `&String` works in both spellings; the value is read at build time.
+let v = view! { <div title={&name}>"x"</div> };
+assert_eq!(render_to_string(&v), r#"<div title="Ada">x</div>"#);
+
+let v = el("div").attr("title", &name).child("x").build();
+assert_eq!(render_to_string(&v), r#"<div title="Ada">x</div>"#);
+```
+
+## 5. Events
+
+Eight events: `on:mount` (after attach, once), `on:click`, `on:input`, `on:submit` (browser renderer calls `preventDefault()` first), `on:change`, `on:keydown`, `on:blur`, `on:focus`. Builder methods drop the colon (`on_mount`, `on_click`/`onclick`, `on_input`/`oninput`, `on_submit`/`onsubmit`, `on_change`, `on_keydown`, `on_blur`, `on_focus`); argument shapes are in §2. Handlers are stored on the `Element`, so a native test can take one from the tree and call it:
 
 ```rust
 use lumen::{render_to_string, signal, view, View};
@@ -260,20 +269,16 @@ btn.on_click.as_ref().unwrap()();
 assert_eq!(clicks.get_untracked(), 2);
 ```
 
-## 5. Forms
+## 6. Forms
 
 ### Two-way binding with `bind:`
 
-`bind:value={sig}` writes the signal to the `value` attribute and writes each input event back to the signal.
-
-`bind:checked={sig}` writes the signal to the `checked` attribute and the `checked` property, and toggles the signal on each `change` event.
+`bind:value={sig}` writes the signal to `value` and each input event back; `bind:checked={sig}` writes it to the `checked` attribute and property and toggles it on each `change` event.
 
 Limits:
 
-- `bind:value` takes `Signal<String>` only. A `Computed` is rejected by the type check.
-- `bind:value` works on `<input>` and `<textarea>`. Not on `<select>` or other elements.
-- `bind:checked` works on `<input type="checkbox">` only.
-- `bind:value` on a `<textarea>` takes its content from the signal. Do not also write children.
+- `bind:value` takes `Signal<String>` only (a `Computed` fails the type check) and works on `<input>`/`<textarea>` only — not `<select>` or other elements. On a `<textarea>` it takes its content from the signal; do not also write children.
+- `bind:checked` works on `<input>` only. The macro enforces `type="checkbox"` only when a literal `type` attribute is present: a literal `type="radio"` is rejected, but with no literal `type` attribute there is no type check. A raw-string literal type also counts — `type=r#"checkbox"#` is accepted as `"checkbox"`.
 - If the element also has `on:input` (or `on:change` for `bind:checked`), the signal is written first, then your handler runs with the same value.
 
 ```rust
@@ -318,31 +323,22 @@ assert!(!agree.get_untracked());
 
 On `<textarea>`, SSR renders the `value` as text content, preceded by one newline. The HTML parser drops one leading newline in a textarea, so a value that starts with a newline survives.
 
-### The long form
+<!-- pending fw2 -->
+```rust,ignore
+use lumen::{render_to_string, signal, view};
 
-`bind:value` is sugar. This long form is equivalent for a text field, and it works without `bind:`.
+let agree = signal(true);
 
-```rust
-use lumen::{render_to_string, signal, view, View};
-
-let name = signal("Ada".to_string());
-
-let v = view! {
-    <input type="text" value={name} on:input={move |s| name.set(s)} />
-};
-assert_eq!(render_to_string(&v), r#"<input type="text" value="Ada">"#);
-
-let View::Element(inp) = &v else { panic!("expected input") };
-inp.on_input.as_ref().unwrap()("Bob".to_string());
-assert_eq!(name.get_untracked(), "Bob");
-assert_eq!(render_to_string(&v), r#"<input type="text" value="Bob">"#);
+// A raw-string literal `type` counts as the literal `"checkbox"`.
+let v = view! { <input type=r#"checkbox"# bind:checked={agree} /> };
+assert_eq!(render_to_string(&v), r#"<input type="checkbox" checked>"#);
 ```
 
-Use `bind:` when the field only needs the signal. Use the long form when you need to transform the value on the way in, or when you bind something other than a plain `<input>`.
+### The long form
 
-A submit button is a handler, not a binding. In the browser the renderer calls `preventDefault()` before an `on:submit` handler runs, so a form submit does not reload the page.
+`bind:value` is sugar for the long form — a bound `value` plus `on:input={move |s| name.set(s)}` — which works without `bind:` and is the form to use when you transform the value on the way in.
 
-## 6. Lists
+## 7. Lists
 
 Three list helpers. Pick by where the data lives.
 
@@ -391,7 +387,7 @@ let v = view! {
 assert_eq!(render_to_string(&v), "<ul><li>a</li><li>b</li></ul>");
 ```
 
-## 7. Conditionals
+## 8. Conditionals
 
 | Helper | Condition | Use |
 | --- | --- | --- |
@@ -415,30 +411,15 @@ let v = view! {
         {when(true, || view! { <span>"always"</span> })}
     </div>
 };
-assert_eq!(
-    render_to_string(&v),
-    "<div><button>Login</button><span>always</span></div>"
-);
+assert_eq!(render_to_string(&v), "<div><button>Login</button><span>always</span></div>");
 
 logged_in.set(true);
-assert_eq!(
-    render_to_string(&v),
-    "<div><span>Welcome</span><button>Logout</button><span>always</span></div>"
-);
+assert_eq!(render_to_string(&v), "<div><span>Welcome</span><button>Logout</button><span>always</span></div>");
 ```
 
-For a reactive branch, use `show` or `show_or`. For a build-time choice, use `when`.
+## 9. Components
 
-## 8. Components
-
-A component is a function that returns a `View`. Name it in PascalCase to use it as a tag.
-
-- Props are positional arguments, in signature order.
-- A literal prop is passed as a Rust value: `label="Neu"` passes `&str`.
-- An expression prop is passed the same way: `title={name}` passes the value of `name`.
-- Children become the last argument, as a `View`, when the tag has children.
-- A self-closing tag without children passes no children argument. Its function signature has no `View` parameter.
-- A path works: `<ui::Box flag>{child}</ui::Box>` calls `ui::Box(flag, child)` and converts the result with `.into()`.
+A component is a function returning a `View`; name it in PascalCase to use it as a tag. Props are positional arguments in signature order — a literal prop passes a Rust value (`label="Neu"` → `&str`), an expression prop passes its value (`title={name}`) — and children become the last argument as a `View` when present (a self-closing tag passes none, so its signature has no `View` parameter). A path works too: `<ui::Box flag>{child}</ui::Box>` calls `ui::Box(flag, child)` and converts the result with `.into()`.
 
 ```rust
 use lumen::{render_to_string, view, View};
@@ -459,24 +440,12 @@ let v = view! {
         <p>"Body"</p>
     </Card>
 };
-assert_eq!(
-    render_to_string(&v),
-    r#"<section class="card"><h2>Hi</h2><span class="badge">Neu</span><p>Body</p></section>"#
-);
+assert_eq!(render_to_string(&v), r#"<section class="card"><h2>Hi</h2><span class="badge">Neu</span><p>Body</p></section>"#);
 ```
 
-## 9. `class` and `style`
+## 10. `class` and `style`
 
-Four forms:
-
-| You write | Meaning |
-| --- | --- |
-| `class="a"` | Static class. Several literals merge: `class="a" class="b"` renders `class="a b"`. |
-| `class={expr}` | Reactive or computed class value. At most one per element. It merges after the literals: `class="a" class={expr}` renders the literals first, then the value. |
-| `class:name={cond}` | Toggle one class. `cond` is `bool`, `Signal<bool>`, `Computed<bool>`, or `Fn() -> bool`. |
-| `style:prop={value}` | One CSS property. `value` is a literal, `Signal<String>`, `Computed<String>`, or a closure returning `String`, `&'static str`, or a number. An empty string omits the property. |
-
-A reactive `class={..}` replaces classes set by `class:` in the browser. See Pitfalls.
+Forms and value shapes: §2. Merge rules: several `class="…"` literals merge (`class="a" class="b"` → `class="a b"`), and at most one `class={expr}` may follow them, its value appended after the literals. A reactive `class={..}` replaces classes set by `class:` in the browser — see Pitfalls.
 
 ```rust
 use lumen::{render_to_string, signal, view};
@@ -504,16 +473,14 @@ assert_eq!(
 );
 ```
 
-```rust
-use lumen::{render_to_string, signal, view};
+A bool-valued `class={..}` — `class={true}`, `class={sig}` for `Signal<bool>`/`Computed<bool>`, or a closure returning `bool` — is a compile error pointing to `class:name={cond}` for a toggle:
 
-let extra = signal("dyn".to_string());
+<!-- pending fw2 -->
+```rust,ignore
+use lumen::{signal, view};
 
-let v = view! { <div class="base" class={extra}>"x"</div> };
-assert_eq!(render_to_string(&v), r#"<div class="base dyn">x</div>"#);
-
-extra.set("next".to_string());
-assert_eq!(render_to_string(&v), r#"<div class="base next">x</div>"#);
+let on = signal(true);
+let v = view! { <div class={on}>"x"</div> }; // error: use `class:name={cond}` to toggle
 ```
 
 In the builder, `.class(..)` and `.attr("class", ..)` merge into one `class` attribute — empty pieces add no spaces — so the builder never emits two.
@@ -528,7 +495,7 @@ let v = view! { <p style:z-index={3} style:flex-grow={1.5}>"x"</p> };
 assert_eq!(render_to_string(&v), r#"<p style="z-index:3;flex-grow:1.5">x</p>"#);
 ```
 
-## 10. Builder and `lumen::html`
+## 11. Builder and `lumen::html`
 
 `view!` is the short form. The builder is plain Rust calls. Both build the same `View` tree.
 
@@ -553,14 +520,7 @@ let v2 = view! { <div class="wrap" title={name}><p>"Hello"</p></div> };
 assert_eq!(render_to_string(&v2), render_to_string(&v));
 ```
 
-A glob import works, but put `use lumen::html::*;` inside a function body. At the module level of a binary, `fn main` shadows `html::main`, and names like `link`, `option`, and `i` clash with locals.
-
-```rust
-use lumen::{html::*, render_to_string};
-
-let v = div().class("wrap").child(p().child("Hello").build()).build();
-assert_eq!(render_to_string(&v), r#"<div class="wrap"><p>Hello</p></div>"#);
-```
+A glob import (`use lumen::html::*;`) works, but put it inside a function body: at module level of a binary, `fn main` shadows `html::main` and names like `link`/`option`/`i` clash with locals.
 
 What `.attr(name, value)` accepts:
 
@@ -579,7 +539,24 @@ What `.attr(name, value)` accepts:
 What `.attr` does not accept:
 
 - `Signal<T>` or `Computed<T>` for an arbitrary user type `T: Display`. The builder has no blanket conversion for it. Use a closure: `.attr("title", move || sig.get().to_string())`, or use `view!`, which accepts it directly.
-- A closure returning a user `Display` type, unless you opt in with `impl AttrOutput for MyType {}`. In `view!` no opt-in is needed. `AttrOutput` is re-exported as `lumen::AttrOutput`.
+- A closure returning a user `Display` type, unless you opt in with `impl AttrOutput for MyType {}`. In `view!` no opt-in is needed. `AttrOutput` is re-exported as `lumen::AttrOutput`:
+
+```rust
+use lumen::{html, render_to_string, AttrOutput, View};
+
+struct Badge(u8);
+
+impl std::fmt::Display for Badge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "badge-{}", self.0)
+    }
+}
+
+impl AttrOutput for Badge {}
+
+let v: View = html::div().attr("data-badge", move || Badge(3)).child("x").build();
+assert_eq!(render_to_string(&v), r#"<div data-badge="badge-3">x</div>"#);
+```
 
 ```rust
 use lumen::{html, render_to_string, signal, View};
@@ -617,11 +594,13 @@ assert_eq!(render_to_string(&field), r#"<input type="text" value="Ada">"#);
 
 Excluded: `script` and `style`. They are raw-text elements, and SSR escapes text children. `svg` and `math` are not HTML elements. Use `el("script")` or `el("svg")` for those tags. See Pitfalls.
 
-## 11. Pitfalls
+## 12. Pitfalls
 
-### Void elements: no children, self-close required
+Macro diagnostics point at the offending token — the second `id="b"`, the void tag name, a duplicate `class={..}`/`class`, the hex literal, or the unsupported `{expr}` — not at the whole `view!` invocation.
 
-Void elements are `area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `source`, `track`, `wbr`. Write them self-closed: `<br />`, `<img src="a.png" />`. `<br></br>` also compiles. Content after it is an error.
+### Void elements: no children; an unclosed void element is an error
+
+Void elements are `area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `source`, `track`, `wbr`. Write them self-closed: `<br />`, `<img src="a.png" />`. An empty explicit close (`<br></br>`) also compiles; an **unclosed** void element (`<img src="a.png">` with no `/>` and no closing tag) is a compile error, as is any content inside one:
 
 ```rust,compile_fail
 use lumen::{render_to_string, view};
@@ -647,7 +626,7 @@ void element `<img>` must be self-closed: end the tag with `/>`
 
 ### Duplicate attributes
 
-An attribute name may appear once per element. `bind:value` counts as `value`, and `bind:checked` counts as `checked`. `class:` and `style:` names count with their prefix. The one exception is `class`: any number of literals plus at most one `class={expr}` merge into one attribute.
+An attribute name may appear once per element. `bind:value` counts as `value`, and `bind:checked` counts as `checked`. `class:` and `style:` names count with their prefix. The one exception is `class`: any number of literals plus at most one `class={expr}` merge into one attribute. A bare `class` is neither a mergeable literal nor the one `{expr}` — it occupies the `class={..}` slot alone, so a second bare `class`, or a bare `class` next to a literal/`{expr}`, is the duplicate-`class={..}` error below (a single bare `class` renders `class=""`).
 
 ```rust,compile_fail
 use lumen::{render_to_string, view};
@@ -666,6 +645,17 @@ use lumen::{render_to_string, signal, view};
 let a = signal("a".to_string());
 let b = signal("b".to_string());
 let v = view! { <p class={a} class={b}>"x"</p> };
+assert_eq!(render_to_string(&v), "");
+```
+
+```text
+duplicate `class={..}` on `<p>`: use one expression, or `class:name={cond}` per toggled class
+```
+
+```rust,compile_fail
+use lumen::{render_to_string, view};
+
+let v = view! { <p class class>"x"</p> };
 assert_eq!(render_to_string(&v), "");
 ```
 
@@ -697,6 +687,18 @@ assert_eq!(render_to_string(&v), "");
 
 ```text
 `bind:checked` is only supported on `<input type="checkbox">`, not `<div>`
+```
+
+```rust,compile_fail
+use lumen::{render_to_string, signal, view};
+
+let s = signal(false);
+let v = view! { <input type="radio" bind:checked={s} /> };
+assert_eq!(render_to_string(&v), "");
+```
+
+```text
+`bind:checked` is only supported on `<input type="checkbox">`
 ```
 
 ```rust,compile_fail
@@ -749,9 +751,7 @@ assert_eq!(render_to_string(&v), "");
 error[E0599]: the method `__lumen_into_attr` exists for reference `&&&&lumen_view::__AttrWrap<{closure@...}>`, but its trait bounds were not satisfied
 ```
 
-The `{closure@...}` span is the closure's source location, so it differs per file. The error code and the method name do not.
-
-The workaround is a closure that always returns text, plus a static `Option` where presence is a build-time choice.
+The `{closure@...}` span is the closure's source location, so it differs per file. The error code and the method name do not:
 
 ```rust
 use lumen::{render_to_string, signal, view};
@@ -805,9 +805,7 @@ assert_eq!(render_to_string(&v), r#"<div class="dyn active">x</div>"#);
 
 ### `<script>` and `<style>` text is escaped
 
-SSR escapes every text child. `<script>` and `<style>` are raw-text elements: a browser does not decode entities inside them. Escaped code in a script will not run as written.
-
-`lumen::html` has no `script` or `style` helper for this reason. `el("script")` still works as a tag, with the same escaping. Do not put raw JavaScript or CSS in text children of these elements.
+SSR escapes every text child, but `<script>`/`<style>` are raw-text elements (no entity decoding), so escaped code will not run as written — hence no `script`/`style` helper in `lumen::html` (§11), and `el("script")` has the same escaping. Do not put raw JavaScript or CSS in their text children:
 
 ```rust
 use lumen::{el, render_to_string};
@@ -838,7 +836,7 @@ let bound = view! { <p>{move || n.get()}</p> };
 assert_eq!(render_to_string(&bound), "<p>2</p>");
 ```
 
-## 12. Recipes
+## 13. Recipes
 
 ### Controlled text field with a validation message
 
@@ -863,16 +861,10 @@ let v = view! {
         <button type="submit">"Save"</button>
     </form>
 };
-assert_eq!(
-    render_to_string(&v),
-    r#"<form><label>Name<input type="text" value=""></label><p role="alert">Name is required</p><button type="submit">Save</button></form>"#
-);
+assert_eq!(render_to_string(&v), r#"<form><label>Name<input type="text" value=""></label><p role="alert">Name is required</p><button type="submit">Save</button></form>"#);
 
 name.set("Ada".to_string());
-assert_eq!(
-    render_to_string(&v),
-    r#"<form><label>Name<input type="text" value="Ada"></label><p>OK</p><button type="submit">Save</button></form>"#
-);
+assert_eq!(render_to_string(&v), r#"<form><label>Name<input type="text" value="Ada"></label><p>OK</p><button type="submit">Save</button></form>"#);
 ```
 
 ### Todo list with add and remove

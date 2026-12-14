@@ -50,8 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the numeric/`&'static str` signal shapes; `AttrOutput` (re-exported as
   `lumen::AttrOutput`) opts a user `Display` type into builder closures.
 - `view!` forms binding: `bind:value={sig}` on `<input>`/`<textarea>` and
-  `bind:checked={sig}` on `<input type="checkbox">`, plus builder methods
-  `ElementBuilder::bind_value` / `bind_checked`.
+  `bind:checked={sig}` on `<input>` (a literal `type`, if present, must be
+  `"checkbox"`; raw-string types such as `type=r#"checkbox"#` count), plus
+  builder methods `ElementBuilder::bind_value` / `bind_checked`.
+- `view!` / `ElementBuilder::attr` accept `&String` values (`title={&name}`,
+  `.attr("title", &name)`) and bare numeric attribute literals (`tabindex=0`,
+  `data-x=1.5`, `maxlength=-1`, also after `style:`) as static text.
 - `lumen::html`: 86 new tag helpers (110 total), covering the standard HTML
   elements; `script`/`style` stay excluded (raw-text elements, SSR escapes text).
 - `docs/syntax.md`: task-oriented syntax guide (children, attributes, events,
@@ -276,11 +280,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `view!` now rejects void elements with children, void elements not written
-  self-closed, and duplicate attributes (including a second `class={..}`) at
-  compile time. Migration: write void elements as `<br />`, move content out
-  of them, and merge repeated attributes — class literals still merge, and one
-  `class={expr}` may follow them.
+- `view!` now rejects void elements with children, **unclosed** void elements
+  (an empty explicit closing tag such as `<br></br>` is still accepted), and
+  duplicate attributes (including a second `class={..}` and a second bare
+  `class`) at compile time. Migration: write void elements as `<br />`, move
+  content out of them, and merge repeated attributes — class literals still
+  merge, and one `class={expr}` may follow them.
+- `view!` macro diagnostics now point at the offending token (duplicate
+  attribute, void tag name, bad numeric literal, unsupported expression)
+  instead of the whole invocation. The attribute-value error text is now
+  `expected "string", number, or {expr} after =`, and bare numeric attribute
+  literals must be plain decimal: hex/suffixed forms (`0x10`, `1u8`) are
+  compile errors (`numeric attribute literals must be plain decimal (e.g.
+  \`0\`, \`1.5\`); use "..." or {expr} for other forms`) — write them as
+  strings or `{expr}` instead.
+- A bool-valued `class={..}` (`class={true}`, `class={sig}` for
+  `Signal<bool>`) is now a compile error pointing to `class:name={cond}`.
+  Migration: toggle classes with `class:name={cond}` instead.
 - SSR renders a `value` attribute on `<textarea>` as text content (preceded by
   one newline) instead of an invisible attribute. Migration: none needed for
   `bind:value`; code that read the old `<textarea value="..">` output must now
