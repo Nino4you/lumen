@@ -13,10 +13,10 @@ Prioritäten: **Performance > Lesbarkeit > Design**.
    macht ein explizites Integrations-Ticket danach.
 4. Vor dem Fertigmelden: `cargo test -p <betroffenes-crate>` laufen lassen
    und Ergebnis im Bericht nennen. Fehlschläge ehrlich berichten.
-5. Design: Material 3, Seed `#4F5BD5`. Keine neuen Designsprachen erfinden.
+5. Design-agnostisch: kein eingebautes Design-System/Theme im Framework.
 6. Keine Emojis im Code. Kommentare kurz.
-7. Bestehende öffentliche API (`signal`, `Effect`, `el`, `render_to_string`,
-   `Palette`, `button`, …) nicht umbenennen/entfernen.
+7. Bestehende öffentliche API (`signal`, `Effect`, `el`, `render_to_string`, …)
+   nicht umbenennen/entfernen.
 
 ## Architektur
 

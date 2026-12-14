@@ -6,50 +6,43 @@
 
 Lumen renders your UI once and then updates *only* what changed: fine-grained
 signals instead of a virtual DOM, one effect per text node or attribute,
-Material 3 design out of the box, and the same view tree for server rendering
-and for the browser.
+100% design-agnostic (bring your own CSS, Tailwind, or custom components),
+and the same view tree for server rendering and for the browser.
 
 ```rust
-use lumen::{el, signal, Effect};
+use lumen::{signal, view};
 
 let count = signal(0i64);
-let label = signal("Clicked 0 times".to_string());
 
-// Mirror the counter into the label signal. The renderer binds the
-// label to a single text node, so a click rewrites only that node.
-let _effect = Effect::new({
-    let count = count.clone();
-    let label = label.clone();
-    move || label.set(format!("Clicked {} times", count.get()))
-});
-
-let view = el("main")
-    .child(el("p").child(label).build())
-    .child(
-        el("button")
-            .attr("type", "button")
-            .onclick({
-                let count = count.clone();
-                move || count.update(|n| *n += 1)
-            })
-            .child("Increment")
-            .build(),
-    )
-    .build();
+let ui = view! {
+    <main>
+        <p>{move || format!("Clicked {} times", count.get())}</p>
+        <button type="button" on:click={move || count.update(|n| *n += 1)}>
+            "Increment"
+        </button>
+    </main>
+};
 ```
 
-Components are plain functions returning a view. No macros to learn, no
-component trait, no lifecycle hooks:
+Signals and computeds are `Copy` handles — no `.clone()` noise inside closures, and reactive expressions bind directly inside `view!` without manual mirror effects. Components are plain functions returning a view (and the `el(...)` builder API remains available whenever you prefer pure Rust chaining):
 
 ```rust
-use lumen::material::{app_bar, button, card, ButtonVariant};
-use lumen::{el, View};
+use lumen::{view, View};
+
+#[allow(non_snake_case)]
+fn Card(children: View) -> View {
+    view! { <div class="card">{children}</div> }
+}
 
 fn page() -> View {
-    el("main")
-        .child(app_bar("My App"))
-        .child(card(button("Save", ButtonVariant::Filled, || {})))
-        .build()
+    view! {
+        <main>
+            <header><h1>"My App"</h1></header>
+            <Card>
+                <button type="button">"Save"</button>
+            </Card>
+        </main>
+    }
 }
 ```
 
@@ -62,31 +55,34 @@ fn page() -> View {
   effects run, so an effect never observes a half-updated diamond of
   dependencies. `batch()` coalesces bursts into one run per effect.
 - **Measured, not promised.** A `set()` that reaches one effect costs
-  roughly **50 ns** on a modern ARM core (median over 1M sets, release
-  build). The benchmark ships with the repo:
-  `cargo run -p lumen-core --example bench_signals --release`.
-- **Zero-cost theming.** The Material 3 palette is a static table turned
-  into CSS custom properties — no color math at startup, and switching
-  light/dark is a class swap, not a re-render.
+  roughly **8.4 ns** (`~4.0 ns/set` batched), SSR over 100 dynamic nodes
+  uses **1 allocation**, and router misses do **0 allocations** (release
+  builds). Both benchmark suites ship with the repo:
+  `cargo run -p lumen-core --example bench_signals --release` and
+  `cargo run -p lumen --example bench_all --release`.
+- **Design-agnostic.** No built-in design system or CSS opinionation is
+  forced on your bundle — write plain classes, Tailwind, or CSS variables
+  and attach dynamic `class:active={cond}` / `style:opacity={val}`
+  toggles directly in `view!`.
 
 ## Features
 
-- **Reactivity** — `signal`, `Effect`, `Computed`, `batch()`, plus
-  allocation-free borrowed reads (`with` / `with_untracked`)
-- **Views** — readable builder API, list helper (`each`), text
-  interpolation, conditional rendering, server-side string rendering and
-  a streaming writer — all over one shared view tree
-- **WASM rendering** — mounts once into the browser DOM, then updates
-  individual nodes; event listeners are cleaned up when the mount is dropped
-- **Forms** — two-way bound text fields, validation-friendly error states,
-  submit handling
+- **Reactivity & Data** — `signal`, `Effect`, `Computed`, `batch()`, hierarchical
+  `Scope` (`provide_context` / `use_context`), `create_resource` with stale-write
+  protection + `suspense`, and allocation-free borrowed reads (`with` / `with_untracked`)
+- **Views** — declarative `view!` macro (`class:active={cond}`, `style:opacity={val}`,
+  `ref={node_ref}`, `on:mount={..}`, PascalCase `<Card>...</Card>` syntax, zero-alloc
+  static literals), builder API, `show`/`show_or`, keyed `for_each`/`keyed_list`,
+  `error_boundary`, `portal`, single-alloc SSR string rendering and streaming writer
+- **WASM & Hydration** — `mount` and cursor-based `hydrate` over SSR DOM, fine-grained
+  text/attribute/class/style updates, automatic `Scope` listener & portal cleanup
+- **Forms** — two-way bound text fields, text areas, selects, validation error states,
+  submit/change/keydown/blur/focus handling
 - **Routing** — path patterns with `:params` and `*wildcards`, specificity
   priority (static > param > wildcard), percent-decoding, query parsing,
-  typed params, history integration
-- **Material 3** — all 33 color roles generated with `SchemeTonalSpot`
-  from seed `#4F5BD5`, light and dark, plus components: buttons, cards,
-  chips, switches, checkboxes, lists, dialogs, snackbars, layout pieces
-  and more
+  typed params, SPA `link` / `nav_link` / `router_view` / `attach_popstate`
+- **Design-agnostic** — pure semantic HTML/SVG with fine-grained `class:` and
+  `style:` bindings; bring any CSS framework or component library
 - **i18n** — a small, dependency-free localization crate (`lumen-i18n`)
 
 ## Quick start
@@ -102,7 +98,8 @@ Serve the demo in a real browser (requires the
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli   # once
-./scripts/serve-demo.sh          # http://localhost:8080
+./scripts/dev.sh --example todo-app --port 8080   # auto-rebuild + live reload
+# Windows PowerShell: .\scripts\dev.ps1 -Example todo-app -Port 8080
 ```
 
 ## Workspace layout
@@ -110,30 +107,22 @@ cargo install wasm-bindgen-cli   # once
 | Crate | Contents |
 |---|---|
 | `lumen-core` | Signals, effects, computed values, batching |
+| `lumen-macros` | Zero-dependency declarative `view!` proc-macro |
 | `lumen-view` | View tree, builders, server rendering |
 | `lumen-web` | WASM DOM renderer (native builds use SSR) |
-| `lumen-router` | Routing, params, query strings |
-| `lumen-material` | Material 3 tokens and components |
+| `lumen-router` | Routing, params, query strings, SPA outlets |
 | `lumen-i18n` | Localization primitives |
 | `lumen` | Facade re-exporting the crates above |
 | `examples/demo` | Counter demo (native SSR + WASM) |
 | `examples/todo-app` | Todo demo with two-way bound input |
 
-## Design
-
-Colors follow [Material 3](https://m3.material.io): a single seed color
-(`#4F5BD5`) generates the full tonal palette for light and dark schemes.
-Components style themselves exclusively through CSS custom properties
-(`var(--md-primary)` and friends), so restyling an app — or offering a
-dark-mode toggle — never touches component code.
-
 ## Status
 
-Lumen is at **0.1.0**: the core (signals, rendering, routing, Material 3,
-forms) is tested and builds for both native and `wasm32-unknown-unknown`,
-but APIs may still change between 0.x releases. Known limitations and
-the planned roadmap live in [`docs/`](docs/), starting with
-[the roadmap](docs/ROADMAP_100.md) and the
+Lumen is at **0.1.0**: the core (signals, contexts, resources, `view!`,
+SSR, hydration, routing, forms) is tested and builds for both native and
+`wasm32-unknown-unknown`, but APIs may still change between 0.x releases.
+Known limitations and the planned roadmap live in [`docs/`](docs/),
+starting with [the roadmap](docs/ROADMAP_100.md) and the
 [performance budget](docs/perf-budget.md) every change is measured
 against.
 
