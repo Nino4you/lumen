@@ -42,12 +42,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lumen-i18n` added to the root workspace and re-exported as `lumen::i18n`,
   plus workspace publish metadata and per-crate `README.md` files.
 
-- `lumen-view`: new attribute value kinds in `view!` and `ElementBuilder::attr` —
-  `AttrValue::Dynamic` (closures, `Signal<T: Display>`, `Computed<T: Display>`),
-  `AttrValue::DynamicBool` (closures returning `bool`), `AttrValue::StaticBool`
-  (static `bool`, presence semantics), and `Option<A>` for any accepted `A`.
-  Additive `From` impls cover `bool`, numbers, `char`, `Option<A>`, closures, and
-  the numeric/`&'static str` signal shapes; `AttrOutput` (re-exported as
+- `lumen-view`: new attribute value kinds — `AttrValue::Dynamic` (closures,
+  `Signal<T: Display>`, `Computed<T: Display>`), `AttrValue::DynamicBool`
+  (closures returning `bool`), `AttrValue::StaticBool` (static `bool`, presence
+  semantics), and `Option<A>` for any accepted `A`. `view!` attributes accept
+  `Signal<T: Display>` and `Computed<T: Display>` directly; `ElementBuilder::attr`
+  accepts `&str`/`String`/`&String`, numbers/`char`, `bool`, `Option<A>`,
+  `Signal<String>`/`Signal<bool>`, `Computed<String>`/`Computed<bool>`,
+  numeric/`&'static str` signal shapes, and closures whose output implements
+  `AttrOutput` — numeric or other `Display` `Signal<T>`/`Computed<T>` beyond
+  those shapes are accepted only via `view!` or a closure. Additive `From` impls
+  cover `bool`, numbers, `char`, `&String`, `Option<A>`, closures, and the
+  numeric/`&'static str` signal shapes; `AttrOutput` (re-exported as
   `lumen::AttrOutput`) opts a user `Display` type into builder closures.
 - `view!` forms binding: `bind:value={sig}` on `<input>`/`<textarea>` and
   `bind:checked={sig}` on `<input>` (a literal `type`, if present, must be
@@ -280,6 +286,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Compatibility: `AttrValue` gained three variants (`Dynamic`, `DynamicBool`,
+  `StaticBool`), so downstream exhaustive `match`es on it need new arms.
 - `view!` now rejects void elements with children, **unclosed** void elements
   (an empty explicit closing tag such as `<br></br>` is still accepted), and
   duplicate attributes (including a second `class={..}` and a second bare
@@ -309,6 +317,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Dynamic `class={..}` / `style={..}` attribute updates in `lumen-web` now
+  preserve `class:` toggles and `style:` props (`DynClassState` /
+  `DynStyleState`): after writing the whole attribute, currently active toggles
+  and non-empty style props are re-applied.
 - Diamond dependencies are now glitch-free (`lumen-core`):
   computeds settle immediately during propagation while leaf effects
   are queued (deduped) and flushed only once after propagation

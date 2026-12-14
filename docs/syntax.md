@@ -443,7 +443,7 @@ assert_eq!(render_to_string(&v), r#"<section class="card"><h2>Hi</h2><span class
 
 ## 10. `class` and `style`
 
-Forms and value shapes: §2. Merge rules: several `class="…"` literals merge (`class="a" class="b"` → `class="a b"`), and at most one `class={expr}` may follow them, its value appended after the literals. A reactive `class={..}` replaces classes set by `class:` in the browser — see Pitfalls.
+Forms and value shapes: §2. Merge rules: several `class="…"` literals merge (`class="a" class="b"` → `class="a b"`), and at most one `class={expr}` may follow them, its value appended after the literals. In the browser, a dynamic `class={..}` write replaces the whole `class` attribute and a dynamic `style={..}` write replaces the whole `style` attribute, but `lumen-web` re-applies the current `class:` toggles and `style:` props after each such update — the two forms compose (see Pitfalls).
 
 ```rust
 use lumen::{render_to_string, signal, view};
@@ -791,9 +791,9 @@ open.set(false);
 assert_eq!(render_to_string(&v), r#"<div aria-hidden="false">x</div>"#);
 ```
 
-### A reactive `class={..}` replaces `class:` toggles in the browser
+### Reactive `class={..}` and `style={..}` preserve `class:` toggles and `style:` props in the browser
 
-SSR merges a reactive `class={..}` value with `class:` toggles into one attribute. The browser effect for a reactive `class={..}` writes the whole `class` attribute, so it overwrites the toggles that `class:name={cond}` set. Do not mix the two forms on one element. Use one reactive `class={..}` expression that computes the full class string, or use only `class:` toggles.
+SSR merges a reactive `class={..}` value with `class:` toggles into one attribute, and merges a reactive `style={..}` value with `style:` props into one `style` attribute. In the browser, setting a dynamic `class` or `style` attribute replaces the whole attribute, but `lumen-web` tracks the active `class:` toggles and `style:` props (`DynClassState` / `DynStyleState`) and re-applies the current ones after every dynamic attribute update. Both forms therefore compose: the reactive expression supplies the base value and the toggles/props remain applied. The same applies to a dynamic `style={..}` with `style:prop={val}` props; empty toggle/prop values are not re-applied.
 
 ```rust
 use lumen::{render_to_string, signal, view};
@@ -803,7 +803,11 @@ let active = signal(true);
 
 let v = view! { <div class={extra} class:active={active}>"x"</div> };
 assert_eq!(render_to_string(&v), r#"<div class="dyn active">x</div>"#);
+extra.set("next".to_string());
+assert_eq!(render_to_string(&v), r#"<div class="next active">x</div>"#);
 ```
+
+In the browser, updating `extra` rewrites the base `class` and then re-applies the current `active` toggle, so the element ends up with both the new value and `active` while the toggle is true, and with just the new value once it is false.
 
 ### `<script>` and `<style>` text is escaped
 
