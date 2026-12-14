@@ -4,8 +4,8 @@
 
 use lumen_core::signal;
 use lumen_view::{
-    __view_convert, el, render_into_buf, render_to_string, render_to_writer, AttrValue, Element,
-    View,
+    __view_convert, el, render_into_buf, render_to_string, render_to_writer, view, AttrValue,
+    Element, View,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,6 +15,73 @@ fn elem(v: &View) -> &Element {
         panic!("expected element view");
     };
     e
+}
+
+#[test]
+fn bind_value_renders_and_writes_back() {
+    let draft = signal("Ada".to_string());
+    let v = view! { <input type="text" bind:value={draft} /> };
+    assert_eq!(render_to_string(&v), r#"<input type="text" value="Ada">"#);
+    let e = elem(&v);
+    assert_eq!(e.attrs[1].0, "value");
+    assert!(matches!(e.attrs[1].1, AttrValue::Bound(_)));
+    e.on_input.as_ref().expect("on_input")("Bob".to_string());
+    assert_eq!(draft.get_untracked(), "Bob");
+    assert_eq!(render_to_string(&v), r#"<input type="text" value="Bob">"#);
+}
+
+#[test]
+fn bind_value_composes_with_on_input() {
+    let draft = signal("Ada".to_string());
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&log);
+    let v = view! { <input bind:value={draft} on:input={move |s| sink.borrow_mut().push((s.len(), draft.get_untracked()))} /> };
+    elem(&v).on_input.as_ref().expect("on_input")("abc".to_string());
+    assert_eq!(*log.borrow(), vec![(3, "abc".to_string())]);
+}
+
+#[test]
+fn bind_checked_toggles_signal() {
+    let done = signal(false);
+    let v = view! { <input type="checkbox" bind:checked={done} /> };
+    assert_eq!(render_to_string(&v), r#"<input type="checkbox">"#);
+    elem(&v).on_change.as_ref().expect("on_change")("on".to_string());
+    assert_eq!(render_to_string(&v), r#"<input type="checkbox" checked>"#);
+    elem(&v).on_change.as_ref().expect("on_change")("on".to_string());
+    assert_eq!(render_to_string(&v), r#"<input type="checkbox">"#);
+}
+
+#[test]
+fn bind_checked_composes_with_on_change() {
+    let done = signal(false);
+    let seen = signal(false);
+    let v = view! { <input type="checkbox" bind:checked={done} on:change={move |_| seen.set(done.get_untracked())} /> };
+    elem(&v).on_change.as_ref().expect("on_change")("on".to_string());
+    assert!(done.get_untracked());
+    assert!(seen.get_untracked());
+}
+
+#[test]
+fn nested_bound_inputs_stay_separate() {
+    let a = signal("a".to_string());
+    let b = signal("b".to_string());
+    let v = view! { <label><input bind:value={a} /><span><input bind:value={b} /></span></label> };
+    assert_eq!(
+        render_to_string(&v),
+        r#"<label><input value="a"><span><input value="b"></span></label>"#
+    );
+    let View::Element(label) = &v else {
+        panic!("expected element view");
+    };
+    let View::Element(span) = &label.children[1] else {
+        panic!("expected element view");
+    };
+    let View::Element(inner) = &span.children[0] else {
+        panic!("expected element view");
+    };
+    inner.on_input.as_ref().expect("on_input")("z".to_string());
+    assert_eq!(a.get_untracked(), "a");
+    assert_eq!(b.get_untracked(), "z");
 }
 
 #[test]
@@ -104,6 +171,16 @@ fn textarea_value_renders_as_content() {
     let v = el("textarea").bind_value(s).build();
     assert_eq!(render_to_string(&v), "<textarea>\na&lt;b</textarea>");
     assert!(matches!(elem(&v).attrs[0].1, AttrValue::Bound(_)));
+
+    // The macro form renders identically (and through all renderers).
+    let v = view! { <textarea bind:value={s}></textarea> };
+    assert_eq!(render_to_string(&v), "<textarea>\na&lt;b</textarea>");
+    let mut buf = Vec::new();
+    render_to_writer(&v, &mut buf).expect("writer");
+    assert_eq!(buf, render_to_string(&v).as_bytes());
+    let mut sbuf = String::new();
+    render_into_buf(&v, &mut sbuf);
+    assert_eq!(sbuf, render_to_string(&v));
 
     // render_to_writer and render_into_buf agree with render_to_string.
     let expected = render_to_string(&v);

@@ -53,8 +53,7 @@ pub fn app() -> (View, Signal<Vec<Todo>>) {
                 <input
                     type="text"
                     placeholder="Neue Aufgabe..."
-                    value={draft}
-                    on:input={move |s| draft.set(s)}
+                    bind:value={draft}
                 />
                 <button type="submit" class="btn-primary">"Hinzufügen"</button>
             </form>
