@@ -46,6 +46,7 @@ Write a string literal directly for fixed text. Write `{expr}` for a value.
 | --- | --- | --- |
 | `"text"` (no braces) | `View::StaticText` | No |
 | `{"text"}`, `{&str}`, `{String}` | `View::Text` | No |
+| `{age}` for `age: i32`, other numbers, `char` | `View::Text`, formatted once at build | No |
 | `{Signal<String>}`, `{Computed<String>}` | `View::Dynamic` | Yes |
 | `{Signal<T: Display>}`, `{Computed<T>}` | `View::DynamicText` | Yes |
 | `{move \|\| expr}` where `expr: Display` | `View::DynamicText` | Yes, when a read signal changes |
@@ -88,6 +89,22 @@ assert_eq!(
     render_to_string(&v),
     r#"<div>lit<p>World</p><p>Ada</p><p>2</p><p>4</p><p>n=2</p><span class="badge">new</span><b>extra</b><i>opt</i><u>a</u></div>"#
 );
+```
+
+A plain number or `char` as a child formats once, at build time. It is a snapshot, like any other value read at build time. Bind a signal or a closure when the number must update.
+
+<!-- pending: numeric child values (fix in progress) -->
+```rust,ignore
+use lumen::{el, render_to_string, view};
+
+let age = 42i32;
+let items = vec!["a", "b"];
+
+let v = view! { <p>"Age: " {age}</p> };
+assert_eq!(render_to_string(&v), "<p>Age: 42</p>");
+
+let v = el("p").child(items.len()).build();
+assert_eq!(render_to_string(&v), "<p>2</p>");
 ```
 
 ## 3. Attributes
@@ -260,8 +277,7 @@ Limits:
 - `bind:value` on a `<textarea>` takes its content from the signal. Do not also write children.
 - If the element also has `on:input` (or `on:change` for `bind:checked`), the signal is written first, then your handler runs with the same value.
 
-<!-- pending: Task 5 -->
-```rust,ignore
+```rust
 use lumen::{render_to_string, signal, view, View};
 
 let name = signal("Ada".to_string());
@@ -278,8 +294,7 @@ assert_eq!(name.get_untracked(), "Bob");
 assert_eq!(seen.get_untracked(), "Bob");
 ```
 
-<!-- pending: Task 5 (bind), Task 1 (textarea SSR value rule) -->
-```rust,ignore
+```rust
 use lumen::{render_to_string, signal, view, View};
 
 let bio = signal("hi".to_string());
@@ -527,6 +542,15 @@ let v2 = view! { <div class="wrap" title={name}><p>"Hello"</p></div> };
 assert_eq!(render_to_string(&v2), render_to_string(&v));
 ```
 
+A glob import works, but put `use lumen::html::*;` inside a function body. At the module level of a binary, `fn main` shadows `html::main`, and names like `link`, `option`, and `i` clash with locals.
+
+```rust
+use lumen::{html::*, render_to_string};
+
+let v = div().class("wrap").child(p().child("Hello").build()).build();
+assert_eq!(render_to_string(&v), r#"<div class="wrap"><p>Hello</p></div>"#);
+```
+
 What `.attr(name, value)` accepts:
 
 | Value passed to `attr` | Variant |
@@ -566,8 +590,7 @@ assert_eq!(
 
 The builder equivalents of `bind:value` and `bind:checked` are `bind_value(sig)` and `bind_checked(sig)`.
 
-<!-- pending: Task 5 (builder bind) -->
-```rust,ignore
+```rust
 use lumen::{html, render_to_string, signal, View};
 
 let name = signal("Ada".to_string());
@@ -641,8 +664,7 @@ duplicate `class={..}` on `<p>`: use one expression, or `class:name={cond}` per 
 
 ### `bind:` on the wrong element or with the wrong type
 
-<!-- pending: Task 5 -->
-```rust,ignore
+```rust,compile_fail
 use lumen::{render_to_string, signal, view};
 
 let s = signal("x".to_string());
@@ -654,8 +676,7 @@ assert_eq!(render_to_string(&v), "");
 `bind:value` is only supported on `<input>` and `<textarea>`, not `<section>`
 ```
 
-<!-- pending: Task 5 -->
-```rust,ignore
+```rust,compile_fail
 use lumen::{render_to_string, signal, view};
 
 let s = signal(false);
@@ -667,8 +688,7 @@ assert_eq!(render_to_string(&v), "");
 `bind:checked` is only supported on `<input type="checkbox">`, not `<div>`
 ```
 
-<!-- pending: Task 5 -->
-```rust,ignore
+```rust,compile_fail
 use lumen::{render_to_string, signal, view};
 
 let s = signal(3i32);
@@ -677,7 +697,7 @@ assert_eq!(render_to_string(&v), "");
 ```
 
 ```text
-mismatched types: expected Signal<String>, found Signal<i32>
+error[E0308]: mismatched types: expected `Signal<String>`, found `Signal<i32>`
 ```
 
 ### Unsupported attribute type
@@ -813,8 +833,7 @@ assert_eq!(render_to_string(&bound), "<p>2</p>");
 
 `bind:value` owns the field. A `Computed` owns the validity. `show_or` renders exactly one branch.
 
-<!-- pending: Task 4 (closure attribute), Task 5 (bind:value) -->
-```rust,ignore
+```rust
 use lumen::{computed, render_to_string, show_or, signal, view};
 
 let name = signal(String::new());
@@ -849,8 +868,7 @@ assert_eq!(
 
 The list is one `Signal<Vec<(u64, String)>>`. `for_each` keys rows by id. The add and remove handlers only mutate the signal. Row identity and per-row effects are preserved across changes.
 
-<!-- pending: Task 5 (bind:value for the draft field) -->
-```rust,ignore
+```rust
 use lumen::{for_each, render_to_string, signal, view};
 
 let draft = signal(String::new());
@@ -871,7 +889,7 @@ let v = view! {
             }}
         >"Add"</button>
         <ul>
-            {for_each(todos, |t| t.0, |t| {
+            {for_each(todos, |t| t.0, move |t| {
                 let id = t.0;
                 view! {
                     <li>
