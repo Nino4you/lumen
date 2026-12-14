@@ -1,65 +1,89 @@
-//! WASM entry: mounts the todo view into `#app`, mirroring the demo
-//! scaffold with the counter replaced by a bound input + add button.
-//! Adding happens on form submit (the submit button or Enter).
+//! WASM entry: mounts the live reactive Todo app into `#app`.
 
 #[cfg(target_arch = "wasm32")]
-use lumen::material::{app_bar, bound_text_field, card, headline, submit_button, ButtonVariant};
-#[cfg(target_arch = "wasm32")]
-use lumen::{each, el, fragment, signal, text, View};
+use lumen::{for_each, show_or, signal, view, View};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
 #[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+struct Todo {
+    id: u64,
+    text: String,
+}
+
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(start)]
 pub fn start() {
+    let next_id = signal(3u64);
     let todos = signal(vec![
-        "Milch kaufen".to_string(),
-        "Lumen-Beispiel lesen".to_string(),
+        Todo {
+            id: 1,
+            text: "Milch kaufen".to_string(),
+        },
+        Todo {
+            id: 2,
+            text: "Lumen-Beispiel lesen".to_string(),
+        },
     ]);
     let draft = signal(String::new());
 
-    // Honest snapshot, as in `main.rs`: the list below is rendered
-    // once from the current todos. Submitting appends to the signal
-    // and clears the (live, two-way bound) field, but the new entry
-    // does not appear in the list until a reactive list binding
-    // exists.
-    let snapshot: Vec<(usize, String)> = todos.get_untracked().into_iter().enumerate().collect();
-    let list = each(
-        snapshot,
-        |(_, item)| item.clone(),
-        |(_, item)| card(text(item)),
-    );
-
-    let add = {
-        let (t, d) = (todos.clone(), draft.clone());
-        move || {
-            let next = d.get_untracked().trim().to_string();
-            if !next.is_empty() {
-                t.update(|v| v.push(next));
-                d.set(String::new());
-            }
+    let add = move || {
+        let next = draft.get_untracked().trim().to_string();
+        if !next.is_empty() {
+            let id = next_id.get_untracked();
+            next_id.set(id + 1);
+            todos.update(|v| v.push(Todo { id, text: next }));
+            draft.set(String::new());
         }
     };
 
-    let view: View = fragment([
-        app_bar("Lumen Todo"),
-        el("main")
-            .child(headline("Todos"))
-            .child(
-                el("form")
-                    .onsubmit(add)
-                    .child(bound_text_field("Neue Aufgabe", draft.clone()))
-                    .child(submit_button("Hinzufügen", ButtonVariant::Filled, || {}))
-                    .build(),
-            )
-            .child(list)
-            .build(),
-    ]);
+    let view: View = view! {
+        <header><span>"Lumen Todo"</span></header>
+        <main class="page">
+            <h1>"Todos"</h1>
+            <p class="count">{move || format!("Aufgaben: {}", todos.with(Vec::len))}</p>
+            <form class="todo-form" on:submit={add}>
+                <input
+                    type="text"
+                    placeholder="Neue Aufgabe..."
+                    value={draft}
+                    on:input={move |s| draft.set(s)}
+                />
+                <button type="submit" class="btn-primary">"Hinzufügen"</button>
+            </form>
+            {show_or(
+                move || todos.with(Vec::is_empty),
+                || view! { <p class="empty">"Keine Aufgaben offen."</p> },
+                move || {
+                    view! {
+                        <div class="todo-list">
+                            {for_each(todos, |t| t.id, move |item| {
+                                let id = item.id;
+                                view! {
+                                    <div class="todo-row">
+                                        <span>{item.text}</span>
+                                        <button
+                                            type="button"
+                                            class="btn-ghost"
+                                            on:click={move || todos.update(|v| v.retain(|t| t.id != id))}
+                                        >
+                                            "Löschen"
+                                        </button>
+                                    </div>
+                                }
+                            })}
+                        </div>
+                    }
+                },
+            )}
+        </main>
+    };
     if let Some(window) = web_sys::window() {
         if let Some(doc) = window.document() {
             if let Some(app) = doc.get_element_by_id("app") {
                 let _mount = lumen::mount(&view, &app);
-                std::mem::forget(_mount); // keep bindings alive for page lifetime (scaffold)
+                std::mem::forget(_mount);
             }
         }
     }

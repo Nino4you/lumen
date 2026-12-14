@@ -1,81 +1,97 @@
-//! Todo-App: SSR demo with a signal-bound text field and a todo list.
-//! Native run prints the SSR HTML page; the WASM build mounts a view
-//! with the same bound field into `#app` (see `lib.rs`).
+//! Todo-App: live reactive list + two-way bound input using `view!`,
+//! `for_each`, `show_or`, and `Copy` signals.
 
-use lumen::material::{
-    app_bar, bound_text_field, button, card, headline, ButtonVariant, Palette, Scheme, MATERIAL_CSS,
-};
-use lumen::{each, el, fragment, render_to_string, signal, text, Signal, View};
+use lumen::{for_each, render_to_string, show_or, signal, view, Signal, View};
 
-pub fn app() -> (View, Signal<Vec<String>>) {
+const APP_CSS: &str = "\
+body{font-family:system-ui,sans-serif;margin:0;background:#f7f8fa;color:#18181b}\
+header{padding:.85rem 1.25rem;background:#fff;border-bottom:1px solid #e4e4e7;font-weight:600}\
+.page{max-width:36rem;margin:0 auto;padding:1.5rem 1rem;display:flex;flex-direction:column;gap:1rem}\
+.todo-form{display:flex;gap:.75rem}\
+.todo-form input{flex:1;font:inherit;padding:.6rem .85rem;border:1px solid #d4d4d8;border-radius:.5rem}\
+.todo-list{display:flex;flex-direction:column;gap:.6rem}\
+.todo-row{display:flex;justify-content:space-between;align-items:center;padding:.75rem 1rem;background:#fff;border:1px solid #e4e4e7;border-radius:.65rem}\
+.btn-primary{font:inherit;padding:.6rem 1.1rem;border:none;border-radius:.5rem;background:#18181b;color:#fff;cursor:pointer}\
+.btn-ghost{font:inherit;padding:.4rem .75rem;border:none;border-radius:.4rem;background:transparent;color:#52525b;cursor:pointer}";
+
+#[derive(Clone)]
+pub struct Todo {
+    pub id: u64,
+    pub text: String,
+}
+
+pub fn app() -> (View, Signal<Vec<Todo>>) {
+    let next_id = signal(3u64);
     let todos = signal(vec![
-        "Milch kaufen".to_string(),
-        "Lumen-Beispiel lesen".to_string(),
+        Todo {
+            id: 1,
+            text: "Milch kaufen".to_string(),
+        },
+        Todo {
+            id: 2,
+            text: "Lumen-Beispiel lesen".to_string(),
+        },
     ]);
     let draft = signal(String::new());
 
-    // Honest snapshot: `each` renders the current todos once, at build
-    // time. Later pushes to `todos` do not re-render this list (there
-    // is no reactive list binding yet). The field is bound two-way via
-    // `bound_text_field`, but its `input` events only fire live in the
-    // WASM mount — in this SSR output it shows the signal's value.
-    let snapshot: Vec<(usize, String)> = todos.get_untracked().into_iter().enumerate().collect();
-    let list = each(
-        snapshot,
-        |(_, item)| item.clone(),
-        |(index, item)| {
-            card(fragment([
-                text(item),
-                button("Löschen", ButtonVariant::Text, {
-                    let t = todos.clone();
-                    move || {
-                        t.update(|v| {
-                            if index < v.len() {
-                                v.remove(index);
-                            }
-                        })
-                    }
-                }),
-            ]))
-        },
-    );
+    let add = move || {
+        let next = draft.get_untracked().trim().to_string();
+        if !next.is_empty() {
+            let id = next_id.get_untracked();
+            next_id.set(id + 1);
+            todos.update(|v| v.push(Todo { id, text: next }));
+            draft.set(String::new());
+        }
+    };
 
-    let view = fragment([
-        app_bar("Lumen Todo"),
-        el("main")
-            .attr("class", "page")
-            .child(headline("Todos"))
-            .child(bound_text_field("Neue Aufgabe", draft.clone()))
-            .child(
-                el("p")
-                    .child(text("Klick auf Hinzufügen, um eine Aufgabe hinzuzufügen."))
-                    .build(),
-            )
-            .child(button("Hinzufügen", ButtonVariant::Filled, {
-                let (t, d) = (todos.clone(), draft.clone());
+    let view = view! {
+        <header><span>"Lumen Todo"</span></header>
+        <main class="page">
+            <h1>"Todos"</h1>
+            <p class="count">{move || format!("Aufgaben: {}", todos.with(Vec::len))}</p>
+            <form class="todo-form" on:submit={add}>
+                <input
+                    type="text"
+                    placeholder="Neue Aufgabe..."
+                    value={draft}
+                    on:input={move |s| draft.set(s)}
+                />
+                <button type="submit" class="btn-primary">"Hinzufügen"</button>
+            </form>
+            {show_or(
+                move || todos.with(Vec::is_empty),
+                || view! { <p class="empty">"Keine Aufgaben offen."</p> },
                 move || {
-                    let next = d.get_untracked().trim().to_string();
-                    if !next.is_empty() {
-                        t.update(|v| v.push(next));
-                        d.set(String::new());
+                    view! {
+                        <div class="todo-list">
+                            {for_each(todos, |t| t.id, move |item| {
+                                let id = item.id;
+                                view! {
+                                    <div class="todo-row">
+                                        <span>{item.text}</span>
+                                        <button
+                                            type="button"
+                                            class="btn-ghost"
+                                            on:click={move || todos.update(|v| v.retain(|t| t.id != id))}
+                                        >
+                                            "Löschen"
+                                        </button>
+                                    </div>
+                                }
+                            })}
+                        </div>
                     }
-                }
-            }))
-            .child(list)
-            .build(),
-    ]);
+                },
+            )}
+        </main>
+    };
     (view, todos)
 }
 
 fn main() {
     let (view, _todos) = app();
-    let css = format!(
-        "{}{}",
-        Palette::for_scheme(Scheme::Light).to_css_vars(":root"),
-        MATERIAL_CSS
-    );
     println!(
-        "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><style>{css}</style></head><body><div id=\"app\">{}</div></body></html>",
+        "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><style>{APP_CSS}</style></head><body><div id=\"app\">{}</div></body></html>",
         render_to_string(&view)
     );
 }
