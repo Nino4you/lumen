@@ -106,22 +106,196 @@ where
     }
 }
 
+// Separator is written only when both merged pieces are non-empty.
+struct CountingWriter<'a> {
+    inner: &'a mut dyn fmt::Write,
+    count: usize,
+}
+
+impl fmt::Write for CountingWriter<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.count += s.len();
+        self.inner.write_str(s)
+    }
+}
+
+struct BufferedWriter {
+    stack: [u8; 256],
+    len: usize,
+    heap: Option<Vec<u8>>,
+}
+
+impl BufferedWriter {
+    fn new() -> Self {
+        Self {
+            stack: [0; 256],
+            len: 0,
+            heap: None,
+        }
+    }
+
+    fn flush(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        match &self.heap {
+            Some(v) => w.write_str(unsafe { std::str::from_utf8_unchecked(v) }),
+            None => w.write_str(unsafe { std::str::from_utf8_unchecked(&self.stack[..self.len]) }),
+        }
+    }
+}
+
+impl fmt::Write for BufferedWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let bytes = s.as_bytes();
+        if let Some(v) = &mut self.heap {
+            v.extend_from_slice(bytes);
+        } else if self.len + bytes.len() <= self.stack.len() {
+            self.stack[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        } else {
+            let mut v = Vec::with_capacity((self.len + bytes.len()).max(512));
+            v.extend_from_slice(&self.stack[..self.len]);
+            v.extend_from_slice(bytes);
+            self.heap = Some(v);
+        }
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
+fn fmt_prefixed_untracked(
+    prefix: &str,
+    inner: &DynamicText,
+    w: &mut dyn fmt::Write,
+) -> fmt::Result {
+    if prefix.is_empty() {
+        return inner.fmt_untracked(w);
+    }
+    let mut bw = BufferedWriter::new();
+    inner.fmt_untracked(&mut bw)?;
+    if bw.len == 0 {
+        w.write_str(prefix)
+    } else {
+        write!(w, "{} ", prefix)?;
+        bw.flush(w)
+    }
+}
+
+fn fmt_prefixed_tracked(prefix: &str, inner: &DynamicText, buf: &mut String) {
+    if prefix.is_empty() {
+        inner.fmt_tracked(buf);
+        return;
+    }
+    buf.push_str(prefix);
+    let start = buf.len();
+    inner.fmt_tracked(buf);
+    if buf.len() > start {
+        buf.insert(start, ' ');
+    }
+}
+
 struct PrefixedSource(&'static str, DynamicText);
 
 impl DynTextSource for PrefixedSource {
     fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        write!(w, "{} ", self.0)?;
-        self.1.fmt_untracked(w)
+        fmt_prefixed_untracked(self.0, &self.1, w)
     }
 
     fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
-        write!(buf, "{} ", self.0)?;
-        self.1.fmt_tracked(buf);
+        fmt_prefixed_tracked(self.0, &self.1, buf);
         Ok(())
     }
 
     fn est_len(&self) -> usize {
         self.0.len() + 1 + self.1.est_len()
+    }
+}
+
+// Builder class merge sources: owned text, written into the caller's buffer.
+struct PrefixedOwnedSource(String, DynamicText);
+
+impl DynTextSource for PrefixedOwnedSource {
+    fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        fmt_prefixed_untracked(&self.0, &self.1, w)
+    }
+
+    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+        fmt_prefixed_tracked(&self.0, &self.1, buf);
+        Ok(())
+    }
+
+    fn est_len(&self) -> usize {
+        self.0.len() + 1 + self.1.est_len()
+    }
+}
+
+struct SuffixedSource(DynamicText, String);
+
+impl DynTextSource for SuffixedSource {
+    fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        let count = {
+            let mut cw = CountingWriter { inner: w, count: 0 };
+            self.0.fmt_untracked(&mut cw)?;
+            cw.count
+        };
+        if self.1.is_empty() {
+            Ok(())
+        } else if count > 0 {
+            write!(w, " {}", self.1)
+        } else {
+            w.write_str(&self.1)
+        }
+    }
+
+    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+        let start = buf.len();
+        self.0.fmt_tracked(buf);
+        if !self.1.is_empty() {
+            if buf.len() > start {
+                buf.push(' ');
+            }
+            buf.push_str(&self.1);
+        }
+        Ok(())
+    }
+
+    fn est_len(&self) -> usize {
+        self.0.est_len() + 1 + self.1.len()
+    }
+}
+
+struct ConcatSource(DynamicText, DynamicText);
+
+impl DynTextSource for ConcatSource {
+    fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        let count = {
+            let mut cw = CountingWriter { inner: w, count: 0 };
+            self.0.fmt_untracked(&mut cw)?;
+            cw.count
+        };
+        if count == 0 {
+            return self.1.fmt_untracked(w);
+        }
+        let mut bw = BufferedWriter::new();
+        self.1.fmt_untracked(&mut bw)?;
+        if bw.len > 0 {
+            w.write_char(' ')?;
+            bw.flush(w)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+        let start = buf.len();
+        self.0.fmt_tracked(buf);
+        let mid = buf.len();
+        self.1.fmt_tracked(buf);
+        if mid > start && buf.len() > mid {
+            buf.insert(mid, ' ');
+        }
+        Ok(())
+    }
+
+    fn est_len(&self) -> usize {
+        self.0.est_len() + 1 + self.1.est_len()
     }
 }
 
@@ -823,6 +997,23 @@ macro_rules! impl_primitive_signal_views {
 
 impl_primitive_signal_views!(i32, i64, u32, u64, usize, isize, f32, f64, bool);
 
+macro_rules! impl_static_numeric_views {
+    ($($t:ty),* $(,)?) => {
+        $(
+            impl From<$t> for View {
+                #[inline]
+                fn from(v: $t) -> Self {
+                    View::Text(v.to_string())
+                }
+            }
+        )*
+    };
+}
+
+impl_static_numeric_views!(
+    char, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64
+);
+
 macro_rules! impl_primitive_attr_values {
     ($($t:ty),* $(,)?) => {
         $(
@@ -863,6 +1054,77 @@ impl From<Computed<&'static str>> for AttrValue {
     #[inline]
     fn from(c: Computed<&'static str>) -> Self {
         Self::Dynamic(DynamicText(Rc::new(SignalDisplaySource(c.as_signal()))))
+    }
+}
+
+// Merge two class values into one attribute (builder only, at build time).
+fn class_static_piece(v: &AttrValue) -> Option<&str> {
+    match v {
+        AttrValue::Static(s) => Some(s),
+        AttrValue::StaticStr(s) => Some(s),
+        _ => None,
+    }
+}
+
+fn is_bool_class(v: &AttrValue) -> bool {
+    matches!(
+        v,
+        AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_)
+    )
+}
+
+fn class_as_dynamic(v: AttrValue) -> Option<DynamicText> {
+    match v {
+        AttrValue::Bound(sig) => Some(DynamicText(Rc::new(SignalDisplaySource(sig)))),
+        AttrValue::Dynamic(dt) => Some(dt),
+        _ => None,
+    }
+}
+
+fn merge_class_attr(old: AttrValue, new: AttrValue) -> AttrValue {
+    // Bool class values contribute no class text (as in merge_class).
+    if is_bool_class(&old) && is_bool_class(&new) {
+        return AttrValue::StaticBool(false);
+    }
+    if is_bool_class(&old) {
+        return new;
+    }
+    if is_bool_class(&new) {
+        return old;
+    }
+    if let (Some(o), Some(n)) = (class_static_piece(&old), class_static_piece(&new)) {
+        if o.is_empty() {
+            return new;
+        }
+        if n.is_empty() {
+            return old;
+        }
+        return AttrValue::Static(format!("{o} {n}"));
+    }
+    if let Some(o) = class_static_piece(&old) {
+        if o.is_empty() {
+            return new;
+        }
+        let o = o.to_string();
+        return match class_as_dynamic(new) {
+            Some(dt) => AttrValue::Dynamic(DynamicText(Rc::new(PrefixedOwnedSource(o, dt)))),
+            None => AttrValue::Static(o),
+        };
+    }
+    if let Some(n) = class_static_piece(&new) {
+        if n.is_empty() {
+            return old;
+        }
+        let n = n.to_string();
+        return match class_as_dynamic(old) {
+            Some(dt) => AttrValue::Dynamic(DynamicText(Rc::new(SuffixedSource(dt, n)))),
+            None => AttrValue::Static(n),
+        };
+    }
+    match (class_as_dynamic(old), class_as_dynamic(new)) {
+        (Some(o), Some(n)) => AttrValue::Dynamic(DynamicText(Rc::new(ConcatSource(o, n)))),
+        (Some(dt), None) | (None, Some(dt)) => AttrValue::Dynamic(dt),
+        (None, None) => AttrValue::StaticBool(false),
     }
 }
 
@@ -1057,43 +1319,50 @@ pub mod __view_convert {
     pub trait StringStyleKind {
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String>;
     }
-    impl StringStyleKind for &&&__StyleWrap<String> {
+    impl<T: fmt::Display + 'static> StringStyleKind for &&&__StyleWrap<T> {
         #[inline]
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String> {
             let s = self.0.take().expect("style expr taken once");
-            Rc::new(move || s.clone())
+            Rc::new(move || s.to_string())
         }
     }
 
     pub trait SignalStyleKind {
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String>;
     }
-    impl SignalStyleKind for &&__StyleWrap<Signal<String>> {
+    impl<T: fmt::Display + Clone + 'static> SignalStyleKind for &&__StyleWrap<Signal<T>> {
         #[inline]
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String> {
             let s = self.0.take().expect("style expr taken once");
-            Rc::new(move || s.get())
+            Rc::new(move || s.get().to_string())
         }
     }
 
     pub trait ComputedStyleKind {
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String>;
     }
-    impl ComputedStyleKind for &__StyleWrap<Computed<String>> {
+    impl<T: fmt::Display + Clone + PartialEq + 'static> ComputedStyleKind
+        for &__StyleWrap<Computed<T>>
+    {
         #[inline]
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String> {
             let c = self.0.take().expect("style expr taken once");
-            Rc::new(move || c.get())
+            Rc::new(move || c.get().to_string())
         }
     }
 
     pub trait FnStyleKind {
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String>;
     }
-    impl<F: Fn() -> String + 'static> FnStyleKind for __StyleWrap<F> {
+    impl<F, R> FnStyleKind for __StyleWrap<F>
+    where
+        F: Fn() -> R + 'static,
+        R: fmt::Display,
+    {
         #[inline]
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String> {
-            Rc::new(self.0.take().expect("style expr taken once"))
+            let f = self.0.take().expect("style expr taken once");
+            Rc::new(move || f().to_string())
         }
     }
 
@@ -1191,31 +1460,25 @@ pub fn fragment(children: impl IntoIterator<Item = View>) -> View {
 
 impl ElementBuilder {
     pub fn attr(mut self, name: &str, value: impl Into<AttrValue>) -> Self {
-        self.attrs.push((name.to_string(), value.into()));
+        let value = value.into();
+        // Keep a single class attribute whatever the call order.
+        if name == "class" {
+            if let Some(idx) = self.attrs.iter().position(|(n, _)| n == "class") {
+                let old = std::mem::replace(&mut self.attrs[idx].1, AttrValue::StaticBool(false));
+                self.attrs[idx].1 = merge_class_attr(old, value);
+                return self;
+            }
+        }
+        self.attrs.push((name.to_string(), value));
         self
     }
 
     pub fn class(mut self, cls: &str) -> Self {
         // Merge into a single class attribute: readable at call sites,
         // one DOM write at render time.
-        if let Some((_, val)) = self.attrs.iter_mut().find(|(n, _)| n == "class") {
-            match val {
-                AttrValue::Static(existing) => {
-                    existing.push(' ');
-                    existing.push_str(cls);
-                }
-                AttrValue::StaticStr(existing) => {
-                    let mut s = String::with_capacity(existing.len() + 1 + cls.len());
-                    s.push_str(existing);
-                    s.push(' ');
-                    s.push_str(cls);
-                    *val = AttrValue::Static(s);
-                }
-                _ => {
-                    self.attrs
-                        .push(("class".into(), AttrValue::Static(cls.to_string())));
-                }
-            }
+        if let Some(idx) = self.attrs.iter().position(|(n, _)| n == "class") {
+            let old = std::mem::replace(&mut self.attrs[idx].1, AttrValue::StaticBool(false));
+            self.attrs[idx].1 = merge_class_attr(old, AttrValue::Static(cls.to_string()));
         } else {
             self.attrs
                 .push(("class".into(), AttrValue::Static(cls.to_string())));
