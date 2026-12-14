@@ -11,7 +11,8 @@ workspace = true
 
 [dependencies]
 lumen-core = { path = "../lumen-core", version = "0.1.0" }
+lumen-view = { path = "../lumen-view", version = "0.1.0" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["Window", "History", "Location"] }
+web-sys = { version = "0.3", features = ["Window", "History", "Location", "EventTarget"] }
 wasm-bindgen = "0.2"
