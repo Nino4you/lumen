@@ -143,13 +143,40 @@ where
     T: 'static,
     E: 'static,
 {
-    let state = signal(ResourceState::Loading);
+    create_resource_with_initial(None, source, fetcher)
+}
+
+/// Create a reactive resource pre-seeded with `initial`. When `Some(...)` is
+/// supplied, the initial `fetcher` call is skipped while still subscribing to
+/// `source()` so subsequent dependency changes or [`Resource::refetch`] trigger fetches.
+pub fn create_resource_with_initial<S, T, E>(
+    initial: Option<Result<T, E>>,
+    source: impl Fn() -> S + 'static,
+    fetcher: impl Fn(S, ResourceSetter<T, E>) + 'static,
+) -> Resource<T, E>
+where
+    S: 'static,
+    T: 'static,
+    E: 'static,
+{
+    let has_initial = initial.is_some();
+    let init_state = match initial {
+        Some(Ok(v)) => ResourceState::Ready(v),
+        Some(Err(e)) => ResourceState::Error(e),
+        None => ResourceState::Loading,
+    };
+    let state = signal(init_state);
     let refetch_tick = signal(0u64);
     let version = signal(0u64);
+    let mut skip_initial = has_initial;
 
     let comp = spawn_computation_key(move || {
         let _ = refetch_tick.get();
         let src = source();
+        if skip_initial {
+            skip_initial = false;
+            return;
+        }
         let mut next_ver = 0u64;
         untrack(|| {
             version.update(|v| {
@@ -172,4 +199,24 @@ where
         version,
         comp,
     }
+}
+
+/// Create a reactive resource that checks [`crate::use_ssr_data`] for a preloaded
+/// value under `key` before falling back to `fetcher`.
+pub fn create_hydrated_resource<S, T, E>(
+    key: &str,
+    source: impl Fn() -> S + 'static,
+    decode: impl Fn(&str) -> Option<T>,
+    fetcher: impl Fn(S, ResourceSetter<T, E>) + 'static,
+) -> Resource<T, E>
+where
+    S: 'static,
+    T: 'static,
+    E: 'static,
+{
+    let initial = crate::use_ssr_data()
+        .and_then(|data| data.read_for_hydration(key))
+        .and_then(|raw| decode(&raw))
+        .map(Ok);
+    create_resource_with_initial(initial, source, fetcher)
 }

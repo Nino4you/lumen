@@ -969,6 +969,24 @@ pub fn hydrate(view: &View, _container_selector: &str) -> Mount {
     Mount { scope }
 }
 
+/// Read serialized SSR transfer data embedded by [`lumen_core::SsrData::to_script_tag`].
+/// Falls back to an empty store when absent or invalid.
+#[cfg(target_arch = "wasm32")]
+pub fn read_ssr_data() -> lumen_core::SsrData {
+    let raw = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(lumen_core::SSR_DATA_SCRIPT_ID))
+        .and_then(|el| el.text_content());
+    raw.and_then(|json| lumen_core::SsrData::from_json(&json).ok())
+        .unwrap_or_default()
+}
+
+/// Native fallback for [`read_ssr_data`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_ssr_data() -> lumen_core::SsrData {
+    lumen_core::SsrData::new()
+}
+
 #[cfg(target_arch = "wasm32")]
 fn read_target_value(ev: &web_sys::Event) -> Option<String> {
     let target = ev.target()?;

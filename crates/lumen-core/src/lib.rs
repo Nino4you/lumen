@@ -26,7 +26,12 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 pub mod resource;
-pub use resource::{create_resource, Resource, ResourceSetter, ResourceState};
+pub mod ssr_data;
+pub use resource::{
+    create_hydrated_resource, create_resource, create_resource_with_initial, Resource,
+    ResourceSetter, ResourceState,
+};
+pub use ssr_data::{provide_ssr_data, use_ssr_data, SsrData, SSR_DATA_SCRIPT_ID};
 
 type CompKey = u64;
 type ScopeKey = u64;

@@ -12,9 +12,10 @@
 //! ```
 
 pub use lumen_core::{
-    batch, computed, create_resource, current_scope, effect, provide_context, signal, untrack,
-    use_context, with_ssr_scope, Computed, Effect, Resource, ResourceSetter, ResourceState, Scope,
-    Signal,
+    batch, computed, create_hydrated_resource, create_resource, create_resource_with_initial,
+    current_scope, effect, provide_context, provide_ssr_data, signal, untrack, use_context,
+    use_ssr_data, with_ssr_scope, Computed, Effect, Resource, ResourceSetter, ResourceState, Scope,
+    Signal, SsrData, SSR_DATA_SCRIPT_ID,
 };
 pub use lumen_i18n as i18n;
 pub use lumen_router as router;
@@ -25,6 +26,6 @@ pub use lumen_view::{
     suspense_resource, text, try_view, view, when, AttrValue, DynamicText, DynamicView, Element,
     ElementBuilder, Key, KeyedListView, NodeRef, ShowView, View,
 };
-pub use lumen_web::{hydrate, mount, Mount};
+pub use lumen_web::{hydrate, mount, read_ssr_data, Mount};
 #[cfg(target_arch = "wasm32")]
 pub use lumen_web::{node_ref_element, node_ref_focus};
