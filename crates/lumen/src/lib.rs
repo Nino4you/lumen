@@ -23,9 +23,14 @@ pub use lumen_view::{
     bound_text, dyn_computed, dyn_text, dyn_view, each, el, error_boundary,
     error_boundary_reactive, for_each, fragment, html, keyed_list, portal, reactive,
     render_into_buf, render_to_string, render_to_writer, show, show_or, static_text, suspense,
-    suspense_resource, text, try_view, view, when, AttrValue, DynamicText, DynamicView, Element,
-    ElementBuilder, Key, KeyedListView, NodeRef, ShowView, View,
+    suspense_resource, text, try_view, view, when, AttrOutput, AttrValue, DynamicText, DynamicView,
+    Element, ElementBuilder, Key, KeyedListView, NodeRef, ShowView, View,
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/syntax.md")]
+pub struct SyntaxGuideDoctests;
+
 pub use lumen_web::{hydrate, mount, read_ssr_data, Mount};
 #[cfg(target_arch = "wasm32")]
 pub use lumen_web::{node_ref_element, node_ref_focus};

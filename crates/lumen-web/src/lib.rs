@@ -146,6 +146,16 @@ trait DomBackend: Clone + 'static {
     fn is_element_tag(&self, node: &Self::Node, tag: &str) -> bool;
     fn is_text_node(&self, node: &Self::Node) -> bool;
     fn split_text_if_prefix(&self, node: &Self::Node, prefix: &str) -> bool;
+    /// Split `node` after `prefix` (or after `"\n" + prefix`). Outer
+    /// `None` means neither prefix matched (cursor unchanged). On a
+    /// match, `Some(inner)` is the node children should start at: the
+    /// remainder node after a split, or `node`'s next sibling when the
+    /// prefix consumes the whole text node (value node left untouched).
+    fn split_text_after_prefix(
+        &self,
+        node: &Self::Node,
+        prefix: &str,
+    ) -> Option<Option<Self::Node>>;
     fn insert_before_in_parent(
         &self,
         parent: &Self::Node,
@@ -833,6 +843,35 @@ fn hydrate_keyed_list<B: DomBackend>(
     out
 }
 
+/// Byte length of the leading segment of `data` that SSR wrote for a
+/// `<textarea>` `value`: the value itself, or `"\n"` + value when the
+/// newline survived (a browser parser normally strips it).
+#[cfg(any(target_arch = "wasm32", test))]
+fn text_prefix_len(data: &str, prefix: &str) -> Option<usize> {
+    if !prefix.is_empty() && data.starts_with(prefix) {
+        Some(prefix.len())
+    } else if data
+        .strip_prefix('\n')
+        .is_some_and(|rest| rest.starts_with(prefix))
+    {
+        Some(prefix.len() + 1)
+    } else {
+        None
+    }
+}
+
+/// The string a `<textarea>` `value` attribute rendered as leading text
+/// content during SSR (last `value` attribute wins, as in SSR); `None`
+/// for bool kinds, which render nothing there.
+#[cfg(any(target_arch = "wasm32", test))]
+fn textarea_value_prefix(e: &Element) -> Option<String> {
+    e.attrs
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "value")
+        .and_then(|(_, value)| value.text_untracked())
+}
+
 #[cfg(any(target_arch = "wasm32", test))]
 fn hydrate_view<B: DomBackend>(
     backend: &B,
@@ -892,6 +931,23 @@ fn hydrate_view<B: DomBackend>(
                 backend.hydrate_existing_element(&cur, e, scope);
                 if !e.children.is_empty() {
                     let mut child_cursor = backend.first_child(&cur);
+                    // A `<textarea>` `value` rendered as leading text
+                    // content merged into the first text node; split it
+                    // off so children adopt only their own text.
+                    if e.tag == "textarea" {
+                        if let Some(prefix) = textarea_value_prefix(e) {
+                            if let Some(first) = child_cursor
+                                .as_ref()
+                                .filter(|n| backend.is_text_node(n))
+                                .cloned()
+                            {
+                                if let Some(rest) = backend.split_text_after_prefix(&first, &prefix)
+                                {
+                                    child_cursor = rest;
+                                }
+                            }
+                        }
+                    }
                     for ch in &e.children {
                         let _ = hydrate_view(backend, ch, &cur, &mut child_cursor, scope);
                     }
@@ -1220,6 +1276,26 @@ impl DomBackend for WebDom {
         false
     }
 
+    fn split_text_after_prefix(
+        &self,
+        node: &Self::Node,
+        prefix: &str,
+    ) -> Option<Option<Self::Node>> {
+        let text = node.dyn_ref::<web_sys::Text>()?;
+        let data = text.data();
+        let consumed = text_prefix_len(&data, prefix)?;
+        if consumed >= data.len() {
+            return Some(node.next_sibling());
+        }
+        let utf16_offset = data[..consumed].encode_utf16().count() as u32;
+        let rest = text
+            .split_text(utf16_offset)
+            .ok()
+            .map(web_sys::Node::from)
+            .or_else(|| node.next_sibling());
+        Some(rest)
+    }
+
     fn insert_before_in_parent(
         &self,
         parent: &Self::Node,
@@ -1369,6 +1445,143 @@ fn read_target_value(ev: &web_sys::Event) -> Option<String> {
     }
 }
 
+// `checked` of a checkbox/radio event target; `None` for anything else.
+#[cfg(target_arch = "wasm32")]
+fn read_target_checked(ev: &web_sys::Event) -> Option<bool> {
+    let target = ev.target()?;
+    let input = target.dyn_ref::<web_sys::HtmlInputElement>()?;
+    matches!(input.type_().as_str(), "checkbox" | "radio").then(|| input.checked())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sync_value_prop(el: &web_sys::Element, v: &str) {
+    if let Some(input) = el.dyn_ref::<web_sys::HtmlInputElement>() {
+        if input.value() != v {
+            input.set_value(v);
+        }
+    } else if let Some(area) = el.dyn_ref::<web_sys::HtmlTextAreaElement>() {
+        if area.value() != v {
+            area.set_value(v);
+        }
+    } else if let Some(sel) = el.dyn_ref::<web_sys::HtmlSelectElement>() {
+        if sel.value() != v {
+            sel.set_value(v);
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn bind_bool_attr(
+    el: &web_sys::Element,
+    tag: &str,
+    name: &str,
+    scope: Scope,
+    guard_first: bool,
+    read: impl Fn() -> bool + 'static,
+) {
+    if tag == "dialog" && name == "open" {
+        let el2 = el.clone();
+        let _ = Effect::new_in(scope, move || {
+            let is_open = read();
+            if let Some(dlg) = el2.dyn_ref::<web_sys::HtmlDialogElement>() {
+                if is_open {
+                    if !dlg.open() {
+                        let _ = dlg.show_modal();
+                    }
+                } else if dlg.open() {
+                    dlg.close();
+                }
+            }
+        });
+    } else {
+        let el2 = el.clone();
+        let name = name.to_string();
+        let is_checked = name == "checked";
+        let mut first = guard_first;
+        let _ = Effect::new_in(scope, move || {
+            let on = read();
+            let is_first = first;
+            first = false;
+            if on {
+                if !(is_first && el2.get_attribute(&name).as_deref() == Some("")) {
+                    let _ = el2.set_attribute(&name, "");
+                }
+            } else if !(is_first && el2.get_attribute(&name).is_none()) {
+                let _ = el2.remove_attribute(&name);
+            }
+            if is_checked {
+                if let Some(input) = el2.dyn_ref::<web_sys::HtmlInputElement>() {
+                    if input.checked() != on {
+                        input.set_checked(on);
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+type DynClassState = Rc<RefCell<Vec<(String, bool)>>>;
+
+#[cfg(target_arch = "wasm32")]
+type DynStyleState = Rc<RefCell<Vec<(String, String)>>>;
+
+// Shared class/style re-apply state for one dynamic attribute binding.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+struct DynAttrReapply {
+    class_state: Option<DynClassState>,
+    class_list: Option<web_sys::DomTokenList>,
+    style_state: Option<DynStyleState>,
+    style_decl: Option<Option<web_sys::CssStyleDeclaration>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl DynAttrReapply {
+    fn for_attr(
+        el: &web_sys::Element,
+        name: &str,
+        class_state: &Option<DynClassState>,
+        style_state: &Option<DynStyleState>,
+    ) -> Self {
+        let class_state = (name == "class").then(|| class_state.clone()).flatten();
+        let style_state = (name == "style").then(|| style_state.clone()).flatten();
+        let class_list = class_state.as_ref().map(|_| el.class_list());
+        let style_decl = style_state
+            .as_ref()
+            .map(|_| el.dyn_ref::<web_sys::HtmlElement>().map(|h| h.style()));
+        Self {
+            class_state,
+            class_list,
+            style_state,
+            style_decl,
+        }
+    }
+
+    fn apply(&self, el: &web_sys::Element, name: &str, v: &str, is_first: bool, is_value: bool) {
+        if !(is_first && el.get_attribute(name).as_deref() == Some(v)) {
+            let _ = el.set_attribute(name, v);
+            if let (Some(state), Some(list)) = (&self.class_state, &self.class_list) {
+                for (cls, active) in state.borrow().iter() {
+                    if *active {
+                        let _ = list.toggle_with_force(cls, true);
+                    }
+                }
+            }
+            if let (Some(state), Some(Some(style))) = (&self.style_state, &self.style_decl) {
+                for (prop, val) in state.borrow().iter() {
+                    if !val.is_empty() {
+                        let _ = style.set_property(prop, val);
+                    }
+                }
+            }
+        }
+        if is_value {
+            sync_value_prop(el, v);
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn wire_element_bindings(
     backend: &WebDom,
@@ -1382,6 +1595,38 @@ fn wire_element_bindings(
     } else {
         false
     };
+    // Shared with the class/style attribute effects below: a dynamic
+    // `class`/`style` write replaces the whole attribute, so those effects
+    // re-apply the toggles/props recorded here by their own effects.
+    let is_dyn_attr = |n: &str, v: &AttrValue| {
+        matches!(v, AttrValue::Bound(_) | AttrValue::Dynamic(_))
+            && ((n == "class" && !e.dyn_classes.is_empty())
+                || (n == "style" && !e.dyn_styles.is_empty()))
+    };
+    let has_dyn_class = e
+        .attrs
+        .iter()
+        .any(|(n, v)| is_dyn_attr(n, v) && n == "class");
+    let has_dyn_style = e
+        .attrs
+        .iter()
+        .any(|(n, v)| is_dyn_attr(n, v) && n == "style");
+    let dyn_class_state: Option<DynClassState> = has_dyn_class.then(|| {
+        Rc::new(RefCell::new(
+            e.dyn_classes
+                .iter()
+                .map(|(cls, _)| (cls.clone(), false))
+                .collect(),
+        ))
+    });
+    let dyn_style_state: Option<DynStyleState> = has_dyn_style.then(|| {
+        Rc::new(RefCell::new(
+            e.dyn_styles
+                .iter()
+                .map(|(prop, _)| (prop.clone(), String::new()))
+                .collect(),
+        ))
+    });
     for (name, value) in &e.attrs {
         if name == "data-lumen-link" {
             is_spa_link = true;
@@ -1399,69 +1644,65 @@ fn wire_element_bindings(
             }
             AttrValue::BoundBool(sig) => {
                 let sig = *sig;
-                if e.tag == "dialog" && name == "open" {
-                    let el2 = el.clone();
-                    let _ = Effect::new_in(scope, move || {
-                        let is_open = sig.get();
-                        if let Some(dlg) = el2.dyn_ref::<web_sys::HtmlDialogElement>() {
-                            if is_open {
-                                if !dlg.open() {
-                                    let _ = dlg.show_modal();
-                                }
-                            } else if dlg.open() {
-                                dlg.close();
-                            }
-                        }
-                    });
-                } else {
-                    let el2 = el.clone();
-                    let name = name.clone();
-                    let _ = Effect::new_in(scope, move || {
-                        if sig.get() {
-                            let _ = el2.set_attribute(&name, "");
-                        } else {
-                            let _ = el2.remove_attribute(&name);
-                        }
-                    });
-                }
+                bind_bool_attr(el, &e.tag, name, scope, !set_static_attrs, move || {
+                    sig.get()
+                });
+            }
+            AttrValue::DynamicBool(f) => {
+                let f = f.clone();
+                bind_bool_attr(el, &e.tag, name, scope, !set_static_attrs, move || f());
             }
             AttrValue::Bound(sig) => {
                 let sig = *sig;
                 let el2 = el.clone();
                 let name = name.clone();
+                let is_value = name == "value";
+                let reapply =
+                    DynAttrReapply::for_attr(el, &name, &dyn_class_state, &dyn_style_state);
+                let mut first = !set_static_attrs;
                 let _ = Effect::new_in(scope, move || {
-                    sig.with(|v| {
-                        let _ = el2.set_attribute(&name, v);
-                        if name.as_str() == "value" {
-                            if let Some(input) = el2.dyn_ref::<web_sys::HtmlInputElement>() {
-                                if input.value() != *v {
-                                    input.set_value(v);
-                                }
-                            } else if let Some(area) = el2.dyn_ref::<web_sys::HtmlTextAreaElement>()
-                            {
-                                if area.value() != *v {
-                                    area.set_value(v);
-                                }
-                            } else if let Some(sel) = el2.dyn_ref::<web_sys::HtmlSelectElement>() {
-                                if sel.value() != *v {
-                                    sel.set_value(v);
-                                }
-                            }
-                        }
-                    });
+                    let is_first = first;
+                    first = false;
+                    sig.with(|v| reapply.apply(&el2, &name, v, is_first, is_value));
                 });
+            }
+            AttrValue::Dynamic(dt) => {
+                let dt = dt.clone();
+                let el2 = el.clone();
+                let name = name.clone();
+                let is_value = name == "value";
+                let reapply =
+                    DynAttrReapply::for_attr(el, &name, &dyn_class_state, &dyn_style_state);
+                let mut buf = String::new();
+                let mut first = !set_static_attrs;
+                let _ = Effect::new_in(scope, move || {
+                    let is_first = first;
+                    first = false;
+                    buf.clear();
+                    dt.fmt_tracked(&mut buf);
+                    reapply.apply(&el2, &name, &buf, is_first, is_value);
+                });
+            }
+            AttrValue::StaticBool(b) => {
+                if set_static_attrs && *b {
+                    let _ = el.set_attribute(name, "");
+                }
             }
         }
     }
 
     if set_static_attrs {
-        for (cls, cond) in &e.dyn_classes {
+        for (idx, (cls, cond)) in e.dyn_classes.iter().enumerate() {
             let cls = cls.clone();
             let cond = cond.clone();
             let el2 = el.clone();
+            let state = dyn_class_state.clone();
             let mut prev = false;
             let _ = Effect::new_in(scope, move || {
                 let active = cond();
+                if let Some(state) = &state {
+                    state.borrow_mut()[idx].1 = active;
+                }
                 if active != prev {
                     prev = active;
                     let _ = el2.class_list().toggle_with_force(&cls, active);
@@ -1469,12 +1710,16 @@ fn wire_element_bindings(
             });
         }
     } else {
-        for (cls, cond) in &e.dyn_classes {
+        for (idx, (cls, cond)) in e.dyn_classes.iter().enumerate() {
             let cls = cls.clone();
             let cond = cond.clone();
             let class_list = el.class_list();
+            let state = dyn_class_state.clone();
             let _ = Effect::new_in(scope, move || {
                 let active = cond();
+                if let Some(state) = &state {
+                    state.borrow_mut()[idx].1 = active;
+                }
                 let _ = class_list.toggle_with_force(&cls, active);
             });
         }
@@ -1483,16 +1728,20 @@ fn wire_element_bindings(
     if !e.dyn_styles.is_empty() {
         if let Some(html_el) = el.dyn_ref::<web_sys::HtmlElement>() {
             let style = html_el.style();
-            for (prop, val_fn) in &e.dyn_styles {
+            for (idx, (prop, val_fn)) in e.dyn_styles.iter().enumerate() {
                 let prop = prop.clone();
                 let val_fn = val_fn.clone();
                 let st = style.clone();
+                let state = dyn_style_state.clone();
                 let _ = Effect::new_in(scope, move || {
                     let v = val_fn();
                     if v.is_empty() {
                         let _ = st.remove_property(&prop);
                     } else {
                         let _ = st.set_property(&prop, &v);
+                    }
+                    if let Some(state) = &state {
+                        state.borrow_mut()[idx].1 = v;
                     }
                 });
             }
@@ -1532,7 +1781,8 @@ fn wire_element_bindings(
         let h = handler.clone();
         let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
             if let Some(val) = read_target_value(&ev) {
-                h(val);
+                let checked = read_target_checked(&ev);
+                lumen_view::__view_convert::with_event_checked(checked, || h(val));
             }
         }) as Box<dyn FnMut(web_sys::Event)>);
         add_listener(scope, el, "change", cb);
@@ -2106,6 +2356,44 @@ mod tests {
             false
         }
 
+        fn split_text_after_prefix(
+            &self,
+            node: &Self::Node,
+            prefix: &str,
+        ) -> Option<Option<Self::Node>> {
+            let (parent_id, consumed, data_len) = {
+                let st = self.state.borrow();
+                let d = &st.nodes[node.0];
+                if !d.is_text {
+                    return None;
+                }
+                let consumed = text_prefix_len(&d.tag_or_text, prefix)?;
+                (d.parent, consumed, d.tag_or_text.len())
+            };
+            if consumed >= data_len {
+                return Some(self.next_sibling(node));
+            }
+            // No parent: nowhere to insert the remainder; leave the
+            // node untouched rather than truncating its text away.
+            let Some(parent_id) = parent_id else {
+                return Some(self.next_sibling(node));
+            };
+            let rest = {
+                let mut st = self.state.borrow_mut();
+                let d = &mut st.nodes[node.0];
+                let rest = d.tag_or_text[consumed..].to_string();
+                d.tag_or_text.truncate(consumed);
+                rest
+            };
+            let next_node = self.alloc_text(rest);
+            let mut st = self.state.borrow_mut();
+            st.nodes[next_node.0].parent = Some(parent_id);
+            let ch = &mut st.nodes[parent_id].children;
+            let pos = ch.iter().position(|&id| id == node.0).unwrap_or(ch.len());
+            ch.insert(pos + 1, next_node.0);
+            Some(Some(next_node))
+        }
+
         fn insert_before_in_parent(
             &self,
             parent: &Self::Node,
@@ -2487,6 +2775,126 @@ mod tests {
 
         scope.dispose();
         assert!(!nr.is_loaded());
+    }
+
+    #[test]
+    fn hydrate_textarea_value_text_node_not_duplicated() {
+        // SSR for a bound textarea value is "<textarea>\nAda</textarea>";
+        // a browser parser strips the leading newline, leaving a single
+        // text node "Ada". The view has no children, so hydration must
+        // leave that node in place and keep the cursor aligned for the
+        // following sibling.
+        let draft = signal("Ada".to_string());
+        let (dom, root) = MockDom::new();
+        let ssr_area = dom.alloc_el("textarea".into());
+        let ssr_text = dom.alloc_text("Ada".into());
+        let ssr_p = dom.alloc_el("p".into());
+        let ssr_p_text = dom.alloc_text("after".into());
+        dom.append_to_root(&ssr_area, vec![ssr_text]);
+        dom.append_to_root(&ssr_p, vec![ssr_p_text]);
+        dom.append_to_root(&root, vec![ssr_area.clone(), ssr_p.clone()]);
+
+        let nodes_before = dom.state.borrow().nodes.len();
+        let elements_before = dom.state.borrow().elements_created;
+
+        let tree = View::Fragment(vec![
+            el("textarea").bind_value(draft).build(),
+            el("p").child("after").build(),
+        ]);
+        let scope = Scope::new();
+        let mut cursor = dom.first_child(&root);
+        scope.run(|| {
+            let _ = hydrate_view(&dom, &tree, &root, &mut cursor, scope);
+        });
+        dom.flush_mounts();
+
+        assert_eq!(dom.state.borrow().nodes.len(), nodes_before);
+        assert_eq!(dom.state.borrow().elements_created, elements_before);
+        assert_eq!(
+            dom.render_mock(&root),
+            "<textarea>Ada</textarea><p>after</p>"
+        );
+        scope.dispose();
+
+        // Value attribute plus one static child: SSR "<textarea>\nab</textarea>"
+        // parses to a single "ab" text node, adopted whole by the child.
+        let (dom, root) = MockDom::new();
+        let ssr_area = dom.alloc_el("textarea".into());
+        let ssr_text = dom.alloc_text("ab".into());
+        dom.append_to_root(&ssr_area, vec![ssr_text]);
+        dom.append_to_root(&root, vec![ssr_area.clone()]);
+        let nodes_before = dom.state.borrow().nodes.len();
+
+        let tree = el("textarea").attr("value", "a").child("b").build();
+        let scope = Scope::new();
+        let mut cursor = dom.first_child(&root);
+        scope.run(|| {
+            let _ = hydrate_view(&dom, &tree, &root, &mut cursor, scope);
+        });
+        dom.flush_mounts();
+
+        // One extra node: the split-off remainder adopted by the child.
+        assert_eq!(dom.state.borrow().nodes.len(), nodes_before + 1);
+        assert_eq!(dom.render_mock(&root), "<textarea>ab</textarea>");
+        scope.dispose();
+
+        // Value plus two static children: SSR "<textarea>\nabc</textarea>"
+        // parses to one "abc" node; hydration splits off the value prefix
+        // and each child adopts only its own text (no duplication).
+        let (dom, root) = MockDom::new();
+        let ssr_area = dom.alloc_el("textarea".into());
+        let ssr_text = dom.alloc_text("abc".into());
+        dom.append_to_root(&ssr_area, vec![ssr_text]);
+        dom.append_to_root(&root, vec![ssr_area.clone()]);
+        let nodes_before = dom.state.borrow().nodes.len();
+
+        let tree = el("textarea")
+            .attr("value", "a")
+            .child("b")
+            .child("c")
+            .build();
+        let scope = Scope::new();
+        let mut cursor = dom.first_child(&root);
+        scope.run(|| {
+            let _ = hydrate_view(&dom, &tree, &root, &mut cursor, scope);
+        });
+        dom.flush_mounts();
+
+        // Two extra nodes: value-prefix split + child text split.
+        assert_eq!(dom.state.borrow().nodes.len(), nodes_before + 2);
+        assert_eq!(dom.render_mock(&root), "<textarea>abc</textarea>");
+        scope.dispose();
+
+        // Value followed by a non-text child: SSR
+        // "<textarea>\na<em>x</em></textarea>" parses to text "a" + <em>.
+        // The value prefix consumes the whole text node, so hydration
+        // must advance past it (untouched) and adopt the <em> in place.
+        let (dom, root) = MockDom::new();
+        let ssr_area = dom.alloc_el("textarea".into());
+        let ssr_text = dom.alloc_text("a".into());
+        let ssr_em = dom.alloc_el("em".into());
+        let ssr_em_text = dom.alloc_text("x".into());
+        dom.append_to_root(&ssr_em, vec![ssr_em_text]);
+        dom.append_to_root(&ssr_area, vec![ssr_text, ssr_em.clone()]);
+        dom.append_to_root(&root, vec![ssr_area.clone()]);
+        let nodes_before = dom.state.borrow().nodes.len();
+        let elements_before = dom.state.borrow().elements_created;
+
+        let tree = el("textarea")
+            .attr("value", "a")
+            .child(el("em").child("x"))
+            .build();
+        let scope = Scope::new();
+        let mut cursor = dom.first_child(&root);
+        scope.run(|| {
+            let _ = hydrate_view(&dom, &tree, &root, &mut cursor, scope);
+        });
+        dom.flush_mounts();
+
+        assert_eq!(dom.state.borrow().nodes.len(), nodes_before);
+        assert_eq!(dom.state.borrow().elements_created, elements_before);
+        assert_eq!(dom.render_mock(&root), "<textarea>a<em>x</em></textarea>");
+        scope.dispose();
     }
 
     #[test]

@@ -42,6 +42,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lumen-i18n` added to the root workspace and re-exported as `lumen::i18n`,
   plus workspace publish metadata and per-crate `README.md` files.
 
+- `lumen-view`: new attribute value kinds — `AttrValue::Dynamic` (closures,
+  `Signal<T: Display>`, `Computed<T: Display>`), `AttrValue::DynamicBool`
+  (closures returning `bool`), `AttrValue::StaticBool` (static `bool`, presence
+  semantics), and `Option<A>` for any accepted `A`. `view!` attributes accept
+  `Signal<T: Display>` and `Computed<T: Display>` directly; `ElementBuilder::attr`
+  accepts `&str`/`String`/`&String`, numbers/`char`, `bool`, `Option<A>`,
+  `Signal<String>`/`Signal<bool>`, `Computed<String>`/`Computed<bool>`,
+  numeric/`&'static str` signal shapes, and closures whose output implements
+  `AttrOutput` — numeric or other `Display` `Signal<T>`/`Computed<T>` beyond
+  those shapes are accepted only via `view!` or a closure. Additive `From` impls
+  cover `bool`, numbers, `char`, `&String`, `Option<A>`, closures, and the
+  numeric/`&'static str` signal shapes; `AttrOutput` (re-exported as
+  `lumen::AttrOutput`) opts a user `Display` type into builder closures.
+- `view!` forms binding: `bind:value={sig}` on `<input>`/`<textarea>` and
+  `bind:checked={sig}` on `<input>` (a literal `type`, if present, must be
+  `"checkbox"`; raw-string types such as `type=r#"checkbox"#` count), plus
+  builder methods `ElementBuilder::bind_value` / `bind_checked`.
+- `view!` / `ElementBuilder::attr` accept `&String` values (`title={&name}`,
+  `.attr("title", &name)`) and bare numeric attribute literals (`tabindex=0`,
+  `data-x=1.5`, `maxlength=-1`, also after `style:`) as static text.
+- `lumen::html`: 86 new tag helpers (110 total), covering the standard HTML
+  elements; `script`/`style` stay excluded (raw-text elements, SSR escapes text).
+- `docs/syntax.md`: task-oriented syntax guide (children, attributes, events,
+  forms, lists, conditionals, components, `class:`/`style:`, builder, pitfalls,
+  recipes) whose samples compile as doctests via `SyntaxGuideDoctests` in
+  `lumen`.
+
 ### Removed
 
 - Removed `lumen-material` and all built-in Material 3 theme/design coupling;
@@ -257,8 +284,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never rendered), but there is no `KeyedList` handling in
   `lumen-web` yet, so end-to-end keyed rendering has not landed.
 
+### Changed
+
+- Compatibility: `AttrValue` gained three variants (`Dynamic`, `DynamicBool`,
+  `StaticBool`), so downstream exhaustive `match`es on it need new arms.
+- `view!` now rejects void elements with children, **unclosed** void elements
+  (an empty explicit closing tag such as `<br></br>` is still accepted), and
+  duplicate attributes (including a second `class={..}` and a second bare
+  `class`) at compile time. Migration: write void elements as `<br />`, move
+  content out of them, and merge repeated attributes — class literals still
+  merge, and one `class={expr}` may follow them.
+- `view!` macro diagnostics now point at the offending token (duplicate
+  attribute, void tag name, bad numeric literal, unsupported expression)
+  instead of the whole invocation. The attribute-value error text is now
+  `expected "string", number, or {expr} after =`, and bare numeric attribute
+  literals must be plain decimal: hex/suffixed forms (`0x10`, `1u8`) are
+  compile errors (`numeric attribute literals must be plain decimal (e.g.
+  \`0\`, \`1.5\`); use "..." or {expr} for other forms`) — write them as
+  strings or `{expr}` instead.
+- A bool-valued `class={..}` (`class={true}`, `class={sig}` for
+  `Signal<bool>`) is now a compile error pointing to `class:name={cond}`.
+  Migration: toggle classes with `class:name={cond}` instead.
+- SSR renders a `value` attribute on `<textarea>` as text content (preceded by
+  one newline) instead of an invisible attribute. Migration: none needed for
+  `bind:value`; code that read the old `<textarea value="..">` output must now
+  read the text content, and a textarea must not carry both `bind:value` and
+  children.
+- A bound `checked` attribute now also writes the DOM `checked` property on
+  mount, hydration, and every update. Migration: none for signal-driven code;
+  third-party script that writes `.checked` directly can now be overwritten
+  by the next signal-driven update.
+
 ### Fixed
 
+- Dynamic `class={..}` / `style={..}` attribute updates in `lumen-web` now
+  preserve `class:` toggles and `style:` props (`DynClassState` /
+  `DynStyleState`): after writing the whole attribute, currently active toggles
+  and non-empty style props are re-applied.
 - Diamond dependencies are now glitch-free (`lumen-core`):
   computeds settle immediately during propagation while leaf effects
   are queued (deduped) and flushed only once after propagation

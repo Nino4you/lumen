@@ -1,5 +1,7 @@
 # Views, `view!` Macro & SSR (`lumen-view`, `lumen-macros`)
 
+Task-oriented syntax, with compiled samples: [Syntax guide](syntax.md).
+
 `View` is plain data describing UI. Both SSR (`render_to_string`, `render_to_writer`, `render_into_buf`) and DOM rendering/hydration (`lumen-web`) walk the same tree.
 
 ## Declarative `view!` Macro
@@ -15,7 +17,10 @@ Backed by zero-dependency proc-macro `crates/lumen-macros`:
   4. `Fn() -> R + 'static` (`R: Display`) -> `View::DynamicText`
 - **Reactive `class:` & `style:`**:
   - `class:active={cond}` accepts `bool`, `Signal<bool>`, `Computed<bool>`, or `Fn() -> bool + 'static`.
-  - `style:opacity={val}` / `style:background-color="red"` accepts `&'static str`, `String`, `Signal<String>`, `Computed<String>`, or `Fn() -> String + 'static`. Empty string omits the property.
+  - `style:opacity={val}` / `style:background-color="red"` accepts `&'static str`, `String`, `Signal<String>`, `Computed<String>`, numeric signals/computeds (`Signal<N>`/`Computed<N>`), or closures returning `String`, `&'static str`, or a number (`Fn() -> String` / `Fn() -> &'static str` / `Fn() -> N`). Empty string omits the property. Bare numeric literals (`style:opacity=0.5`) are static text too.
+- **Attributes**: `name={expr}` accepts literals, `&str`/`String`/`&String` (e.g. `title={&name}`), numbers and `char`, `bool`, `Option<A>`, `Signal<T: Display>`, `Computed<T: Display>`, and closures. `ElementBuilder::attr` accepts `&str`/`String`/`&String`, numbers/`char`, `bool`, `Option<A>`, `Signal<String>`/`Signal<bool>`, `Computed<String>`/`Computed<bool>`, the explicit numeric/`&'static str` signal shapes, and closures whose output implements `AttrOutput`; numeric or other `Display` `Signal<T>`/`Computed<T>` beyond those shapes are accepted only via `view!` or a closure. Bare numeric literals (`tabindex=0`, `data-x=1.5`, `maxlength=-1`) are accepted as static text, but only plain decimal — hex/suffixed forms (`0x10`, `1u8`) are compile errors (`numeric attribute literals must be plain decimal (e.g. \`0\`, \`1.5\`); use "..." or {expr} for other forms`); any other value after `=` gives `expected "string", number, or {expr} after =`. `Signal<String>`/`Computed<String>` stay `AttrValue::Bound` and `Signal<bool>`/`Computed<bool>` stay `AttrValue::BoundBool`; other reactive text uses `AttrValue::Dynamic`, a closure returning `bool` uses `AttrValue::DynamicBool`, and a static `bool` uses `AttrValue::StaticBool` (presence semantics: bare name or omitted). Builder closures returning a user `Display` type opt in with `impl AttrOutput for MyType {}`, re-exported as `lumen::AttrOutput`. Literals plus at most one `class={expr}` merge into one `class` attribute; a bool-valued `class={..}` is a compile error pointing to `class:name={cond}`.
+- **Two-way binding**: `bind:value={sig}` on `<input>`/`<textarea>` and `bind:checked={sig}` on `<input>`, sugar over `value`/`checked` plus `on:input`/`on:change` (`Signal<String>` / `Signal<bool>` only). For `bind:checked` the macro enforces `type="checkbox"` only when a literal `type` attribute is present — a raw-string literal counts too (`type=r#"checkbox"#`); with no literal `type` there is no type check. Builder equivalents: `ElementBuilder::bind_value` / `bind_checked`. A user `on:input`/`on:change` handler on the same element still runs, after the signal write.
+- **Compile-time checks**: void elements (`area base br col embed hr img input link meta source track wbr`) with children, or an **unclosed** void element (an empty explicit closing tag such as `<br></br>` is accepted), duplicate attributes (`bind:value` counts as `value`; a second bare `class`, or a bare `class` next to a literal/`class={expr}`, is a duplicate `class={..}`), and `bind:` on a wrong element or with a wrong type are compile errors. Diagnostics point at the offending token (the duplicate attribute, void tag name, bad numeric literal, or unsupported expression), not the whole invocation. See [Syntax guide](syntax.md) section 12 for the exact messages.
 - **Events**: `on:mount`, `on:click`, `on:input`, `on:submit`, `on:change`, `on:keydown`, `on:blur`, `on:focus`.
 - **Refs**: `ref={node_ref}` or `node_ref={node_ref}`.
 - **PascalCase components**: `<Card title="Hi"><p>"Body"</p></Card>` or `<ui::Box flag>{child}</ui::Box>` expands to a function call `Card("Hi", child).into()`.
@@ -24,7 +29,7 @@ Backed by zero-dependency proc-macro `crates/lumen-macros`:
 
 `el("button").class("btn").attr("type", "button").bound_bool_attr("disabled", sig).class_toggle("on", move || ok.get()).style_prop("color", move || c.get()).node_ref(nr).on_mount(|| ...).on_click(|| ...).child("OK").build()`
 
-Concise tag shorthands live in `lumen::html::{div, span, p, button, input, ...}`.
+Tag shorthands live in `lumen::html`: 110 functions, one per standard HTML element (`div`, `span`, `p`, `button`, `input`, `section`, `table`, ...). `script` and `style` are excluded because SSR escapes text children and those are raw-text elements; use `el("script")` for them, and `el("svg")`/`el("math")` for non-HTML tags.
 
 ## Control Flow, Async, Errors & Portals
 
@@ -43,6 +48,7 @@ Concise tag shorthands live in `lumen::html::{div, span, p, button, input, ...}`
 ## Server-Side Rendering (SSR)
 
 - `render_to_string(&view) -> String` (pre-sizes buffer via `estimate_capacity`, escapes text/attrs, skips closing tags on void elements, merges `dyn_classes`/`dyn_styles`).
+- `<textarea>` rule: an attribute named `value` on a `<textarea>` renders as text content, preceded by one newline (`<textarea>\n` + escaped value + children + `</textarea>`), because the HTML parser drops exactly one leading newline. This makes `bind:value` on a textarea correct in SSR.
 - `render_to_writer(&view, &mut writer) -> std::io::Result<()>` (streaming writer, byte-identical output to `render_to_string`).
 - `render_into_buf(&view, &mut String)` (appends into caller-owned reusable buffer).
 - Zero-allocation misses & single-allocation 100-dynamic-node SSR verified by [ssr_alloc_count.rs](../crates/lumen-view/tests/ssr_alloc_count.rs).

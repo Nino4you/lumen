@@ -66,6 +66,15 @@ impl DynamicText {
     fn est_len(&self) -> usize {
         self.0.est_len()
     }
+
+    /// Untracked string form (SSR/hydration bridge; bool kinds excluded by callers).
+    #[doc(hidden)]
+    #[inline]
+    pub fn to_string_untracked(&self) -> String {
+        let mut s = String::new();
+        let _ = self.fmt_untracked(&mut s);
+        s
+    }
 }
 
 struct SignalDisplaySource<T>(Signal<T>);
@@ -103,6 +112,201 @@ where
 
     fn est_len(&self) -> usize {
         16
+    }
+}
+
+// Separator is written only when both merged pieces are non-empty.
+struct CountingWriter<'a> {
+    inner: &'a mut dyn fmt::Write,
+    count: usize,
+}
+
+impl fmt::Write for CountingWriter<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.count += s.len();
+        self.inner.write_str(s)
+    }
+}
+
+struct BufferedWriter {
+    stack: [u8; 256],
+    len: usize,
+    heap: Option<Vec<u8>>,
+}
+
+impl BufferedWriter {
+    fn new() -> Self {
+        Self {
+            stack: [0; 256],
+            len: 0,
+            heap: None,
+        }
+    }
+
+    fn flush(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        match &self.heap {
+            Some(v) => w.write_str(unsafe { std::str::from_utf8_unchecked(v) }),
+            None => w.write_str(unsafe { std::str::from_utf8_unchecked(&self.stack[..self.len]) }),
+        }
+    }
+}
+
+impl fmt::Write for BufferedWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let bytes = s.as_bytes();
+        if let Some(v) = &mut self.heap {
+            v.extend_from_slice(bytes);
+        } else if self.len + bytes.len() <= self.stack.len() {
+            self.stack[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        } else {
+            let mut v = Vec::with_capacity((self.len + bytes.len()).max(512));
+            v.extend_from_slice(&self.stack[..self.len]);
+            v.extend_from_slice(bytes);
+            self.heap = Some(v);
+        }
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
+fn fmt_prefixed_untracked(
+    prefix: &str,
+    inner: &DynamicText,
+    w: &mut dyn fmt::Write,
+) -> fmt::Result {
+    if prefix.is_empty() {
+        return inner.fmt_untracked(w);
+    }
+    let mut bw = BufferedWriter::new();
+    inner.fmt_untracked(&mut bw)?;
+    if bw.len == 0 {
+        w.write_str(prefix)
+    } else {
+        write!(w, "{} ", prefix)?;
+        bw.flush(w)
+    }
+}
+
+fn fmt_prefixed_tracked(prefix: &str, inner: &DynamicText, buf: &mut String) {
+    if prefix.is_empty() {
+        inner.fmt_tracked(buf);
+        return;
+    }
+    buf.push_str(prefix);
+    let start = buf.len();
+    inner.fmt_tracked(buf);
+    if buf.len() > start {
+        buf.insert(start, ' ');
+    }
+}
+
+// PrefixedSource ('static, macro) vs PrefixedOwnedSource (owned, builder):
+// separate types so the macro path needs no allocation for its prefix.
+struct PrefixedSource(&'static str, DynamicText);
+
+impl DynTextSource for PrefixedSource {
+    fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        fmt_prefixed_untracked(self.0, &self.1, w)
+    }
+
+    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+        fmt_prefixed_tracked(self.0, &self.1, buf);
+        Ok(())
+    }
+
+    fn est_len(&self) -> usize {
+        self.0.len() + 1 + self.1.est_len()
+    }
+}
+
+// Builder class merge source: owned prefix, written into the caller's buffer.
+struct PrefixedOwnedSource(String, DynamicText);
+
+impl DynTextSource for PrefixedOwnedSource {
+    fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        fmt_prefixed_untracked(&self.0, &self.1, w)
+    }
+
+    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+        fmt_prefixed_tracked(&self.0, &self.1, buf);
+        Ok(())
+    }
+
+    fn est_len(&self) -> usize {
+        self.0.len() + 1 + self.1.est_len()
+    }
+}
+
+struct SuffixedSource(DynamicText, String);
+
+impl DynTextSource for SuffixedSource {
+    fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        let count = {
+            let mut cw = CountingWriter { inner: w, count: 0 };
+            self.0.fmt_untracked(&mut cw)?;
+            cw.count
+        };
+        if self.1.is_empty() {
+            Ok(())
+        } else if count > 0 {
+            write!(w, " {}", self.1)
+        } else {
+            w.write_str(&self.1)
+        }
+    }
+
+    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+        let start = buf.len();
+        self.0.fmt_tracked(buf);
+        if !self.1.is_empty() {
+            if buf.len() > start {
+                buf.push(' ');
+            }
+            buf.push_str(&self.1);
+        }
+        Ok(())
+    }
+
+    fn est_len(&self) -> usize {
+        self.0.est_len() + 1 + self.1.len()
+    }
+}
+
+struct ConcatSource(DynamicText, DynamicText);
+
+impl DynTextSource for ConcatSource {
+    fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        let count = {
+            let mut cw = CountingWriter { inner: w, count: 0 };
+            self.0.fmt_untracked(&mut cw)?;
+            cw.count
+        };
+        if count == 0 {
+            return self.1.fmt_untracked(w);
+        }
+        let mut bw = BufferedWriter::new();
+        self.1.fmt_untracked(&mut bw)?;
+        if bw.len > 0 {
+            w.write_char(' ')?;
+            bw.flush(w)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+        let start = buf.len();
+        self.0.fmt_tracked(buf);
+        let mid = buf.len();
+        self.1.fmt_tracked(buf);
+        if mid > start && buf.len() > mid {
+            buf.insert(mid, ' ');
+        }
+        Ok(())
+    }
+
+    fn est_len(&self) -> usize {
+        self.0.est_len() + 1 + self.1.est_len()
     }
 }
 
@@ -619,6 +823,27 @@ pub enum AttrValue {
     ///   `remove_attribute(name)`, as one effect per binding. Never
     ///   `set_attribute(name, "false")`.
     BoundBool(Signal<bool>),
+    /// Reactive text value: closure, `Signal<T: Display>`, `Computed<T: Display>`.
+    Dynamic(DynamicText),
+    /// Reactive presence from a closure; renders like `BoundBool`.
+    DynamicBool(Rc<dyn Fn() -> bool>),
+    /// Static presence: `true` renders the bare name, `false` omits the attribute.
+    StaticBool(bool),
+}
+
+impl AttrValue {
+    /// Untracked text form shared by SSR and hydration; `None` for bool kinds.
+    #[doc(hidden)]
+    #[inline]
+    pub fn text_untracked(&self) -> Option<String> {
+        match self {
+            AttrValue::Static(s) => Some(s.clone()),
+            AttrValue::StaticStr(s) => Some((*s).to_string()),
+            AttrValue::Bound(sig) => Some(sig.with_untracked(|s| s.clone())),
+            AttrValue::Dynamic(dt) => Some(dt.to_string_untracked()),
+            AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_) => None,
+        }
+    }
 }
 
 impl From<&str> for AttrValue {
@@ -629,6 +854,11 @@ impl From<&str> for AttrValue {
 impl From<String> for AttrValue {
     fn from(s: String) -> Self {
         Self::Static(s)
+    }
+}
+impl From<&String> for AttrValue {
+    fn from(s: &String) -> Self {
+        Self::Static(s.clone())
     }
 }
 impl From<Signal<String>> for AttrValue {
@@ -649,6 +879,49 @@ impl From<Computed<String>> for AttrValue {
 impl From<Computed<bool>> for AttrValue {
     fn from(c: Computed<bool>) -> Self {
         Self::BoundBool(c.as_signal())
+    }
+}
+impl From<bool> for AttrValue {
+    fn from(v: bool) -> Self {
+        Self::StaticBool(v)
+    }
+}
+impl<A: Into<AttrValue>> From<Option<A>> for AttrValue {
+    fn from(opt: Option<A>) -> Self {
+        match opt {
+            Some(v) => v.into(),
+            None => Self::StaticBool(false),
+        }
+    }
+}
+
+/// Return types a reactive attribute closure may have.
+/// Implemented for `String`, `&'static str`, `char`, all integer and float
+/// primitives (text value) and `bool` (presence).
+/// Opt a `Display` type in with `impl AttrOutput for MyType {}`.
+pub trait AttrOutput: fmt::Display + Sized + 'static {
+    #[doc(hidden)]
+    fn __lumen_attr<F: Fn() -> Self + 'static>(f: F) -> AttrValue {
+        AttrValue::Dynamic(DynamicText(Rc::new(ReactiveFnSource(f))))
+    }
+}
+
+impl AttrOutput for String {}
+impl AttrOutput for &'static str {}
+
+impl AttrOutput for bool {
+    fn __lumen_attr<F: Fn() -> Self + 'static>(f: F) -> AttrValue {
+        AttrValue::DynamicBool(Rc::new(f))
+    }
+}
+
+impl<F, R> From<F> for AttrValue
+where
+    F: Fn() -> R + 'static,
+    R: AttrOutput,
+{
+    fn from(f: F) -> Self {
+        R::__lumen_attr(f)
     }
 }
 
@@ -755,6 +1028,140 @@ macro_rules! impl_primitive_signal_views {
 
 impl_primitive_signal_views!(i32, i64, u32, u64, usize, isize, f32, f64, bool);
 
+macro_rules! impl_static_numeric_views {
+    ($($t:ty),* $(,)?) => {
+        $(
+            impl From<$t> for View {
+                #[inline]
+                fn from(v: $t) -> Self {
+                    View::Text(v.to_string())
+                }
+            }
+        )*
+    };
+}
+
+impl_static_numeric_views!(
+    char, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64
+);
+
+macro_rules! impl_primitive_attr_values {
+    ($($t:ty),* $(,)?) => {
+        $(
+            impl AttrOutput for $t {}
+            impl From<$t> for AttrValue {
+                #[inline]
+                fn from(v: $t) -> Self {
+                    Self::Static(v.to_string())
+                }
+            }
+            impl From<Signal<$t>> for AttrValue {
+                #[inline]
+                fn from(s: Signal<$t>) -> Self {
+                    Self::Dynamic(DynamicText(Rc::new(SignalDisplaySource(s))))
+                }
+            }
+            impl From<Computed<$t>> for AttrValue {
+                #[inline]
+                fn from(c: Computed<$t>) -> Self {
+                    Self::Dynamic(DynamicText(Rc::new(SignalDisplaySource(c.as_signal()))))
+                }
+            }
+        )*
+    };
+}
+
+impl_primitive_attr_values!(
+    char, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64
+);
+
+impl From<Signal<&'static str>> for AttrValue {
+    #[inline]
+    fn from(s: Signal<&'static str>) -> Self {
+        Self::Dynamic(DynamicText(Rc::new(SignalDisplaySource(s))))
+    }
+}
+impl From<Computed<&'static str>> for AttrValue {
+    #[inline]
+    fn from(c: Computed<&'static str>) -> Self {
+        Self::Dynamic(DynamicText(Rc::new(SignalDisplaySource(c.as_signal()))))
+    }
+}
+
+// Merge two class values into one attribute (builder only, at build time).
+fn class_static_piece(v: &AttrValue) -> Option<&str> {
+    match v {
+        AttrValue::Static(s) => Some(s),
+        AttrValue::StaticStr(s) => Some(s),
+        _ => None,
+    }
+}
+
+fn is_bool_class(v: &AttrValue) -> bool {
+    matches!(
+        v,
+        AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_)
+    )
+}
+
+fn class_as_dynamic(v: AttrValue) -> Option<DynamicText> {
+    match v {
+        AttrValue::Bound(sig) => Some(DynamicText(Rc::new(SignalDisplaySource(sig)))),
+        AttrValue::Dynamic(dt) => Some(dt),
+        _ => None,
+    }
+}
+
+fn merge_class_attr(old: AttrValue, new: AttrValue) -> AttrValue {
+    // Bool class values contribute no class text (as in merge_class).
+    if is_bool_class(&old) && is_bool_class(&new) {
+        return AttrValue::StaticBool(false);
+    }
+    if is_bool_class(&old) {
+        return new;
+    }
+    if is_bool_class(&new) {
+        return old;
+    }
+    if let (Some(o), Some(n)) = (class_static_piece(&old), class_static_piece(&new)) {
+        if o.is_empty() {
+            return new;
+        }
+        if n.is_empty() {
+            return old;
+        }
+        return AttrValue::Static(format!("{o} {n}"));
+    }
+    if let Some(o) = class_static_piece(&old) {
+        if o.is_empty() {
+            return new;
+        }
+        let o = o.to_string();
+        return match class_as_dynamic(new) {
+            Some(dt) => AttrValue::Dynamic(DynamicText(Rc::new(PrefixedOwnedSource(o, dt)))),
+            None => AttrValue::Static(o),
+        };
+    }
+    if let Some(n) = class_static_piece(&new) {
+        if n.is_empty() {
+            return old;
+        }
+        let n = n.to_string();
+        return match class_as_dynamic(old) {
+            Some(dt) => AttrValue::Dynamic(DynamicText(Rc::new(SuffixedSource(dt, n)))),
+            None => AttrValue::Static(n),
+        };
+    }
+    match (class_as_dynamic(old), class_as_dynamic(new)) {
+        (Some(o), Some(n)) => AttrValue::Dynamic(DynamicText(Rc::new(ConcatSource(o, n)))),
+        (Some(dt), None) | (None, Some(dt)) => AttrValue::Dynamic(dt),
+        (None, None) => AttrValue::StaticBool(false),
+    }
+}
+
+#[doc(hidden)]
+pub struct __AttrWrap<T>(pub std::cell::Cell<Option<T>>);
+
 #[doc(hidden)]
 pub struct __ViewWrap<T>(pub std::cell::Cell<Option<T>>);
 
@@ -767,8 +1174,9 @@ pub struct __StyleWrap<T>(pub std::cell::Cell<Option<T>>);
 #[doc(hidden)]
 pub mod __view_convert {
     use super::{
-        __CondWrap, __StyleWrap, __ViewWrap, dyn_computed, dyn_text, reactive, Computed, Signal,
-        View,
+        __AttrWrap, __CondWrap, __StyleWrap, __ViewWrap, dyn_computed, dyn_text, reactive,
+        AttrValue, Computed, DynamicText, PrefixedSource, ReactiveFnSource, Signal,
+        SignalDisplaySource, View,
     };
     use std::fmt;
     use std::rc::Rc;
@@ -816,6 +1224,157 @@ pub mod __view_convert {
         #[inline]
         fn __lumen_into_view(&self) -> View {
             reactive(self.0.take().expect("view! expr taken once"))
+        }
+    }
+
+    pub trait IntoAttrKind {
+        fn __lumen_into_attr(&self) -> AttrValue;
+    }
+    impl<T: Into<AttrValue>> IntoAttrKind for &&&__AttrWrap<T> {
+        #[inline]
+        fn __lumen_into_attr(&self) -> AttrValue {
+            self.0.take().expect("view! expr taken once").into()
+        }
+    }
+
+    pub trait SignalDisplayAttrKind {
+        fn __lumen_into_attr(&self) -> AttrValue;
+    }
+    impl<T: fmt::Display + 'static> SignalDisplayAttrKind for &&__AttrWrap<Signal<T>> {
+        #[inline]
+        fn __lumen_into_attr(&self) -> AttrValue {
+            let s = self.0.take().expect("view! expr taken once");
+            AttrValue::Dynamic(DynamicText(Rc::new(SignalDisplaySource(s))))
+        }
+    }
+
+    pub trait ComputedDisplayAttrKind {
+        fn __lumen_into_attr(&self) -> AttrValue;
+    }
+    impl<T: fmt::Display + Clone + PartialEq + 'static> ComputedDisplayAttrKind
+        for &__AttrWrap<Computed<T>>
+    {
+        #[inline]
+        fn __lumen_into_attr(&self) -> AttrValue {
+            let c = self.0.take().expect("view! expr taken once");
+            AttrValue::Dynamic(DynamicText(Rc::new(SignalDisplaySource(c.as_signal()))))
+        }
+    }
+
+    pub trait FnDisplayAttrKind {
+        fn __lumen_into_attr(&self) -> AttrValue;
+    }
+    impl<F, R> FnDisplayAttrKind for __AttrWrap<F>
+    where
+        F: Fn() -> R + 'static,
+        R: fmt::Display,
+    {
+        #[inline]
+        fn __lumen_into_attr(&self) -> AttrValue {
+            let f = self.0.take().expect("view! expr taken once");
+            AttrValue::Dynamic(DynamicText(Rc::new(ReactiveFnSource(f))))
+        }
+    }
+
+    // `class={..}` tiers. The macro emits one extra `&` for class
+    // expressions, freeing the closest autoref slot for the bool catcher:
+    // a bool carries no class text, so `class={..}` with a bool value is a
+    // compile error (toggle one class with `class:name={cond}` instead).
+    // The catcher's method requires this hint trait, which is implemented
+    // for nothing, so the failure names it at the user expression and does
+    // not fall through to the text tiers below.
+    #[doc(hidden)]
+    pub trait __ClassExprMustProduceTextUseClassNameCondToToggle {}
+
+    #[doc(hidden)]
+    pub trait __BoolClassValue {}
+    impl __BoolClassValue for bool {}
+    impl __BoolClassValue for Signal<bool> {}
+    impl __BoolClassValue for Computed<bool> {}
+    impl<F> __BoolClassValue for F where F: Fn() -> bool + 'static {}
+    impl<A: __BoolClassValue> __BoolClassValue for Option<A> {}
+
+    pub trait BoolClassExprKind {
+        fn __lumen_into_class_attr(&self) -> AttrValue
+        where
+            Self: __ClassExprMustProduceTextUseClassNameCondToToggle;
+    }
+    impl<T: __BoolClassValue> BoolClassExprKind for &&&&__AttrWrap<T> {
+        fn __lumen_into_class_attr(&self) -> AttrValue
+        where
+            Self: __ClassExprMustProduceTextUseClassNameCondToToggle,
+        {
+            unreachable!("bool-valued `class={{..}}` is rejected at compile time")
+        }
+    }
+
+    pub trait IntoClassAttrKind {
+        fn __lumen_into_class_attr(&self) -> AttrValue;
+    }
+    impl<T: Into<AttrValue>> IntoClassAttrKind for &&&__AttrWrap<T> {
+        #[inline]
+        fn __lumen_into_class_attr(&self) -> AttrValue {
+            self.0.take().expect("view! expr taken once").into()
+        }
+    }
+
+    pub trait SignalDisplayClassAttrKind {
+        fn __lumen_into_class_attr(&self) -> AttrValue;
+    }
+    impl<T: fmt::Display + 'static> SignalDisplayClassAttrKind for &&__AttrWrap<Signal<T>> {
+        #[inline]
+        fn __lumen_into_class_attr(&self) -> AttrValue {
+            let s = self.0.take().expect("view! expr taken once");
+            AttrValue::Dynamic(DynamicText(Rc::new(SignalDisplaySource(s))))
+        }
+    }
+
+    pub trait ComputedDisplayClassAttrKind {
+        fn __lumen_into_class_attr(&self) -> AttrValue;
+    }
+    impl<T: fmt::Display + Clone + PartialEq + 'static> ComputedDisplayClassAttrKind
+        for &__AttrWrap<Computed<T>>
+    {
+        #[inline]
+        fn __lumen_into_class_attr(&self) -> AttrValue {
+            let c = self.0.take().expect("view! expr taken once");
+            AttrValue::Dynamic(DynamicText(Rc::new(SignalDisplaySource(c.as_signal()))))
+        }
+    }
+
+    pub trait FnDisplayClassAttrKind {
+        fn __lumen_into_class_attr(&self) -> AttrValue;
+    }
+    impl<F, R> FnDisplayClassAttrKind for __AttrWrap<F>
+    where
+        F: Fn() -> R + 'static,
+        R: fmt::Display,
+    {
+        #[inline]
+        fn __lumen_into_class_attr(&self) -> AttrValue {
+            let f = self.0.take().expect("view! expr taken once");
+            AttrValue::Dynamic(DynamicText(Rc::new(ReactiveFnSource(f))))
+        }
+    }
+
+    pub fn merge_class(prefix: &'static str, v: AttrValue) -> AttrValue {
+        match v {
+            AttrValue::Static(s) if prefix.is_empty() => AttrValue::Static(s),
+            AttrValue::Static(s) if s.is_empty() => AttrValue::StaticStr(prefix),
+            AttrValue::Static(s) => AttrValue::Static(format!("{prefix} {s}")),
+            AttrValue::StaticStr(s) if prefix.is_empty() => AttrValue::StaticStr(s),
+            AttrValue::StaticStr("") => AttrValue::StaticStr(prefix),
+            AttrValue::StaticStr(s) => AttrValue::Static(format!("{prefix} {s}")),
+            AttrValue::Bound(sig) => AttrValue::Dynamic(DynamicText(Rc::new(PrefixedSource(
+                prefix,
+                DynamicText(Rc::new(SignalDisplaySource(sig))),
+            )))),
+            AttrValue::Dynamic(dt) => {
+                AttrValue::Dynamic(DynamicText(Rc::new(PrefixedSource(prefix, dt))))
+            }
+            AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_) => {
+                AttrValue::StaticStr(prefix)
+            }
         }
     }
 
@@ -876,44 +1435,123 @@ pub mod __view_convert {
     pub trait StringStyleKind {
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String>;
     }
-    impl StringStyleKind for &&&__StyleWrap<String> {
+    impl<T: fmt::Display + 'static> StringStyleKind for &&&__StyleWrap<T> {
         #[inline]
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String> {
             let s = self.0.take().expect("style expr taken once");
-            Rc::new(move || s.clone())
+            Rc::new(move || s.to_string())
         }
     }
 
     pub trait SignalStyleKind {
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String>;
     }
-    impl SignalStyleKind for &&__StyleWrap<Signal<String>> {
+    impl<T: fmt::Display + Clone + 'static> SignalStyleKind for &&__StyleWrap<Signal<T>> {
         #[inline]
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String> {
             let s = self.0.take().expect("style expr taken once");
-            Rc::new(move || s.get())
+            // Borrowed read: one allocation per update, as before.
+            Rc::new(move || s.with(|v| v.to_string()))
         }
     }
 
     pub trait ComputedStyleKind {
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String>;
     }
-    impl ComputedStyleKind for &__StyleWrap<Computed<String>> {
+    impl<T: fmt::Display + Clone + PartialEq + 'static> ComputedStyleKind
+        for &__StyleWrap<Computed<T>>
+    {
         #[inline]
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String> {
             let c = self.0.take().expect("style expr taken once");
-            Rc::new(move || c.get())
+            Rc::new(move || c.with(|v| v.to_string()))
         }
+    }
+
+    // Move a `String` result through unchanged instead of copying it; the
+    // type check is resolved at compile time.
+    #[inline]
+    fn into_style_string<R: fmt::Display + 'static>(v: R) -> String {
+        let mut slot = Some(v);
+        if let Some(s) = (&mut slot as &mut dyn std::any::Any).downcast_mut::<Option<String>>() {
+            return s.take().unwrap_or_default();
+        }
+        slot.map_or_else(String::new, |v| v.to_string())
     }
 
     pub trait FnStyleKind {
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String>;
     }
-    impl<F: Fn() -> String + 'static> FnStyleKind for __StyleWrap<F> {
+    impl<F, R> FnStyleKind for __StyleWrap<F>
+    where
+        F: Fn() -> R + 'static,
+        R: fmt::Display + 'static,
+    {
         #[inline]
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String> {
-            Rc::new(self.0.take().expect("style expr taken once"))
+            let f = self.0.take().expect("style expr taken once");
+            Rc::new(move || into_style_string(f()))
         }
+    }
+
+    pub fn bind_value_signal(s: Signal<String>) -> Signal<String> {
+        s
+    }
+
+    pub fn bind_checked_signal(s: Signal<bool>) -> Signal<bool> {
+        s
+    }
+
+    pub fn bind_value(sig: Signal<String>) -> Rc<dyn Fn(String)> {
+        Rc::new(move |v: String| sig.set(v))
+    }
+
+    pub fn bind_value_with(
+        sig: Signal<String>,
+        user: impl Fn(String) + 'static,
+    ) -> Rc<dyn Fn(String)> {
+        Rc::new(move |v: String| {
+            sig.set(v.clone());
+            user(v);
+        })
+    }
+
+    thread_local! {
+        // `checked` of the change event's target while its handler runs.
+        static EVENT_CHECKED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Run a change handler with the target's real `checked` state visible
+    /// to `bind:checked` (set by the DOM renderer for checkbox targets).
+    pub fn with_event_checked<R>(checked: Option<bool>, f: impl FnOnce() -> R) -> R {
+        let prev = EVENT_CHECKED.with(|c| c.replace(checked));
+        let out = f();
+        EVENT_CHECKED.with(|c| c.set(prev));
+        out
+    }
+
+    // Prefer the DOM's state, so a `form.reset()` or other silent change
+    // cannot invert the binding; toggle only when no state is known.
+    #[inline]
+    fn sync_checked(sig: Signal<bool>) {
+        match EVENT_CHECKED.with(std::cell::Cell::get) {
+            Some(on) => sig.set(on),
+            None => sig.update(|b| *b = !*b),
+        }
+    }
+
+    pub fn bind_checked(sig: Signal<bool>) -> Rc<dyn Fn(String)> {
+        Rc::new(move |_: String| sync_checked(sig))
+    }
+
+    pub fn bind_checked_with(
+        sig: Signal<bool>,
+        user: impl Fn(String) + 'static,
+    ) -> Rc<dyn Fn(String)> {
+        Rc::new(move |v: String| {
+            sync_checked(sig);
+            user(v);
+        })
     }
 }
 
@@ -933,6 +1571,8 @@ pub struct ElementBuilder {
     on_keydown: Option<Rc<dyn Fn(String)>>,
     on_blur: Option<Rc<dyn Fn()>>,
     on_focus: Option<Rc<dyn Fn()>>,
+    bound_value: Option<Signal<String>>,
+    bound_checked: Option<Signal<bool>>,
 }
 
 pub fn el(tag: &str) -> ElementBuilder {
@@ -951,6 +1591,8 @@ pub fn el(tag: &str) -> ElementBuilder {
         on_keydown: None,
         on_blur: None,
         on_focus: None,
+        bound_value: None,
+        bound_checked: None,
     }
 }
 
@@ -969,32 +1611,35 @@ pub fn fragment(children: impl IntoIterator<Item = View>) -> View {
 }
 
 impl ElementBuilder {
+    /// Set attribute `name` to `value` (merged into a single attribute
+    /// when `name` is `"class"` and called twice).
+    ///
+    /// Note for `"class"`: a bool-valued `value` (`bool`, `Signal<bool>`,
+    /// `Computed<bool>`, or a closure returning `bool`) contributes no
+    /// class text when merged — the text class already set wins and the
+    /// condition is not consulted. This differs from `view!`, where a
+    /// bool-valued `class={..}` is a compile error; toggle a single class
+    /// here with [`class_toggle`](Self::class_toggle).
     pub fn attr(mut self, name: &str, value: impl Into<AttrValue>) -> Self {
-        self.attrs.push((name.to_string(), value.into()));
+        let value = value.into();
+        // Keep a single class attribute whatever the call order.
+        if name == "class" {
+            if let Some(idx) = self.attrs.iter().position(|(n, _)| n == "class") {
+                let old = std::mem::replace(&mut self.attrs[idx].1, AttrValue::StaticBool(false));
+                self.attrs[idx].1 = merge_class_attr(old, value);
+                return self;
+            }
+        }
+        self.attrs.push((name.to_string(), value));
         self
     }
 
     pub fn class(mut self, cls: &str) -> Self {
         // Merge into a single class attribute: readable at call sites,
         // one DOM write at render time.
-        if let Some((_, val)) = self.attrs.iter_mut().find(|(n, _)| n == "class") {
-            match val {
-                AttrValue::Static(existing) => {
-                    existing.push(' ');
-                    existing.push_str(cls);
-                }
-                AttrValue::StaticStr(existing) => {
-                    let mut s = String::with_capacity(existing.len() + 1 + cls.len());
-                    s.push_str(existing);
-                    s.push(' ');
-                    s.push_str(cls);
-                    *val = AttrValue::Static(s);
-                }
-                _ => {
-                    self.attrs
-                        .push(("class".into(), AttrValue::Static(cls.to_string())));
-                }
-            }
+        if let Some(idx) = self.attrs.iter().position(|(n, _)| n == "class") {
+            let old = std::mem::replace(&mut self.attrs[idx].1, AttrValue::StaticBool(false));
+            self.attrs[idx].1 = merge_class_attr(old, AttrValue::Static(cls.to_string()));
         } else {
             self.attrs
                 .push(("class".into(), AttrValue::Static(cls.to_string())));
@@ -1036,6 +1681,37 @@ impl ElementBuilder {
     /// ` disabled` when true, omitted when false (see [`AttrValue::BoundBool`]).
     pub fn bound_bool_attr(self, name: &str, sig: Signal<bool>) -> Self {
         self.attr(name, AttrValue::BoundBool(sig))
+    }
+
+    /// Two-way-bind the `value` attribute to a signal: renders the
+    /// signal's current value and writes input events back into it.
+    /// Supported on `<input>` and `<textarea>` (on a `<textarea>` the
+    /// value renders as text content). Composes with `oninput` /
+    /// `on_input` regardless of call order: the signal is written
+    /// before the user handler runs.
+    pub fn bind_value(mut self, sig: Signal<String>) -> Self {
+        self.set_single_attr("value", AttrValue::Bound(sig));
+        self.bound_value = Some(sig);
+        self
+    }
+
+    // Replace an existing `name` attribute instead of adding a second one
+    // (SSR would emit both and the browser would keep the first).
+    fn set_single_attr(&mut self, name: &str, value: AttrValue) {
+        self.attrs.retain(|(n, _)| n != name);
+        self.attrs.push((name.to_string(), value));
+    }
+
+    /// Two-way-bind the `checked` attribute of a checkbox to a signal:
+    /// renders presence from the signal and sets it from the box's
+    /// real `checked` state on change events. Supported on
+    /// `<input type="checkbox">` only. Composes with `on_change`
+    /// regardless of call order: the signal is updated before the user
+    /// handler runs.
+    pub fn bind_checked(mut self, sig: Signal<bool>) -> Self {
+        self.set_single_attr("checked", AttrValue::BoundBool(sig));
+        self.bound_checked = Some(sig);
+        self
     }
 
     /// Snake-case alias for [`onclick`](Self::onclick) (docs/api-naming.md F3).
@@ -1107,6 +1783,24 @@ impl ElementBuilder {
     }
 
     pub fn build(self) -> View {
+        let on_input = match (self.bound_value, self.on_input) {
+            (Some(sig), Some(user)) => {
+                Some(__view_convert::bind_value_with(sig, move |v: String| {
+                    user(v)
+                }))
+            }
+            (Some(sig), None) => Some(__view_convert::bind_value(sig)),
+            (None, user) => user,
+        };
+        let on_change = match (self.bound_checked, self.on_change) {
+            (Some(sig), Some(user)) => {
+                Some(__view_convert::bind_checked_with(sig, move |v: String| {
+                    user(v)
+                }))
+            }
+            (Some(sig), None) => Some(__view_convert::bind_checked(sig)),
+            (None, user) => user,
+        };
         View::Element(Element {
             tag: self.tag,
             attrs: self.attrs,
@@ -1116,9 +1810,9 @@ impl ElementBuilder {
             node_ref: self.node_ref,
             on_mount: self.on_mount,
             on_click: self.on_click,
-            on_input: self.on_input,
+            on_input,
             on_submit: self.on_submit,
-            on_change: self.on_change,
+            on_change,
             on_keydown: self.on_keydown,
             on_blur: self.on_blur,
             on_focus: self.on_focus,
@@ -1302,6 +1996,13 @@ fn estimate_capacity(view: &View) -> usize {
                             0
                         }
                     }
+                    AttrValue::Dynamic(dt) => 1usize
+                        .saturating_add(name.len())
+                        .saturating_add(3)
+                        .saturating_add(dt.est_len()),
+                    AttrValue::DynamicBool(_) => 1usize.saturating_add(name.len()),
+                    AttrValue::StaticBool(true) => 1usize.saturating_add(name.len()),
+                    AttrValue::StaticBool(false) => 0,
                 });
             }
             if !e.dyn_classes.is_empty() {
@@ -1551,6 +2252,70 @@ impl<F: FnMut(&str) -> std::io::Result<()>> fmt::Write for EscapingIoWriter<'_, 
     }
 }
 
+#[cold]
+#[inline(never)]
+fn render_extra_attr<S: HtmlSink>(name: &str, value: &AttrValue, out: &mut S) {
+    match value {
+        AttrValue::Dynamic(dt) => {
+            out.push_byte(b' ');
+            out.push_str(name);
+            out.push_str("=\"");
+            out.write_dt(dt);
+            out.push_byte(b'"');
+        }
+        AttrValue::DynamicBool(f) if untrack(|| f()) => {
+            out.push_byte(b' ');
+            out.push_str(name);
+        }
+        AttrValue::StaticBool(true) => {
+            out.push_byte(b' ');
+            out.push_str(name);
+        }
+        _ => {}
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn render_extra_attr_writer<F: FnMut(&str) -> std::io::Result<()>>(
+    name: &str,
+    value: &AttrValue,
+    push: &mut F,
+) -> std::io::Result<()> {
+    match value {
+        AttrValue::Dynamic(dt) => {
+            push(" ")?;
+            push(name)?;
+            push("=\"")?;
+            let res = {
+                let mut writer = EscapingIoWriter(push, Ok(()));
+                let _ = dt.fmt_untracked(&mut writer);
+                writer.1
+            };
+            res?;
+            push("\"")
+        }
+        AttrValue::DynamicBool(f) => {
+            if untrack(|| f()) {
+                push(" ")?;
+                push(name)?;
+            }
+            Ok(())
+        }
+        AttrValue::StaticBool(true) => {
+            push(" ")?;
+            push(name)
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn dyn_attr_string(dt: &DynamicText) -> String {
+    dt.to_string_untracked()
+}
+
 fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
     match view {
         View::Empty => {}
@@ -1583,12 +2348,18 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
         View::Element(e) => {
             out.push_byte(b'<');
             out.push_str(&e.tag);
+            let is_textarea = e.tag == "textarea";
+            let mut textarea_value: Option<&AttrValue> = None;
             let has_dyn_class = !e.dyn_classes.is_empty();
             let has_dyn_style = !e.dyn_styles.is_empty();
             let mut dyn_class_done = false;
             let mut dyn_style_done = false;
 
             for (name, value) in &e.attrs {
+                if is_textarea && name == "value" {
+                    textarea_value = Some(value);
+                    continue;
+                }
                 if has_dyn_class && !dyn_class_done && name == "class" {
                     dyn_class_done = true;
                     let mut has_any = false;
@@ -1614,7 +2385,16 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
                                 }
                             });
                         }
-                        AttrValue::BoundBool(_) => {}
+                        AttrValue::Dynamic(dt) => {
+                            let s = dyn_attr_string(dt);
+                            if !s.is_empty() {
+                                out.escape_str(&s);
+                                has_any = true;
+                            }
+                        }
+                        AttrValue::BoundBool(_)
+                        | AttrValue::DynamicBool(_)
+                        | AttrValue::StaticBool(_) => {}
                     }
                     for (cls, cond) in &e.dyn_classes {
                         if untrack(|| cond()) {
@@ -1657,7 +2437,17 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
                                 }
                             });
                         }
-                        AttrValue::BoundBool(_) => {}
+                        AttrValue::Dynamic(dt) => {
+                            let s = dyn_attr_string(dt);
+                            if !s.is_empty() {
+                                out.escape_str(&s);
+                                has_any = true;
+                                ends_semi = s.trim_end().ends_with(';');
+                            }
+                        }
+                        AttrValue::BoundBool(_)
+                        | AttrValue::DynamicBool(_)
+                        | AttrValue::StaticBool(_) => {}
                     }
                     for (prop, val_fn) in &e.dyn_styles {
                         let v = untrack(|| val_fn());
@@ -1703,6 +2493,11 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
                         sig.with_untracked(|s| out.escape_str(s));
                         out.push_byte(b'"');
                     }
+                    AttrValue::Dynamic(_)
+                    | AttrValue::DynamicBool(_)
+                    | AttrValue::StaticBool(_) => {
+                        render_extra_attr(name, value, out);
+                    }
                 }
             }
 
@@ -1746,6 +2541,12 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
 
             out.push_byte(b'>');
             if !is_void_tag(&e.tag) {
+                if let Some(value) = textarea_value {
+                    if let Some(s) = value.text_untracked() {
+                        out.push_byte(b'\n');
+                        out.escape_str(&s);
+                    }
+                }
                 for c in &e.children {
                     render_into_sink(c, out);
                 }
@@ -1826,12 +2627,18 @@ fn render_into<F: FnMut(&str) -> std::io::Result<()>>(
         View::Element(e) => {
             push("<")?;
             push(&e.tag)?;
+            let is_textarea = e.tag == "textarea";
+            let mut textarea_value: Option<&AttrValue> = None;
             let has_dyn_class = !e.dyn_classes.is_empty();
             let has_dyn_style = !e.dyn_styles.is_empty();
             let mut dyn_class_done = false;
             let mut dyn_style_done = false;
 
             for (name, value) in &e.attrs {
+                if is_textarea && name == "value" {
+                    textarea_value = Some(value);
+                    continue;
+                }
                 if has_dyn_class && !dyn_class_done && name == "class" {
                     dyn_class_done = true;
                     let mut has_any = false;
@@ -1859,7 +2666,16 @@ fn render_into<F: FnMut(&str) -> std::io::Result<()>>(
                                 }
                             })?;
                         }
-                        AttrValue::BoundBool(_) => {}
+                        AttrValue::Dynamic(dt) => {
+                            let s = dyn_attr_string(dt);
+                            if !s.is_empty() {
+                                escape_html_to(&s, push)?;
+                                has_any = true;
+                            }
+                        }
+                        AttrValue::BoundBool(_)
+                        | AttrValue::DynamicBool(_)
+                        | AttrValue::StaticBool(_) => {}
                     }
                     for (cls, cond) in &e.dyn_classes {
                         if untrack(|| cond()) {
@@ -1904,7 +2720,17 @@ fn render_into<F: FnMut(&str) -> std::io::Result<()>>(
                                 }
                             })?;
                         }
-                        AttrValue::BoundBool(_) => {}
+                        AttrValue::Dynamic(dt) => {
+                            let s = dyn_attr_string(dt);
+                            if !s.is_empty() {
+                                has_any = true;
+                                ends_semi = s.trim_end().ends_with(';');
+                                escape_html_to(&s, push)?;
+                            }
+                        }
+                        AttrValue::BoundBool(_)
+                        | AttrValue::DynamicBool(_)
+                        | AttrValue::StaticBool(_) => {}
                     }
                     for (prop, val_fn) in &e.dyn_styles {
                         let v = untrack(|| val_fn());
@@ -1950,6 +2776,11 @@ fn render_into<F: FnMut(&str) -> std::io::Result<()>>(
                         sig.with_untracked(|s| escape_html_to(s, push))?;
                         push("\"")?;
                     }
+                    AttrValue::Dynamic(_)
+                    | AttrValue::DynamicBool(_)
+                    | AttrValue::StaticBool(_) => {
+                        render_extra_attr_writer(name, value, push)?;
+                    }
                 }
             }
 
@@ -1993,6 +2824,12 @@ fn render_into<F: FnMut(&str) -> std::io::Result<()>>(
 
             push(">")?;
             if !is_void_tag(&e.tag) {
+                if let Some(value) = textarea_value {
+                    if let Some(s) = value.text_untracked() {
+                        push("\n")?;
+                        escape_html_to(&s, push)?;
+                    }
+                }
                 for c in &e.children {
                     render_into(c, push)?;
                 }

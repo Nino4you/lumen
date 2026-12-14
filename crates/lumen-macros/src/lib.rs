@@ -58,24 +58,106 @@ impl Cursor {
     }
 }
 
+fn punct(ch: char, spacing: Spacing, span: Span) -> TokenTree {
+    let mut p = Punct::new(ch, spacing);
+    p.set_span(span);
+    TokenTree::Punct(p)
+}
+
 fn compile_error(span: Span, msg: &str) -> TokenStream {
     let mut lit = Literal::string(msg);
     lit.set_span(span);
     let inner = TokenStream::from(TokenTree::Literal(lit));
     let mut grp = Group::new(Delimiter::Parenthesis, inner);
     grp.set_span(span);
+    // Every token (including the `::` and `!` punctuation) carries the target
+    // span: rustc anchors `compile_error!` at the macro invocation, so tokens
+    // left at call-site would underline the whole `view! { ... }`.
     vec![
-        TokenTree::Punct(Punct::new(':', Spacing::Joint)),
-        TokenTree::Punct(Punct::new(':', Spacing::Alone)),
+        punct(':', Spacing::Joint, span),
+        punct(':', Spacing::Alone, span),
         TokenTree::Ident(Ident::new("core", span)),
-        TokenTree::Punct(Punct::new(':', Spacing::Joint)),
-        TokenTree::Punct(Punct::new(':', Spacing::Alone)),
+        punct(':', Spacing::Joint, span),
+        punct(':', Spacing::Alone, span),
         TokenTree::Ident(Ident::new("compile_error", span)),
-        TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+        punct('!', Spacing::Alone, span),
         TokenTree::Group(grp),
     ]
     .into_iter()
     .collect()
+}
+
+const BAD_NUMERIC_MSG: &str = "numeric attribute literals must be plain decimal \
+    (e.g. `0`, `1.5`); use \"...\" or {expr} for other forms";
+
+/// Classification of a literal token in attribute-value position.
+enum NumericLit {
+    /// Plain unsuffixed decimal integer/float (`0`, `1.5`, `1e-3`), as text
+    /// with `_` separators removed.
+    Plain(String),
+    /// Numeric-looking but not plain decimal: a type suffix (`1u8`, `1.5f32`)
+    /// or a non-decimal prefix (`0x10`, `0o17`, `0b101`).
+    NonDecimal,
+    /// Not a numeric literal at all.
+    NotNumeric,
+}
+
+fn classify_numeric(lit: &Literal) -> NumericLit {
+    let s = lit.to_string();
+    let bytes = s.as_bytes();
+    if !matches!(bytes.first(), Some(b) if b.is_ascii_digit()) {
+        return NumericLit::NotNumeric;
+    }
+    if s.len() > 2
+        && bytes[0] == b'0'
+        && matches!(bytes[1], b'x' | b'X' | b'o' | b'O' | b'b' | b'B')
+    {
+        return NumericLit::NonDecimal;
+    }
+    let mut end = 0;
+    let chars: Vec<char> = s.chars().collect();
+    while end < chars.len()
+        && (chars[end].is_ascii_digit() || chars[end] == '.' || chars[end] == '_')
+    {
+        end += 1;
+    }
+    // Optional exponent, e.g. `1e-3`.
+    if end < chars.len() && (chars[end] == 'e' || chars[end] == 'E') {
+        let mut exp_end = end + 1;
+        if exp_end < chars.len() && (chars[exp_end] == '+' || chars[exp_end] == '-') {
+            exp_end += 1;
+        }
+        let digits_start = exp_end;
+        while exp_end < chars.len() && chars[exp_end].is_ascii_digit() {
+            exp_end += 1;
+        }
+        if exp_end > digits_start {
+            end = exp_end;
+        }
+    }
+    if end != chars.len() {
+        // Leftover characters: a type suffix (`u8`, `f32`, …).
+        return NumericLit::NonDecimal;
+    }
+    NumericLit::Plain(chars[..end].iter().filter(|ch| **ch != '_').collect())
+}
+
+/// Text of a plain decimal numeric literal, or `None` for anything else.
+fn numeric_literal_text(lit: &Literal) -> Option<String> {
+    match classify_numeric(lit) {
+        NumericLit::Plain(text) => Some(text),
+        _ => None,
+    }
+}
+
+fn is_nondecimal_numeric(lit: &Literal) -> bool {
+    matches!(classify_numeric(lit), NumericLit::NonDecimal)
+}
+
+fn string_literal_with_span(text: &str, span: Span) -> Literal {
+    let mut lit = Literal::string(text);
+    lit.set_span(span);
+    lit
 }
 
 fn parse_krate_prefix(c: &mut Cursor) -> Result<Vec<TokenTree>, TokenStream> {
@@ -133,9 +215,110 @@ fn parse_name(c: &mut Cursor) -> Result<(String, Span), TokenStream> {
     Ok((name, span))
 }
 
+// Same list as lumen_view::is_void_tag.
+fn is_void_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn check_seen(
+    seen: &mut Vec<String>,
+    key: String,
+    span: Span,
+    msg: String,
+) -> Result<(), TokenStream> {
+    if seen.contains(&key) {
+        Err(compile_error(span, &msg))
+    } else {
+        seen.push(key);
+        Ok(())
+    }
+}
+
 fn is_string_literal(lit: &Literal) -> bool {
     let s = lit.to_string();
     s.starts_with('"') || s.starts_with("r\"") || s.starts_with("r#")
+}
+
+/// Unquoted value of a string-literal token's text, for the `bind:checked`
+/// `type` comparison. Handles plain (`"..."`, also `b"..."`/`c"..."`) and
+/// raw (`r"..."`, `r#"..."#`, ...) literals. Escape sequences in plain
+/// literals are decoded for the common ASCII escapes (`\"`, `\\`, `\'`,
+/// `\n`, `\r`, `\t`, `\0`, `\xHH`, `\u{...}`); anything more exotic is kept
+/// verbatim, so it simply will not match `"checkbox"`.
+fn literal_string_value(text: &str) -> String {
+    let text = text
+        .strip_prefix('b')
+        .or_else(|| text.strip_prefix('c'))
+        .unwrap_or(text);
+    if let Some(rest) = text.strip_prefix('r') {
+        let hashes = rest.bytes().take_while(|b| *b == b'#').count();
+        if let Some(content) = rest[hashes..].strip_prefix('"') {
+            let suffix = format!("\"{}", "#".repeat(hashes));
+            return content.strip_suffix(&suffix).unwrap_or(content).to_string();
+        }
+        return text.to_string();
+    }
+    let Some(content) = text.strip_prefix('"').and_then(|c| c.strip_suffix('"')) else {
+        return text.to_string();
+    };
+    let mut out = String::with_capacity(content.len());
+    let mut chars = content.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('0') => out.push('\0'),
+            Some(c @ ('\\' | '"' | '\'')) => out.push(c),
+            Some('x') => {
+                let hex: String = chars.by_ref().take(2).collect();
+                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    Some(c) => out.push(c),
+                    None => {
+                        out.push_str("\\x");
+                        out.push_str(&hex);
+                    }
+                }
+            }
+            Some('u') if chars.peek() == Some(&'{') => {
+                let _ = chars.next();
+                let hex: String = chars.by_ref().take_while(|c| *c != '}').collect();
+                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    Some(c) => out.push(c),
+                    None => {
+                        out.push_str("\\u{");
+                        out.push_str(&hex);
+                        out.push('}');
+                    }
+                }
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 struct AttrItem {
@@ -147,6 +330,9 @@ enum AttrKind {
     StaticLit(Literal),
     StaticEmpty,
     Expr(TokenStream),
+    ClassExpr(TokenStream),
+    BindValue,
+    BindChecked,
 }
 
 enum Node {
@@ -165,6 +351,8 @@ enum Node {
         on_keydown: Option<TokenStream>,
         on_blur: Option<TokenStream>,
         on_focus: Option<TokenStream>,
+        bind_value: Option<TokenStream>,
+        bind_checked: Option<TokenStream>,
         children: Vec<Node>,
     },
     Component {
@@ -294,8 +482,24 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
             let (_prop_name, prop_span) = parse_name(c)?;
             if c.peek_punct('=') {
                 c.next();
+                // Negative numeric prop: `-1` arrives as punct + literal.
+                if c.peek_punct('-')
+                    && matches!(c.peek_at(1), Some(TokenTree::Literal(l)) if numeric_literal_text(l).is_some() || is_nondecimal_numeric(l))
+                {
+                    let minus = c.next().unwrap();
+                    let lit = c.next().unwrap();
+                    if let TokenTree::Literal(l) = &lit {
+                        if is_nondecimal_numeric(l) {
+                            return Err(compile_error(l.span(), BAD_NUMERIC_MSG));
+                        }
+                    }
+                    args.push(TokenStream::from_iter([minus, lit]));
+                    continue;
+                }
                 match c.next() {
-                    Some(TokenTree::Literal(lit)) if is_string_literal(&lit) => {
+                    Some(TokenTree::Literal(lit))
+                        if is_string_literal(&lit) || numeric_literal_text(&lit).is_some() =>
+                    {
                         args.push(TokenStream::from(TokenTree::Literal(lit)));
                     }
                     Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
@@ -304,11 +508,14 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                         }
                         args.push(g.stream());
                     }
+                    Some(TokenTree::Literal(lit)) if is_nondecimal_numeric(&lit) => {
+                        return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
+                    }
                     other => {
                         let span = other.map_or(prop_span, |t| t.span());
                         return Err(compile_error(
                             span,
-                            "expected `\"string\"` or `{expr}` after `=`",
+                            "expected `\"string\"`, number, or `{expr}` after `=`",
                         ));
                     }
                 }
@@ -399,6 +606,13 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
     let mut on_keydown: Option<TokenStream> = None;
     let mut on_blur: Option<TokenStream> = None;
     let mut on_focus: Option<TokenStream> = None;
+    let mut bind_value: Option<TokenStream> = None;
+    let mut bind_checked: Option<TokenStream> = None;
+    let mut literal_type: Option<String> = None;
+    let mut seen: Vec<String> = Vec::new();
+    // A bare `class` is neither a mergeable literal nor the one `{expr}`:
+    // it stands alone, so any other `class` value next to it is a duplicate.
+    let mut seen_bare_class = false;
 
     // Parse attributes until '>' or '/>'
     let self_closing = loop {
@@ -439,6 +653,12 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                     return Err(compile_error(span, "expected `{cond}` after `=`"));
                 }
             };
+            check_seen(
+                &mut seen,
+                format!("class:{cls_name}"),
+                cls_span,
+                format!("duplicate `class:{cls_name}` on `<{tag}>`"),
+            )?;
             dyn_classes.push((cls_name, expr));
             continue;
         }
@@ -454,25 +674,140 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                 ));
             }
             c.next(); // '='
-            let expr = match c.next() {
-                Some(TokenTree::Literal(lit)) if is_string_literal(&lit) => {
-                    TokenStream::from(TokenTree::Literal(lit))
+                      // Negative numeric style value: `-1` arrives as punct + literal.
+            let expr = if c.peek_punct('-')
+                && matches!(c.peek_at(1), Some(TokenTree::Literal(l)) if numeric_literal_text(l).is_some() || is_nondecimal_numeric(l))
+            {
+                let minus_span = c.next().unwrap().span();
+                let lit = match c.next() {
+                    Some(TokenTree::Literal(l)) => l,
+                    _ => unreachable!(),
+                };
+                if is_nondecimal_numeric(&lit) {
+                    return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
                 }
+                let text = format!("-{}", numeric_literal_text(&lit).unwrap());
+                TokenStream::from(TokenTree::Literal(string_literal_with_span(
+                    &text, minus_span,
+                )))
+            } else {
+                match c.next() {
+                    Some(TokenTree::Literal(lit)) if is_string_literal(&lit) => {
+                        TokenStream::from(TokenTree::Literal(lit))
+                    }
+                    Some(TokenTree::Literal(lit)) if numeric_literal_text(&lit).is_some() => {
+                        let text = numeric_literal_text(&lit).unwrap();
+                        TokenStream::from(TokenTree::Literal(string_literal_with_span(
+                            &text,
+                            lit.span(),
+                        )))
+                    }
+                    Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+                        if g.stream().is_empty() {
+                            return Err(compile_error(
+                                g.span(),
+                                "empty `{}` expression in `style:`",
+                            ));
+                        }
+                        g.stream()
+                    }
+                    Some(TokenTree::Literal(lit)) if is_nondecimal_numeric(&lit) => {
+                        return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
+                    }
+                    other => {
+                        let span = other.map_or(prop_span, |t| t.span());
+                        return Err(compile_error(
+                            span,
+                            "expected `\"string\"`, number, or `{expr}` after `=`",
+                        ));
+                    }
+                }
+            };
+            check_seen(
+                &mut seen,
+                format!("style:{prop_name}"),
+                prop_span,
+                format!("duplicate `style:{prop_name}` on `<{tag}>`"),
+            )?;
+            dyn_styles.push((prop_name, expr));
+            continue;
+        }
+
+        // Two-way binding `bind:value={sig}` / `bind:checked={sig}`
+        if attr_name == "bind" && c.peek_punct(':') {
+            c.next(); // ':'
+            let (bind_name, bind_span) = parse_name(c)?;
+            if !c.peek_punct('=') {
+                return Err(compile_error(
+                    c.cur_span(),
+                    "expected `={signal}` after `bind:` name",
+                ));
+            }
+            c.next(); // '='
+            let expr = match c.next() {
                 Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
                     if g.stream().is_empty() {
-                        return Err(compile_error(g.span(), "empty `{}` expression in `style:`"));
+                        return Err(compile_error(g.span(), "empty `{}` expression in `bind:`"));
                     }
                     g.stream()
                 }
                 other => {
-                    let span = other.map_or(prop_span, |t| t.span());
-                    return Err(compile_error(
-                        span,
-                        "expected `\"string\"` or `{expr}` after `=`",
-                    ));
+                    let span = other.map_or(bind_span, |t| t.span());
+                    return Err(compile_error(span, "expected `{signal}` after `=`"));
                 }
             };
-            dyn_styles.push((prop_name, expr));
+            match bind_name.as_str() {
+                "value" => {
+                    if tag != "input" && tag != "textarea" {
+                        return Err(compile_error(
+                            bind_span,
+                            &format!(
+                                "`bind:value` is only supported on `<input>` and `<textarea>`, not `<{tag}>`"
+                            ),
+                        ));
+                    }
+                    check_seen(
+                        &mut seen,
+                        "value".to_string(),
+                        bind_span,
+                        format!("duplicate attribute `value` on `<{tag}>`"),
+                    )?;
+                    bind_value = Some(expr);
+                    attrs.push(AttrItem {
+                        name: "value".to_string(),
+                        value: AttrKind::BindValue,
+                    });
+                }
+                "checked" => {
+                    if tag != "input" {
+                        return Err(compile_error(
+                            bind_span,
+                            &format!(
+                                "`bind:checked` is only supported on `<input type=\"checkbox\">`, not `<{tag}>`"
+                            ),
+                        ));
+                    }
+                    check_seen(
+                        &mut seen,
+                        "checked".to_string(),
+                        bind_span,
+                        format!("duplicate attribute `checked` on `<{tag}>`"),
+                    )?;
+                    bind_checked = Some(expr);
+                    attrs.push(AttrItem {
+                        name: "checked".to_string(),
+                        value: AttrKind::BindChecked,
+                    });
+                }
+                other => {
+                    return Err(compile_error(
+                        bind_span,
+                        &format!(
+                            "unknown binding `bind:{other}`; supported bindings are `bind:value` and `bind:checked`"
+                        ),
+                    ));
+                }
+            }
             continue;
         }
 
@@ -555,11 +890,74 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
 
         if c.peek_punct('=') {
             c.next(); // '='
+                      // Negative numeric attribute: `-1` arrives as punct + literal.
+            if c.peek_punct('-')
+                && matches!(c.peek_at(1), Some(TokenTree::Literal(l)) if numeric_literal_text(l).is_some() || is_nondecimal_numeric(l))
+            {
+                let minus_span = c.next().unwrap().span();
+                let lit = match c.next() {
+                    Some(TokenTree::Literal(l)) => l,
+                    _ => unreachable!(),
+                };
+                if is_nondecimal_numeric(&lit) {
+                    return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
+                }
+                let text = format!("-{}", numeric_literal_text(&lit).unwrap());
+                let lit = string_literal_with_span(&text, minus_span);
+                if attr_name == "class" {
+                    if seen_bare_class {
+                        return Err(compile_error(
+                            attr_span,
+                            &format!(
+                                "duplicate `class={{..}}` on `<{tag}>`: use one expression, or `class:name={{cond}}` per toggled class"
+                            ),
+                        ));
+                    }
+                    class_lits.push(lit);
+                } else {
+                    check_seen(
+                        &mut seen,
+                        attr_name.clone(),
+                        attr_span,
+                        format!("duplicate attribute `{attr_name}` on `<{tag}>`"),
+                    )?;
+                    attrs.push(AttrItem {
+                        name: attr_name,
+                        value: AttrKind::StaticLit(lit),
+                    });
+                }
+                continue;
+            }
             match c.next() {
-                Some(TokenTree::Literal(lit)) if is_string_literal(&lit) => {
+                Some(TokenTree::Literal(raw_lit))
+                    if is_string_literal(&raw_lit) || numeric_literal_text(&raw_lit).is_some() =>
+                {
+                    let lit = if is_string_literal(&raw_lit) {
+                        raw_lit.clone()
+                    } else {
+                        let text = numeric_literal_text(&raw_lit).unwrap();
+                        string_literal_with_span(&text, raw_lit.span())
+                    };
+                    if attr_name == "type" {
+                        literal_type = Some(lit.to_string());
+                    }
                     if attr_name == "class" {
+                        if seen_bare_class {
+                            return Err(compile_error(
+                                attr_span,
+                                &format!(
+                                    "duplicate `class={{..}}` on `<{tag}>`: use one expression, or `class:name={{cond}}` per toggled class"
+                                ),
+                            ));
+                        }
                         class_lits.push(lit);
                     } else {
+                        check_seen(
+                            &mut seen,
+                            attr_name.clone(),
+                            attr_span,
+                            format!("duplicate attribute `{attr_name}` on `<{tag}>`"),
+                        )?;
                         attrs.push(AttrItem {
                             name: attr_name,
                             value: AttrKind::StaticLit(lit),
@@ -570,27 +968,118 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                     if g.stream().is_empty() {
                         return Err(compile_error(g.span(), "empty `{}` attribute expression"));
                     }
-                    attrs.push(AttrItem {
-                        name: attr_name,
-                        value: AttrKind::Expr(g.stream()),
-                    });
+                    if attr_name == "class" {
+                        if seen_bare_class
+                            || attrs
+                                .iter()
+                                .any(|a| matches!(a.value, AttrKind::ClassExpr(_)))
+                        {
+                            return Err(compile_error(
+                                attr_span,
+                                &format!(
+                                    "duplicate `class={{..}}` on `<{tag}>`: use one expression, or `class:name={{cond}}` per toggled class"
+                                ),
+                            ));
+                        }
+                        attrs.push(AttrItem {
+                            name: attr_name,
+                            value: AttrKind::ClassExpr(g.stream()),
+                        });
+                    } else {
+                        check_seen(
+                            &mut seen,
+                            attr_name.clone(),
+                            attr_span,
+                            format!("duplicate attribute `{attr_name}` on `<{tag}>`"),
+                        )?;
+                        attrs.push(AttrItem {
+                            name: attr_name,
+                            value: AttrKind::Expr(g.stream()),
+                        });
+                    }
+                }
+                Some(TokenTree::Literal(lit)) if is_nondecimal_numeric(&lit) => {
+                    return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
                 }
                 other => {
                     let span = other.map_or(attr_span, |t| t.span());
                     return Err(compile_error(
                         span,
-                        "expected `\"string\"` or `{expr}` after `=`",
+                        "expected `\"string\"`, number, or `{expr}` after `=`",
                     ));
                 }
             }
         } else {
             // Bare boolean attribute (e.g. `disabled`, `open`, `hidden`).
+            if attr_name == "class" {
+                if seen_bare_class
+                    || !class_lits.is_empty()
+                    || attrs
+                        .iter()
+                        .any(|a| matches!(a.value, AttrKind::ClassExpr(_)))
+                {
+                    return Err(compile_error(
+                        attr_span,
+                        &format!(
+                            "duplicate `class={{..}}` on `<{tag}>`: use one expression, or `class:name={{cond}}` per toggled class"
+                        ),
+                    ));
+                }
+                seen_bare_class = true;
+            } else {
+                check_seen(
+                    &mut seen,
+                    attr_name.clone(),
+                    attr_span,
+                    format!("duplicate attribute `{attr_name}` on `<{tag}>`"),
+                )?;
+            }
             attrs.push(AttrItem {
                 name: attr_name,
                 value: AttrKind::StaticEmpty,
             });
         }
     };
+
+    if bind_checked.is_some() {
+        if let Some(ty) = &literal_type {
+            if literal_string_value(ty) != "checkbox" {
+                return Err(compile_error(
+                    tag_span,
+                    "`bind:checked` is only supported on `<input type=\"checkbox\">`",
+                ));
+            }
+        }
+    }
+
+    if !self_closing && is_void_tag(&tag) {
+        let empty_close = c.peek_punct('<')
+            && c.peek_punct_at(1, '/')
+            && matches!(c.peek_at(2), Some(TokenTree::Ident(id)) if id.to_string() == tag)
+            && c.peek_punct_at(3, '>');
+        if !empty_close {
+            let has_children = match parse_nodes(c, true) {
+                Ok(_) => {
+                    c.peek_punct('<')
+                        && c.peek_punct_at(1, '/')
+                        && matches!(c.peek_at(2), Some(TokenTree::Ident(id)) if id.to_string() == tag)
+                }
+                Err(_) => false,
+            };
+            if has_children {
+                return Err(compile_error(
+                    tag_span,
+                    &format!(
+                        "void element `<{tag}>` cannot have children: write `<{tag} />` and move the content outside"
+                    ),
+                ));
+            }
+            return Err(compile_error(
+                tag_span,
+                &format!("void element `<{tag}>` must be self-closed: end the tag with `/>`"),
+            ));
+        }
+    }
 
     let children = if self_closing {
         Vec::new()
@@ -621,6 +1110,13 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
         children
     };
 
+    if tag == "textarea" && bind_value.is_some() && !children.is_empty() {
+        return Err(compile_error(
+            tag_span,
+            "`<textarea bind:value>` takes its content from the signal: remove the children",
+        ));
+    }
+
     Ok(Node::Element {
         tag,
         attrs,
@@ -636,6 +1132,8 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
         on_keydown,
         on_blur,
         on_focus,
+        bind_value,
+        bind_checked,
         children,
     })
 }
@@ -666,13 +1164,6 @@ fn brace(ts: TokenStream) -> TokenTree {
 
 fn bracket(ts: TokenStream) -> TokenTree {
     TokenTree::Group(Group::new(Delimiter::Bracket, ts))
-}
-
-fn call_with(path_fn: impl FnOnce(&mut Vec<TokenTree>), arg: TokenStream) -> TokenStream {
-    let mut out = Vec::new();
-    path_fn(&mut out);
-    out.push(paren(arg));
-    out.into_iter().collect()
 }
 
 fn emit_vec(krate_empty_opt: bool, items: Vec<TokenStream>) -> TokenStream {
@@ -737,7 +1228,11 @@ fn emit_autoref_wrap(
     ref_count: usize,
     expr: TokenStream,
 ) -> TokenStream {
-    let s = Span::call_site();
+    let s = expr
+        .clone()
+        .into_iter()
+        .next()
+        .map_or_else(Span::call_site, |t| t.span());
     let mut block = Vec::new();
     block.push(TokenTree::Ident(Ident::new("use", s)));
     push_path(&mut block, krate, "__view_convert");
@@ -807,6 +1302,27 @@ fn emit_option_rc(opt: Option<TokenStream>) -> TokenStream {
     }
 }
 
+fn emit_view_convert_call(
+    krate: &[TokenTree],
+    fn_name: &str,
+    args: Vec<TokenStream>,
+) -> TokenStream {
+    let mut out = Vec::new();
+    push_path(&mut out, krate, "__view_convert");
+    out.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+    out.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+    out.push(TokenTree::Ident(Ident::new(fn_name, Span::call_site())));
+    let mut joined = Vec::new();
+    for (i, a) in args.into_iter().enumerate() {
+        if i > 0 {
+            joined.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+        }
+        joined.extend(a);
+    }
+    out.push(paren(joined.into_iter().collect()));
+    out.into_iter().collect()
+}
+
 fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
     let s = Span::call_site();
     match node {
@@ -864,7 +1380,7 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
             attrs,
             dyn_classes,
             dyn_styles,
-            class_lits,
+            mut class_lits,
             node_ref,
             on_mount,
             on_click,
@@ -874,11 +1390,25 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
             on_keydown,
             on_blur,
             on_focus,
+            bind_value,
+            bind_checked,
             children,
         } => {
+            let mixed = Span::mixed_site();
+            let bind_value_local = Ident::new("__lumen_bind_value", mixed);
+            let bind_checked_local = Ident::new("__lumen_bind_checked", mixed);
+            let has_class_expr = attrs
+                .iter()
+                .any(|a| matches!(a.value, AttrKind::ClassExpr(_)));
+            let merge_with_lits = has_class_expr && !class_lits.is_empty();
+            let mut merged_lits = if merge_with_lits {
+                Some(std::mem::take(&mut class_lits))
+            } else {
+                None
+            };
             let mut attr_exprs =
                 Vec::with_capacity(attrs.len() + usize::from(!class_lits.is_empty()));
-            if !class_lits.is_empty() {
+            if !class_lits.is_empty() && !merge_with_lits {
                 let mut pair = Vec::new();
                 pair.extend(emit_string_from_str("class"));
                 pair.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
@@ -913,15 +1443,59 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
                         ))));
                     }
                     AttrKind::Expr(expr) => {
-                        pair.extend(call_with(
-                            |v| {
-                                push_path(v, krate, "AttrValue");
-                                v.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
-                                v.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
-                                v.push(TokenTree::Ident(Ident::new("from", s)));
-                            },
+                        pair.extend(emit_autoref_wrap(
+                            krate,
+                            "__AttrWrap",
+                            "__lumen_into_attr",
+                            4,
                             expr,
                         ));
+                    }
+                    AttrKind::BindValue => {
+                        push_path(&mut pair, krate, "AttrValue");
+                        pair.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+                        pair.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+                        pair.push(TokenTree::Ident(Ident::new("Bound", s)));
+                        pair.push(paren(TokenStream::from(TokenTree::Ident(
+                            bind_value_local.clone(),
+                        ))));
+                    }
+                    AttrKind::BindChecked => {
+                        push_path(&mut pair, krate, "AttrValue");
+                        pair.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+                        pair.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+                        pair.push(TokenTree::Ident(Ident::new("BoundBool", s)));
+                        pair.push(paren(TokenStream::from(TokenTree::Ident(
+                            bind_checked_local.clone(),
+                        ))));
+                    }
+                    AttrKind::ClassExpr(expr) => {
+                        // 5 refs: the extra slot is the bool catcher tier
+                        // (a bool `class={..}` is a compile error).
+                        let wrap = emit_autoref_wrap(
+                            krate,
+                            "__AttrWrap",
+                            "__lumen_into_class_attr",
+                            5,
+                            expr,
+                        );
+                        if merge_with_lits {
+                            let mut mc = Vec::new();
+                            push_path(&mut mc, krate, "__view_convert");
+                            mc.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+                            mc.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+                            mc.push(TokenTree::Ident(Ident::new("merge_class", s)));
+                            let mut args = Vec::new();
+                            args.extend(emit_merged_class_static_str(
+                                merged_lits.take().expect("merged class literals"),
+                            ));
+                            args.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+                            args.extend(wrap);
+                            mc.push(paren(args.into_iter().collect()));
+                            pair.extend(mc);
+                        } else {
+                            pair.extend(wrap);
+                        }
                     }
                 }
                 attr_exprs.push(TokenStream::from(paren(pair.into_iter().collect())));
@@ -966,6 +1540,43 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
                 .map(|ch| emit_node(krate, ch))
                 .collect();
 
+            let on_input = match (bind_value.is_some(), on_input) {
+                (true, Some(user)) => Some(emit_view_convert_call(
+                    krate,
+                    "bind_value_with",
+                    vec![
+                        TokenStream::from(TokenTree::Ident(bind_value_local.clone())),
+                        user,
+                    ],
+                )),
+                (true, None) => Some(emit_view_convert_call(
+                    krate,
+                    "bind_value",
+                    vec![TokenStream::from(TokenTree::Ident(
+                        bind_value_local.clone(),
+                    ))],
+                )),
+                (false, user) => user,
+            };
+            let on_change = match (bind_checked.is_some(), on_change) {
+                (true, Some(user)) => Some(emit_view_convert_call(
+                    krate,
+                    "bind_checked_with",
+                    vec![
+                        TokenStream::from(TokenTree::Ident(bind_checked_local.clone())),
+                        user,
+                    ],
+                )),
+                (true, None) => Some(emit_view_convert_call(
+                    krate,
+                    "bind_checked",
+                    vec![TokenStream::from(TokenTree::Ident(
+                        bind_checked_local.clone(),
+                    ))],
+                )),
+                (false, user) => user,
+            };
+
             let mut fields = Vec::new();
             let push_field = |fields: &mut Vec<TokenTree>, name: &str, val: TokenStream| {
                 fields.push(TokenTree::Ident(Ident::new(name, s)));
@@ -982,9 +1593,20 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
             push_field(&mut fields, "node_ref", emit_option_direct(node_ref));
             push_field(&mut fields, "on_mount", emit_option_rc(on_mount));
             push_field(&mut fields, "on_click", emit_option_rc(on_click));
-            push_field(&mut fields, "on_input", emit_option_rc(on_input));
+            // Bind helpers already return `Rc<dyn Fn(String)>`: no extra wrap.
+            let on_input_field = if bind_value.is_some() {
+                emit_option_direct(on_input)
+            } else {
+                emit_option_rc(on_input)
+            };
+            let on_change_field = if bind_checked.is_some() {
+                emit_option_direct(on_change)
+            } else {
+                emit_option_rc(on_change)
+            };
+            push_field(&mut fields, "on_input", on_input_field);
             push_field(&mut fields, "on_submit", emit_option_rc(on_submit));
-            push_field(&mut fields, "on_change", emit_option_rc(on_change));
+            push_field(&mut fields, "on_change", on_change_field);
             push_field(&mut fields, "on_keydown", emit_option_rc(on_keydown));
             push_field(&mut fields, "on_blur", emit_option_rc(on_blur));
             push_field(&mut fields, "on_focus", emit_option_rc(on_focus));
@@ -999,7 +1621,36 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
             out.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
             out.push(TokenTree::Ident(Ident::new("Element", s)));
             out.push(paren(el_struct.into_iter().collect()));
-            out.into_iter().collect()
+            let element_ts: TokenStream = out.into_iter().collect();
+            if bind_value.is_some() || bind_checked.is_some() {
+                let mut block = Vec::new();
+                if let Some(expr) = bind_value {
+                    block.push(TokenTree::Ident(Ident::new("let", s)));
+                    block.push(TokenTree::Ident(bind_value_local));
+                    block.push(TokenTree::Punct(Punct::new('=', Spacing::Alone)));
+                    block.extend(emit_view_convert_call(
+                        krate,
+                        "bind_value_signal",
+                        vec![expr],
+                    ));
+                    block.push(TokenTree::Punct(Punct::new(';', Spacing::Alone)));
+                }
+                if let Some(expr) = bind_checked {
+                    block.push(TokenTree::Ident(Ident::new("let", s)));
+                    block.push(TokenTree::Ident(bind_checked_local));
+                    block.push(TokenTree::Punct(Punct::new('=', Spacing::Alone)));
+                    block.extend(emit_view_convert_call(
+                        krate,
+                        "bind_checked_signal",
+                        vec![expr],
+                    ));
+                    block.push(TokenTree::Punct(Punct::new(';', Spacing::Alone)));
+                }
+                block.extend(element_ts);
+                TokenStream::from(brace(block.into_iter().collect()))
+            } else {
+                element_ts
+            }
         }
     }
 }
