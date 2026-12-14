@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `lumen-core`: arena-backed `Copy` `Signal<T>` & `Computed<T>`, hierarchical
+  `Scope` ownership (`provide_context` / `use_context`, `with_ssr_scope`),
+  and stale-guarded `create_resource` / `Resource<T, E>`.
+- `lumen-macros` & `lumen-view`: zero-dependency `view!` proc-macro (including
+  `class:name={cond}`, `style:prop={val}`, `ref={node_ref}`, `on:mount={..}`,
+  PascalCase `<Component>` syntax, zero-alloc `View::StaticText`/`AttrValue::StaticStr`),
+  `show` / `show_or`, `for_each` / `keyed_list`, `dyn_view`, `suspense` /
+  `suspense_resource`, `error_boundary` / `try_view`, and `portal`.
+- `lumen-web`: `Scope`-owned `Mount`, keyed DOM reconciliation, `Portal`,
+  `NodeRef` / post-attach `on_mount`, dynamic `class:`/`style:` DOM effects,
+  and cursor-based `hydrate()` over existing SSR HTML.
+- `lumen-router`: zero-allocation route miss matching, navigation guards
+  (`add_guard`, `add_route_guard`, `try_navigate` with redirect loop
+  detection), and SPA UI helpers (`link`, `nav_link`, `router_view`,
+  `attach_popstate`).
+- `scripts/dev_server.py`, `scripts/dev.ps1`, `scripts/dev.sh`: WASM dev
+  server with auto-rebuild, live reload, and optional `wasm-opt -Oz`.
+- `lumen-i18n` added to the root workspace and re-exported as `lumen::i18n`,
+  plus workspace publish metadata and per-crate `README.md` files.
+
+### Removed
+
+- Removed `lumen-material` and all built-in Material 3 theme/design coupling;
+  Lumen is now 100% design-agnostic (bring your own CSS, Tailwind, or components).
+
+
 - Initial workspace scaffold (workspace version `0.1.0`, edition 2021,
   rust-version 1.74, MIT license) with six crates under `crates/` plus the
   `examples/demo` counter demo; no release has been tagged yet.
@@ -87,25 +113,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `md-snackbar-action` button wired to `on_action`;
   `snackbar_host()` renders the always-mounted empty
   `aria-live="polite"` placeholder for a future queue-driven host.
-  Timer/queue behaviour is follow-up work per `docs/snackbar.md`.
+  Pure queue logic now exists in `snackbar_queue` (below); the
+  timer/signal host integration is follow-up work.
 - `lumen-material` dialog: `dialog(title, title_id, content, actions)`
   renders a native `<dialog class="md-dialog">` with
   `aria-labelledby="{title_id}"`, an `<h2 id="{title_id}">` headline,
   the caller-supplied content, and an `md-dialog-actions` row.
-  Pending: dialog `showModal()`/`close()` sync (open state/binding),
-  scrim dismissal, and focus trap/entry/return are not yet
-  implemented — `dialog()` emits markup only.
+  `dialog()` itself emits markup only (no `open` binding), but the
+  WASM renderer (`lumen-web`) now syncs a caller-supplied
+  `AttrValue::BoundBool` `open` attribute on a `<dialog>`: an effect
+  calls `show_modal()` when the signal is true and the dialog is not
+  open, and `close()` when it is false and the dialog is open,
+  without ever setting/removing the `open` attribute (that would
+  show a non-modal dialog). Pending: scrim dismissal and focus
+  trap/entry/return are not yet implemented.
 - `lumen-material` layout: `page(content)` renders the single
   `<main id="md-main" class="md-page">` (with `tabindex="-1"`),
   `sidebar(label, items)` renders an `<aside>`/`<nav aria-label>`/
   `<ul class="md-sidebar-list">` navigation pane, and
   `sidebar_item(label, href, active)` renders a list item whose link
   gets `md-sidebar-item-active` and `aria-current="page"` only when
-  active; these three are re-exported from `lumen-material`. The
-  `layout(LayoutParts)` shell (skip link, optional header/sidebar
-  slots, `page(content)`) exists in the `layout` module but is not
-  re-exported at the crate root, and its `md-skip-link`/
-  `md-layout-body` classes are not yet in `MATERIAL_CSS`.
+  active; all of these are re-exported from `lumen-material`. The
+  `layout(LayoutParts)` shell composes them into exactly one
+  `<main>`: a `md-skip-link` anchor to `#md-main` (label from
+  `skip_label`), the optional `header` slot, then a
+  `md-layout-body` row holding the optional `sidebar` slot plus
+  `page(content)`; `layout` and `LayoutParts` are re-exported at
+  the crate root, and `md-skip-link`/`md-layout-body` are in
+  `MATERIAL_CSS`.
 - CI workflow: `.github/workflows/ci.yml` (`ci` job on
   `ubuntu-latest`, triggered by `push`/`pull_request` with
   `contents: read` permissions and cancel-in-progress concurrency)
@@ -120,6 +155,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generates the web bundle into `dist/` together with
   `examples/demo/index.html`, and serves it via
   `python3 -m http.server` on `${PORT:-8080}`.
+- Guarded signal writes and borrowed reads (`lumen-core`):
+  `Signal::set` (for `T: Clone + PartialEq`) assigns and notifies
+  only when the new value differs — an equal write is a no-op,
+  compared by borrow without cloning (`NaN != NaN`, so NaN writes
+  always notify) — while `set_always` notifies unconditionally and
+  is, besides `update`, the only named write for types without
+  `PartialEq`. `Signal::with`/`with_untracked` read `&T` without
+  cloning (tracked / untracked; the closure runs under the borrow,
+  so the same signal must not be written inside it). `Computed`
+  gains `get_untracked`, `with`, `with_untracked`, and `as_signal`
+  (a clone of the inner signal, for binding a `Computed` wherever
+  a `Signal` is expected) alongside `get`.
+- Route specificity priority (`lumen-router`): `Router::with_path`
+  stable-sorts the route table most-specific first before matching.
+  Segment ranks are compared lexicographically left to right
+  (static > `:param` > `*` wildcard); an exhausted pattern beats a
+  wildcard continuation (`/` over `/*`, `/files` over `/files/*`)
+  but not a static/param continuation, and equal specificity keeps
+  registration order. `resolve()` returns the first match in that
+  order, so `/users/new` beats `/users/:id` regardless of the order
+  patterns were registered in.
+- Boolean bound attributes and streaming SSR (`lumen-view`,
+  `lumen-web`): `AttrValue::BoundBool(Signal<bool>)` (with
+  `From<Signal<bool>>` and `ElementBuilder::bound_bool_attr`) is
+  presence-based — SSR renders the bare ` name` when true and omits
+  the attribute when false, never `"true"`/`"false"`, and the DOM
+  renderer mirrors it with `set_attribute(name, "")` /
+  `remove_attribute(name)` per binding. New `render_to_writer(view,
+  w)` streams the tree to any `std::io::Write` in document order
+  with the same escaping and current-value reads as
+  `render_to_string` (byte-identical output, flushed once on
+  success, first write error aborts the walk), and
+  `render_to_string` now presizes its buffer via
+  `estimate_capacity` (exact for static parts, current lengths for
+  dynamic values, saturating arithmetic) with
+  `String::with_capacity`.
+- `lumen-material` snackbar queue (`snackbar_queue` module, wired
+  as `pub mod snackbar_queue`): pure FIFO queue logic with no
+  signals, timers, or `View` — `SnackbarQueue` with one visible
+  `Entry` (`id`, `message`, `action_label`, `duration`),
+  `show()`/`current()`/`pending_len()`/`dismiss_current()`/
+  `next_after_current()`, and `dismiss_if_current(id)` as a
+  generation guard so stale timer firings are no-ops.
+  `SnackbarDuration` is `Short` (default, 4 s) / `Long` (10 s) /
+  `Indefinite` (no auto-dismiss) via `span()`; ids are monotonic
+  and never reused, and overflow beyond `MAX_QUEUED_PENDING` (5
+  waiting entries) drops the oldest queued entry, never the
+  visible one. Wrapping it behind signal bindings and an injected
+  timer for `snackbar_host()` is follow-up work.
+- `lumen-material` `text_field_with_error()` and `chip_button()`:
+  `text_field_with_error(label, value, on_input, error)` behaves
+  like `text_field()` (which now delegates with `None`) and, for
+  `Some(error)`, adds `aria-invalid="true"` and `aria-describedby`
+  to the input plus a `md-field-error` span (`role="alert"`)
+  rendered after it, whose id is the label slug (every
+  non-alphanumeric character becomes `-`) suffixed with `-error`.
+  `chip_button(label, selected, on_click)` is the interactive
+  counterpart to the static `chip()`: a native
+  `<button type="button">` with `aria-pressed` for the selected
+  state. Both are re-exported from `lumen-material`.
+- Signal bench example: `crates/lumen-core/examples/bench_signals.rs`
+  (std-only; `cargo run -p lumen-core --example bench_signals
+  --release`) reports the median ns/set over 5 timed runs for three
+  scenarios — a single `Signal` feeding an `Effect`, 100 sets per
+  `batch()` coalescing, and a diamond (`A` -> `B` = 2A and `C` =
+  100A computeds -> effect) — asserting its run-count invariants.
+- `lumen-i18n` crate: new workspace member (depending only on
+  `lumen-core`, re-exported as `lumen::i18n` by the facade) with a
+  `Locale` signal as the single source of truth. `Locale` is
+  `En` (default) / `De` with `ALL`, BCP 47 primary-subtag `parse()`
+  (case-insensitive, `-`/`_` separators, unknown input is `None`),
+  `as_str()`/`Display`, and `FromStr` (`ParseLocaleError`). `I18n`
+  owns the locale signal, a fallback locale, and a
+  `(Locale, key) -> template` dictionary (`new`/`with_entries`/
+  `empty`/`insert`/`set_locale`/`current_locale`); `t()` is an
+  untracked lookup, `t_tracked()` subscribes inside an
+  effect/computed, and `t_with()`/`t_tracked_with()` add
+  `interpolate_tpl()` `{name}` substitution (first matching param
+  wins; unknown or unclosed placeholders stay verbatim). Resolution
+  falls back active locale -> fallback locale -> the key itself and
+  never panics on missing data; dictionary computeds, plurals, and
+  locale formatting are not included.
+- Pending (not yet counted as added): keyed lists. At edit time
+  `View::KeyedList(Signal<Vec<(String, View)>>)` and the
+  `each_signal()` constructor exist in `lumen-view` (including SSR
+  rendering and capacity estimation; keys are identity only and
+  never rendered), but there is no `KeyedList` handling in
+  `lumen-web` yet, so end-to-end keyed rendering has not landed.
 
 ### Fixed
 
