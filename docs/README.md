@@ -8,6 +8,7 @@ walk the same `View` tree.
 ## Guides
 
 - [Tutorial](tutorial.md) — Counter, components, `for_each`, Context, `Resource`, Routing, Dev-Server
+- [Syntax guide](syntax.md) — `view!` children, attributes, events, `bind:`, lists, conditionals, components, `class:`/`style:`, builder, pitfalls, recipes (samples compiled as doctests)
 - [Reactivity, Scope, Context & Resource](reactivity.md) — `Signal`, `Computed`, `Effect`, `Scope`, `provide_context`/`use_context`, `create_resource`
 - [Views, `view!` Macro & SSR](views.md) — `view!`, `class:`/`style:`, `NodeRef`, `show`, `for_each`, `suspense`, `error_boundary`, `portal`, SSR
 - [Routing & SPA UI](routing.md) — `Route`, `Router`, navigation guards, `link`, `nav_link`, `router_view`

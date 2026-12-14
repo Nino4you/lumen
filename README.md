@@ -131,7 +131,7 @@ cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 Lumen is at **0.1.0**: the core (`Copy` signals, `Scope`, contexts,
 resources, `view!`, single-alloc SSR, hydration, routing, i18n, forms)
 is tested and builds for both native and `wasm32-unknown-unknown`. See the
-[documentation index](docs/README.md), [tutorial](docs/tutorial.md),
+[documentation index](docs/README.md), [tutorial](docs/tutorial.md), [syntax guide](docs/syntax.md),
 [roadmap](docs/ROADMAP.md), and [performance budget](docs/perf-budget.md).
 
 ## Contributing

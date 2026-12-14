@@ -42,6 +42,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lumen-i18n` added to the root workspace and re-exported as `lumen::i18n`,
   plus workspace publish metadata and per-crate `README.md` files.
 
+- `lumen-view`: new attribute value kinds in `view!` and `ElementBuilder::attr` —
+  `AttrValue::Dynamic` (closures, `Signal<T: Display>`, `Computed<T: Display>`),
+  `AttrValue::DynamicBool` (closures returning `bool`), `AttrValue::StaticBool`
+  (static `bool`, presence semantics), and `Option<A>` for any accepted `A`.
+  Additive `From` impls cover `bool`, numbers, `char`, `Option<A>`, closures, and
+  the numeric/`&'static str` signal shapes; `AttrOutput` (re-exported as
+  `lumen::AttrOutput`) opts a user `Display` type into builder closures.
+- `view!` forms binding: `bind:value={sig}` on `<input>`/`<textarea>` and
+  `bind:checked={sig}` on `<input type="checkbox">`, plus builder methods
+  `ElementBuilder::bind_value` / `bind_checked`.
+- `lumen::html`: 86 new tag helpers (110 total), covering the standard HTML
+  elements; `script`/`style` stay excluded (raw-text elements, SSR escapes text).
+- `docs/syntax.md`: task-oriented syntax guide (children, attributes, events,
+  forms, lists, conditionals, components, `class:`/`style:`, builder, pitfalls,
+  recipes) whose samples compile as doctests via `SyntaxGuideDoctests` in
+  `lumen`.
+
 ### Removed
 
 - Removed `lumen-material` and all built-in Material 3 theme/design coupling;
@@ -256,6 +273,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rendering and capacity estimation; keys are identity only and
   never rendered), but there is no `KeyedList` handling in
   `lumen-web` yet, so end-to-end keyed rendering has not landed.
+
+### Changed
+
+- `view!` now rejects void elements with children, void elements not written
+  self-closed, and duplicate attributes (including a second `class={..}`) at
+  compile time. Migration: write void elements as `<br />`, move content out
+  of them, and merge repeated attributes — class literals still merge, and one
+  `class={expr}` may follow them.
+- SSR renders a `value` attribute on `<textarea>` as text content (preceded by
+  one newline) instead of an invisible attribute. Migration: none needed for
+  `bind:value`; code that read the old `<textarea value="..">` output must now
+  read the text content, and a textarea must not carry both `bind:value` and
+  children.
+- A bound `checked` attribute now also writes the DOM `checked` property on
+  mount, hydration, and every update. Migration: none for signal-driven code;
+  third-party script that writes `.checked` directly can now be overwritten
+  by the next signal-driven update.
 
 ### Fixed
 
