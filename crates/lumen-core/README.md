@@ -1,22 +1,23 @@
 # lumen-core
 
-Fine-grained reactivity — the performance core of Lumen. Without a virtual DOM, an effect that reads a `Signal` is subscribed to it, so when the value changes only the affected effects (for example one text node or one attribute) re-run; cost per update is O(affected), not O(page).
+Fine-grained reactivity — the zero-dependency performance core of Lumen. Without a virtual DOM, an effect that reads a `Signal` subscribes to it directly, so only affected effects re-run (O(affected), not O(page)).
+
+- **`Copy` handles**: `Signal<T>` and `Computed<T>` are `Copy` arena handles — no `.clone()` boilerplate in closures.
+- **Glitch-free updates**: `batch()`, `untrack()`, zero-clone borrowed reads (`with` / `with_untracked`), and equality-guarded `set`.
+- **Lifecycle & DI**: hierarchical `Scope` ownership (`on_cleanup`, `dispose`, `dispose_all`, `with_ssr_scope`) and `provide_context` / `use_context`.
+- **Async data**: `create_resource` / `Resource<T, E>` with automatic stale-write protection (`ResourceSetter::is_stale`).
 
 ```rust
 use lumen_core::{signal, Effect};
 
 let count = signal(0);
 let seen = signal(String::new());
-let _e = Effect::new({
-    let c = count.clone();
-    let s = seen.clone();
-    move || s.set(c.get().to_string())
-});
+let _e = Effect::new(move || seen.set(count.get().to_string()));
 
 count.set(41);
 assert_eq!(seen.get(), "41");
 ```
 
-See the [workspace signals documentation](../../docs/signals.md).
+See [`docs/reactivity.md`](../../docs/reactivity.md).
 
 Licensed under the MIT License.

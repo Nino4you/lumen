@@ -1,9 +1,8 @@
 # lumen-i18n
 
 Minimal, dependency-light localization primitives for Lumen: one
-`Signal<Locale>` as the source of truth, string lookup with a fallback
-chain, and plain `{name}` interpolation. No plurals and no locale-aware
-number/date formatting (deferred in `docs/i18n.md`, section 13).
+`Signal<Locale>` as the source of truth, string lookup with a fallback chain, and plain `{name}` interpolation. No plurals
+and no locale-aware number/date formatting (see [`docs/i18n.md`](../../docs/i18n.md)).
 
 - `Locale` — shipped languages, closed for v1: `En` (the default) and
   `De`. `Locale::ALL` lists every variant, `Locale::parse(tag)` /

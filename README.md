@@ -118,19 +118,17 @@ cargo install wasm-bindgen-cli   # once
 
 ## Status
 
-Lumen is at **0.1.0**: the core (signals, contexts, resources, `view!`,
-SSR, hydration, routing, forms) is tested and builds for both native and
-`wasm32-unknown-unknown`, but APIs may still change between 0.x releases.
-Known limitations and the planned roadmap live in [`docs/`](docs/),
-starting with [the roadmap](docs/ROADMAP_100.md) and the
-[performance budget](docs/perf-budget.md) every change is measured
-against.
+Lumen is at **0.1.0**: the core (`Copy` signals, `Scope`, contexts,
+resources, `view!`, single-alloc SSR, hydration, routing, i18n, forms)
+is tested and builds for both native and `wasm32-unknown-unknown`. See the
+[documentation index](docs/README.md), [tutorial](docs/tutorial.md),
+[roadmap](docs/ROADMAP.md), and [performance budget](docs/perf-budget.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). In short: performance first,
-readability second, design third — and run `cargo test -p <your-crate>`
-before opening a pull request.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [local CI checks](docs/ci-local.md).
+In short: performance first, readability second, design-agnostic by choice —
+and run `cargo test --workspace` before opening a pull request.
 
 ## License
 
