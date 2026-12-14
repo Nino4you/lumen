@@ -8,7 +8,7 @@ Rules that cover most code:
 - Signals are `Copy`. Capture a signal by copy inside a closure. Do not clone it.
 - A signal read at build time is read once. A signal read inside a bound expression updates.
 
-Every Rust sample below is compiled as a doctest. Samples that must not compile use `compile_fail`.
+Rust samples below are compiled as doctests, except where marked `ignore`. Samples that must not compile use `compile_fail`.
 
 ## 1. Quick start
 
@@ -132,7 +132,6 @@ assert_eq!(
 );
 ```
 
-<!-- pending: Task 1 (builder From impls), Task 4 (macro attribute tiers) -->
 ```rust
 use lumen::{render_to_string, view};
 
@@ -146,7 +145,6 @@ assert_eq!(
 );
 ```
 
-<!-- pending: Task 1, Task 4 (Signal<i32>/Computed<i32>/closure attributes) -->
 ```rust
 use lumen::{computed, render_to_string, signal, view};
 
@@ -177,7 +175,6 @@ assert_eq!(
 );
 ```
 
-<!-- pending: Task 1, Task 4 -->
 ```rust
 use lumen::{render_to_string, signal, view};
 
@@ -191,7 +188,6 @@ off.set(true);
 assert_eq!(render_to_string(&v), "<div hidden data-on>x</div>");
 ```
 
-<!-- pending: Task 1, Task 4 -->
 ```rust
 use lumen::{render_to_string, view};
 
@@ -202,7 +198,7 @@ let v = view! { <div title={Some("yes".to_string())}>"y"</div> };
 assert_eq!(render_to_string(&v), r#"<div title="yes">y</div>"#);
 ```
 
-The reactive sample above mixes old fast paths (`title={title}` for `Signal<String>`, `disabled={off}` for `Signal<bool>`) with the new ones (`tabindex={count}`, `data-double={doubled}`, the `format!` closure). It depends on Tasks 1 and 4 for the new shapes.
+The reactive sample above mixes the fast paths (`title={title}` for `Signal<String>`, `disabled={off}` for `Signal<bool>`) with the general forms (`tabindex={count}`, `data-double={doubled}`, the `format!` closure). Both render the same way.
 
 ## 4. Events
 
@@ -265,7 +261,7 @@ Limits:
 - If the element also has `on:input` (or `on:change` for `bind:checked`), the signal is written first, then your handler runs with the same value.
 
 <!-- pending: Task 5 -->
-```rust
+```rust,ignore
 use lumen::{render_to_string, signal, view, View};
 
 let name = signal("Ada".to_string());
@@ -283,7 +279,7 @@ assert_eq!(seen.get_untracked(), "Bob");
 ```
 
 <!-- pending: Task 5 (bind), Task 1 (textarea SSR value rule) -->
-```rust
+```rust,ignore
 use lumen::{render_to_string, signal, view, View};
 
 let bio = signal("hi".to_string());
@@ -494,7 +490,6 @@ assert_eq!(
 );
 ```
 
-<!-- pending: Task 4 (class={..} merge) -->
 ```rust
 use lumen::{render_to_string, signal, view};
 
@@ -551,12 +546,10 @@ What `.attr` does not accept:
 - `Signal<T>` or `Computed<T>` for an arbitrary user type `T: Display`. The builder has no blanket conversion for it. Use a closure: `.attr("title", move || sig.get().to_string())`, or use `view!`, which accepts it directly.
 - A closure returning a user `Display` type, unless you opt in with `impl AttrOutput for MyType {}`. In `view!` no opt-in is needed. `AttrOutput` is re-exported as `lumen::AttrOutput`.
 
-<!-- pending: Task 1 (attr kinds), Task 3 (html::* coverage), Task 5 (builder bind) -->
 ```rust
 use lumen::{html, render_to_string, signal, View};
 
 let count = signal(2i32);
-let name = signal("Ada".to_string());
 
 let v: View = html::div()
     .attr("tabindex", 3)
@@ -569,6 +562,15 @@ assert_eq!(
     render_to_string(&v),
     r#"<div tabindex="3" title="n=2" data-name="x"><strong>Hi</strong></div>"#
 );
+```
+
+The builder equivalents of `bind:value` and `bind:checked` are `bind_value(sig)` and `bind_checked(sig)`.
+
+<!-- pending: Task 5 (builder bind) -->
+```rust,ignore
+use lumen::{html, render_to_string, signal, View};
+
+let name = signal("Ada".to_string());
 
 let field: View = html::input()
     .attr("type", "text")
@@ -587,7 +589,6 @@ Excluded: `script` and `style`. They are raw-text elements, and SSR escapes text
 
 Void elements are `area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `source`, `track`, `wbr`. Write them self-closed: `<br />`, `<img src="a.png" />`. `<br></br>` also compiles. Content after it is an error.
 
-<!-- pending: Task 2 -->
 ```rust,compile_fail
 use lumen::{render_to_string, view};
 
@@ -599,7 +600,6 @@ assert_eq!(render_to_string(&v), "");
 void element `<br>` cannot have children: write `<br />` and move the content outside
 ```
 
-<!-- pending: Task 2 -->
 ```rust,compile_fail
 use lumen::{render_to_string, view};
 
@@ -615,7 +615,6 @@ void element `<img>` must be self-closed: end the tag with `/>`
 
 An attribute name may appear once per element. `bind:value` counts as `value`, and `bind:checked` counts as `checked`. `class:` and `style:` names count with their prefix. The one exception is `class`: any number of literals plus at most one `class={expr}` merge into one attribute.
 
-<!-- pending: Task 2 -->
 ```rust,compile_fail
 use lumen::{render_to_string, view};
 
@@ -627,7 +626,6 @@ assert_eq!(render_to_string(&v), "");
 duplicate attribute `id` on `<div>`
 ```
 
-<!-- pending: Task 2, Task 4 -->
 ```rust,compile_fail
 use lumen::{render_to_string, signal, view};
 
@@ -644,7 +642,7 @@ duplicate `class={..}` on `<p>`: use one expression, or `class:name={cond}` per 
 ### `bind:` on the wrong element or with the wrong type
 
 <!-- pending: Task 5 -->
-```rust,compile_fail
+```rust,ignore
 use lumen::{render_to_string, signal, view};
 
 let s = signal("x".to_string());
@@ -657,7 +655,7 @@ assert_eq!(render_to_string(&v), "");
 ```
 
 <!-- pending: Task 5 -->
-```rust,compile_fail
+```rust,ignore
 use lumen::{render_to_string, signal, view};
 
 let s = signal(false);
@@ -670,7 +668,7 @@ assert_eq!(render_to_string(&v), "");
 ```
 
 <!-- pending: Task 5 -->
-```rust,compile_fail
+```rust,ignore
 use lumen::{render_to_string, signal, view};
 
 let s = signal(3i32);
@@ -686,7 +684,6 @@ mismatched types: expected Signal<String>, found Signal<i32>
 
 Only the shapes in the attribute table convert. Anything else is a type error at the expression.
 
-<!-- pending: Task 4 -->
 ```rust,compile_fail
 use lumen::{render_to_string, view};
 
@@ -696,7 +693,7 @@ assert_eq!(render_to_string(&v), "");
 ```
 
 ```text
-the method __lumen_into_attr exists for reference &&&&__AttrWrap<Vec<u8>>, but its trait bounds were not satisfied
+error[E0599]: the method `__lumen_into_attr` exists for reference `&&&&lumen_view::__AttrWrap<Vec<u8>>`, but its trait bounds were not satisfied: method cannot be called on `&&&&lumen_view::__AttrWrap<Vec<u8>>` due to unsatisfied trait bounds
 ```
 
 ### Reactive `Option` in an attribute
@@ -709,7 +706,6 @@ Workarounds, in order of preference:
 2. Use a static `Option`, read once at build time: `title={if show { Some("x") } else { None }}`.
 3. Use `show` to add or remove a whole element, when the element itself is optional.
 
-<!-- pending: Task 4 -->
 ```rust,compile_fail
 use lumen::{render_to_string, signal, view};
 
@@ -719,12 +715,13 @@ assert_eq!(render_to_string(&v), "");
 ```
 
 ```text
-the method __lumen_into_attr exists for reference &&&&__AttrWrap<...>, but its trait bounds were not satisfied
+error[E0599]: the method `__lumen_into_attr` exists for reference `&&&&lumen_view::__AttrWrap<{closure@...}>`, but its trait bounds were not satisfied
 ```
+
+The `{closure@...}` span is the closure's source location, so it differs per file. The error code and the method name do not.
 
 The workaround is a closure that always returns text, plus a static `Option` where presence is a build-time choice.
 
-<!-- pending: Task 1, Task 4 -->
 ```rust
 use lumen::{render_to_string, signal, view};
 
@@ -746,7 +743,6 @@ Boolean attributes use presence semantics, including `aria-*`. `aria-hidden={tru
 
 Write the string form instead.
 
-<!-- pending: Task 4 (closure attribute) -->
 ```rust
 use lumen::{render_to_string, signal, view};
 
@@ -766,7 +762,6 @@ assert_eq!(render_to_string(&v), r#"<div aria-hidden="false">x</div>"#);
 
 SSR merges a reactive `class={..}` value with `class:` toggles into one attribute. The browser effect for a reactive `class={..}` writes the whole `class` attribute, so it overwrites the toggles that `class:name={cond}` set. Do not mix the two forms on one element. Use one reactive `class={..}` expression that computes the full class string, or use only `class:` toggles.
 
-<!-- pending: Task 4 -->
 ```rust
 use lumen::{render_to_string, signal, view};
 
@@ -819,7 +814,7 @@ assert_eq!(render_to_string(&bound), "<p>2</p>");
 `bind:value` owns the field. A `Computed` owns the validity. `show_or` renders exactly one branch.
 
 <!-- pending: Task 4 (closure attribute), Task 5 (bind:value) -->
-```rust
+```rust,ignore
 use lumen::{computed, render_to_string, show_or, signal, view};
 
 let name = signal(String::new());
@@ -855,7 +850,7 @@ assert_eq!(
 The list is one `Signal<Vec<(u64, String)>>`. `for_each` keys rows by id. The add and remove handlers only mutate the signal. Row identity and per-row effects are preserved across changes.
 
 <!-- pending: Task 5 (bind:value for the draft field) -->
-```rust
+```rust,ignore
 use lumen::{for_each, render_to_string, signal, view};
 
 let draft = signal(String::new());
@@ -934,7 +929,6 @@ assert_eq!(
 
 `disabled` follows the same validity signal as the validation message. The button cannot be submitted by mouse or keyboard while the field is empty.
 
-<!-- pending: Task 4 (closure bool attribute) -->
 ```rust
 use lumen::{computed, render_to_string, signal, view};
 
