@@ -15,6 +15,8 @@ use lumen_view::AttrValue;
 use lumen_view::View;
 #[cfg(any(target_arch = "wasm32", test))]
 use lumen_view::{DynamicText, DynamicView, Element, Key, KeyedListView, ShowView};
+#[cfg(target_arch = "wasm32")]
+use std::cell::Cell;
 #[cfg(any(target_arch = "wasm32", test))]
 use std::cell::RefCell;
 #[cfg(test)]
@@ -110,6 +112,48 @@ struct RowEntry<N> {
     nodes: Vec<N>,
 }
 
+/// SVG namespace of a new `tag` element inside the current context, and
+/// the context for its children (`foreignObject` switches back to HTML).
+#[cfg(any(target_arch = "wasm32", test))]
+#[inline]
+fn svg_ns_for(tag: &str, in_svg: bool) -> (bool, bool) {
+    let is_svg = in_svg || tag == "svg";
+    (is_svg, is_svg && !tag.eq_ignore_ascii_case("foreignObject"))
+}
+
+// Enters a namespace context and restores the previous one on drop.
+// Regions rebuild later, outside their parent's build, so each region
+// re-enters the context it was created in.
+#[cfg(any(target_arch = "wasm32", test))]
+struct NsGuard<'a, B: DomBackend> {
+    backend: &'a B,
+    prev: bool,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl<'a, B: DomBackend> NsGuard<'a, B> {
+    #[inline]
+    fn enter(backend: &'a B, svg: bool) -> Self {
+        let prev = backend.set_svg_ns(svg);
+        Self { backend, prev }
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl<B: DomBackend> Drop for NsGuard<'_, B> {
+    #[inline]
+    fn drop(&mut self) {
+        self.backend.set_svg_ns(self.prev);
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+#[inline]
+fn finish_region_update<B: DomBackend>(backend: &B, anchor: &B::Node) {
+    backend.region_updated(anchor);
+    backend.flush_mounts();
+}
+
 #[cfg(any(target_arch = "wasm32", test))]
 trait DomBackend: Clone + 'static {
     type Node: Clone + PartialEq;
@@ -139,6 +183,12 @@ trait DomBackend: Clone + 'static {
     fn mount_portal(&self, target: &str, child: &View, scope: Scope);
     fn queue_mount(&self, cb: Rc<dyn Fn()>);
     fn flush_mounts(&self);
+    /// `true` while building inside `<svg>`: new elements get the SVG namespace.
+    fn svg_ns(&self) -> bool;
+    /// Set the namespace context; returns the previous one.
+    fn set_svg_ns(&self, svg: bool) -> bool;
+    /// A region inserted fresh nodes before `anchor` (e.g. `<option>`s).
+    fn region_updated(&self, _anchor: &Self::Node) {}
 
     // Hydration cursor helpers
     fn first_child(&self, node: &Self::Node) -> Option<Self::Node>;
@@ -171,6 +221,7 @@ trait DomBackend: Clone + 'static {
 fn mount_show<B: DomBackend>(backend: &B, sv: &ShowView, scope: Scope) -> Vec<B::Node> {
     let sv = sv.clone();
     let backend = backend.clone();
+    let svg = backend.svg_ns();
     let anchor = backend.create_text("");
     let anchor_ref = anchor.clone();
 
@@ -188,6 +239,7 @@ fn mount_show<B: DomBackend>(backend: &B, sv: &ShowView, scope: Scope) -> Vec<B:
     let state_eff = state.clone();
 
     let _ = Effect::new_in(scope, move || {
+        let _ns = NsGuard::enter(&backend, svg);
         let next = sv.eval_cond_tracked();
         let (old_scope, old_nodes) = {
             let mut st = state_eff.borrow_mut();
@@ -214,7 +266,7 @@ fn mount_show<B: DomBackend>(backend: &B, sv: &ShowView, scope: Scope) -> Vec<B:
             for n in &new_nodes {
                 backend.insert_before_anchor(&anchor_ref, n, &anchor_ref);
             }
-            backend.flush_mounts();
+            finish_region_update(&backend, &anchor_ref);
         }
 
         let mut st = state_eff.borrow_mut();
@@ -231,6 +283,7 @@ fn mount_show<B: DomBackend>(backend: &B, sv: &ShowView, scope: Scope) -> Vec<B:
 fn mount_dynamic_view<B: DomBackend>(backend: &B, dv: &DynamicView, scope: Scope) -> Vec<B::Node> {
     let dv = dv.clone();
     let backend = backend.clone();
+    let svg = backend.svg_ns();
     let anchor = backend.create_text("");
     let anchor_ref = anchor.clone();
 
@@ -246,6 +299,7 @@ fn mount_dynamic_view<B: DomBackend>(backend: &B, dv: &DynamicView, scope: Scope
     let state_eff = state.clone();
 
     let _ = Effect::new_in(scope, move || {
+        let _ns = NsGuard::enter(&backend, svg);
         let (old_scope, old_nodes) = {
             let mut st = state_eff.borrow_mut();
             (st.branch_scope.take(), std::mem::take(&mut st.nodes))
@@ -266,7 +320,7 @@ fn mount_dynamic_view<B: DomBackend>(backend: &B, dv: &DynamicView, scope: Scope
             for n in &new_nodes {
                 backend.insert_before_anchor(&anchor_ref, n, &anchor_ref);
             }
-            backend.flush_mounts();
+            finish_region_update(&backend, &anchor_ref);
         }
 
         let mut st = state_eff.borrow_mut();
@@ -442,7 +496,7 @@ fn reconcile_keyed_rows<B: DomBackend>(
         st.keys_buf = keys_buf;
         drop(st);
         if mounted && any_new {
-            backend.flush_mounts();
+            finish_region_update(backend, anchor_ref);
         }
         return;
     }
@@ -570,7 +624,7 @@ fn reconcile_keyed_rows<B: DomBackend>(
     drop(st);
 
     if mounted && any_new {
-        backend.flush_mounts();
+        finish_region_update(backend, anchor_ref);
     }
 }
 
@@ -578,6 +632,7 @@ fn reconcile_keyed_rows<B: DomBackend>(
 fn mount_keyed_list<B: DomBackend>(backend: &B, kl: &KeyedListView, scope: Scope) -> Vec<B::Node> {
     let kl = kl.clone();
     let backend = backend.clone();
+    let svg = backend.svg_ns();
     let anchor = backend.create_text("");
     let anchor_ref = anchor.clone();
 
@@ -588,6 +643,7 @@ fn mount_keyed_list<B: DomBackend>(backend: &B, kl: &KeyedListView, scope: Scope
     let state_eff = state.clone();
 
     let _ = Effect::new_in(scope, move || {
+        let _ns = NsGuard::enter(&backend, svg);
         reconcile_keyed_rows(&backend, &kl, scope, &anchor_ref, &state_eff);
     });
 
@@ -631,6 +687,7 @@ fn hydrate_show<B: DomBackend>(
 ) -> Vec<B::Node> {
     let sv = sv.clone();
     let backend = backend.clone();
+    let svg = backend.svg_ns();
     let branch = untrack(|| sv.eval_cond_tracked());
     let init_scope = scope.child();
     let sub_view = init_scope.run(|| sv.build_branch(branch));
@@ -654,6 +711,7 @@ fn hydrate_show<B: DomBackend>(
     let state_eff = state.clone();
 
     let _ = Effect::new_in(scope, move || {
+        let _ns = NsGuard::enter(&backend, svg);
         let next = sv.eval_cond_tracked();
         let (old_scope, old_nodes) = {
             let mut st = state_eff.borrow_mut();
@@ -679,7 +737,7 @@ fn hydrate_show<B: DomBackend>(
             for n in &new_nodes {
                 backend.insert_before_anchor(&anchor_ref, n, &anchor_ref);
             }
-            backend.flush_mounts();
+            finish_region_update(&backend, &anchor_ref);
         }
 
         let mut st = state_eff.borrow_mut();
@@ -702,6 +760,7 @@ fn hydrate_dynamic_view<B: DomBackend>(
 ) -> Vec<B::Node> {
     let dv = dv.clone();
     let backend = backend.clone();
+    let svg = backend.svg_ns();
     let anchor = backend.create_text("");
     let anchor_ref = anchor.clone();
 
@@ -720,6 +779,7 @@ fn hydrate_dynamic_view<B: DomBackend>(
     let hydrate_cursor_eff = hydrate_cursor.clone();
 
     let _ = Effect::new_in(scope, move || {
+        let _ns = NsGuard::enter(&backend, svg);
         let first_init = hydrate_cursor_eff.borrow_mut().take();
         if let Some((init_parent, mut init_cur)) = first_init {
             let next_scope = scope.child();
@@ -752,7 +812,7 @@ fn hydrate_dynamic_view<B: DomBackend>(
             for n in &new_nodes {
                 backend.insert_before_anchor(&anchor_ref, n, &anchor_ref);
             }
-            backend.flush_mounts();
+            finish_region_update(&backend, &anchor_ref);
         }
 
         let mut st = state_eff.borrow_mut();
@@ -779,6 +839,7 @@ fn hydrate_keyed_list<B: DomBackend>(
 ) -> Vec<B::Node> {
     let kl = kl.clone();
     let backend = backend.clone();
+    let svg = backend.svg_ns();
     let anchor = backend.create_text("");
     let anchor_ref = anchor.clone();
 
@@ -792,6 +853,7 @@ fn hydrate_keyed_list<B: DomBackend>(
     let hydrate_cursor_eff = hydrate_cursor.clone();
 
     let _ = Effect::new_in(scope, move || {
+        let _ns = NsGuard::enter(&backend, svg);
         let first_init = hydrate_cursor_eff.borrow_mut().take();
         if let Some((init_parent, mut init_cur)) = first_init {
             let mut keys = Vec::new();
@@ -930,6 +992,8 @@ fn hydrate_view<B: DomBackend>(
                 *cursor = backend.next_sibling(&cur);
                 backend.hydrate_existing_element(&cur, e, scope);
                 if !e.children.is_empty() {
+                    let (_, child_svg) = svg_ns_for(&e.tag, backend.svg_ns());
+                    let _ns = NsGuard::enter(backend, child_svg);
                     let mut child_cursor = backend.first_child(&cur);
                     // A `<textarea>` `value` rendered as leading text
                     // content merged into the first text node; split it
@@ -1048,18 +1112,22 @@ export function next_click_node(node) {
                 }
                 cur = node.parent_node();
             }
-            if let Some((is_spa_link, handler)) = first {
-                if is_spa_link {
-                    ev.prevent_default();
+            let Some(first) = first else {
+                return;
+            };
+            super::with_dom_event(&ev, || {
+                for (is_spa_link, handler) in std::iter::once(first).chain(rest) {
+                    if is_spa_link {
+                        ev.prevent_default();
+                    }
+                    handler();
+                    // `stop_propagation()` in a handler also stops the
+                    // delegated bubbling to outer Lumen click handlers.
+                    if ev.cancel_bubble() {
+                        break;
+                    }
                 }
-                handler();
-            }
-            for (is_spa_link, handler) in rest {
-                if is_spa_link {
-                    ev.prevent_default();
-                }
-                handler();
-            }
+            });
         }) as Box<dyn FnMut(web_sys::Event)>);
         let _ = doc.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref());
         cb.forget();
@@ -1111,6 +1179,54 @@ export function next_click_node(node) {
 struct WebDom {
     doc: web_sys::Document,
     post_mounts: MountQueue,
+    svg: Rc<Cell<bool>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
+
+#[cfg(target_arch = "wasm32")]
+impl WebDom {
+    fn new(doc: web_sys::Document) -> Self {
+        Self {
+            doc,
+            post_mounts: Rc::new(RefCell::new(Vec::new())),
+            svg: Rc::new(Cell::new(false)),
+        }
+    }
+
+    // Create `tag` in the current namespace; returns the element and the
+    // namespace context for its children.
+    fn create_element(&self, tag: &str) -> (web_sys::Element, bool) {
+        let (is_svg, child_svg) = svg_ns_for(tag, self.svg.get());
+        let el = if is_svg {
+            self.doc.create_element_ns(Some(SVG_NS), tag)
+        } else {
+            self.doc.create_element(tag)
+        };
+        (el.unwrap(), child_svg)
+    }
+}
+
+// `select.value` only sticks once the matching `<option>` exists: apply
+// the value recorded in the `value` attribute again after options change.
+// Whether children of `el` belong in the SVG namespace (mount or portal
+// target inside an `<svg>`, but not in a `<foreignObject>`).
+#[cfg(target_arch = "wasm32")]
+fn is_svg_parent(el: &web_sys::Element) -> bool {
+    el.namespace_uri().as_deref() == Some(SVG_NS)
+        && !el.tag_name().eq_ignore_ascii_case("foreignObject")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn resync_select(el: &web_sys::Element) {
+    if let Some(sel) = el.dyn_ref::<web_sys::HtmlSelectElement>() {
+        if let Some(v) = sel.get_attribute("value") {
+            if sel.value() != v {
+                sel.set_value(&v);
+            }
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1219,8 +1335,12 @@ impl DomBackend for WebDom {
         let Some(target_el) = target_el else {
             return;
         };
+        let target_svg = is_svg_parent(&target_el);
         let portal_scope = scope.child();
-        let nodes = portal_scope.run(|| build_web(child, self, portal_scope));
+        let nodes = {
+            let _ns = NsGuard::enter(self, target_svg);
+            portal_scope.run(|| build_web(child, self, portal_scope))
+        };
         for n in &nodes {
             let _ = target_el.append_child(n);
         }
@@ -1243,6 +1363,22 @@ impl DomBackend for WebDom {
         let cbs = std::mem::take(&mut *self.post_mounts.borrow_mut());
         for cb in cbs {
             cb();
+        }
+    }
+
+    #[inline]
+    fn svg_ns(&self) -> bool {
+        self.svg.get()
+    }
+
+    #[inline]
+    fn set_svg_ns(&self, svg: bool) -> bool {
+        self.svg.replace(svg)
+    }
+
+    fn region_updated(&self, anchor: &Self::Node) {
+        if let Some(parent) = anchor.parent_element() {
+            resync_select(&parent);
         }
     }
 
@@ -1356,10 +1492,8 @@ fn add_listener(
 #[cfg(target_arch = "wasm32")]
 pub fn mount(view: &View, container: &web_sys::Element) -> Mount {
     let doc = web_sys::window().unwrap().document().unwrap();
-    let backend = WebDom {
-        doc,
-        post_mounts: Rc::new(RefCell::new(Vec::new())),
-    };
+    let backend = WebDom::new(doc);
+    backend.set_svg_ns(is_svg_parent(container));
     let scope = lumen_core::current_scope()
         .map(|s| s.child())
         .unwrap_or_default();
@@ -1387,10 +1521,8 @@ pub fn mount(view: &View, _container_selector: &str) -> Mount {
 #[cfg(target_arch = "wasm32")]
 pub fn hydrate(view: &View, container: &web_sys::Element) -> Mount {
     let doc = web_sys::window().unwrap().document().unwrap();
-    let backend = WebDom {
-        doc,
-        post_mounts: Rc::new(RefCell::new(Vec::new())),
-    };
+    let backend = WebDom::new(doc);
+    backend.set_svg_ns(is_svg_parent(container));
     let scope = lumen_core::current_scope()
         .map(|s| s.child())
         .unwrap_or_default();
@@ -1431,6 +1563,115 @@ pub fn read_ssr_data() -> lumen_core::SsrData {
     lumen_core::SsrData::new()
 }
 
+// Browser event behind `lumen_view::Event`; data is read on demand.
+#[cfg(target_arch = "wasm32")]
+struct WebEvent(web_sys::Event);
+
+#[cfg(target_arch = "wasm32")]
+impl WebEvent {
+    fn keyboard(&self) -> Option<&web_sys::KeyboardEvent> {
+        self.0.dyn_ref()
+    }
+
+    // Mouse, pointer, drag and wheel events all are `MouseEvent`s.
+    fn mouse(&self) -> Option<&web_sys::MouseEvent> {
+        self.0.dyn_ref()
+    }
+
+    fn transfer(&self) -> Option<web_sys::DataTransfer> {
+        self.0
+            .dyn_ref::<web_sys::DragEvent>()
+            .and_then(web_sys::DragEvent::data_transfer)
+    }
+
+    fn modifier(
+        &self,
+        key: fn(&web_sys::KeyboardEvent) -> bool,
+        mouse: fn(&web_sys::MouseEvent) -> bool,
+    ) -> bool {
+        self.keyboard()
+            .map(key)
+            .or_else(|| self.mouse().map(mouse))
+            .unwrap_or(false)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl lumen_view::EventSource for WebEvent {
+    fn event_type(&self) -> String {
+        self.0.type_()
+    }
+    fn key(&self) -> Option<String> {
+        self.keyboard().map(web_sys::KeyboardEvent::key)
+    }
+    fn code(&self) -> Option<String> {
+        self.keyboard().map(web_sys::KeyboardEvent::code)
+    }
+    fn ctrl_key(&self) -> bool {
+        self.modifier(
+            web_sys::KeyboardEvent::ctrl_key,
+            web_sys::MouseEvent::ctrl_key,
+        )
+    }
+    fn shift_key(&self) -> bool {
+        self.modifier(
+            web_sys::KeyboardEvent::shift_key,
+            web_sys::MouseEvent::shift_key,
+        )
+    }
+    fn alt_key(&self) -> bool {
+        self.modifier(
+            web_sys::KeyboardEvent::alt_key,
+            web_sys::MouseEvent::alt_key,
+        )
+    }
+    fn meta_key(&self) -> bool {
+        self.modifier(
+            web_sys::KeyboardEvent::meta_key,
+            web_sys::MouseEvent::meta_key,
+        )
+    }
+    fn client_x(&self) -> f64 {
+        self.mouse().map_or(0.0, |m| f64::from(m.client_x()))
+    }
+    fn client_y(&self) -> f64 {
+        self.mouse().map_or(0.0, |m| f64::from(m.client_y()))
+    }
+    fn button(&self) -> i16 {
+        self.mouse().map_or(0, web_sys::MouseEvent::button)
+    }
+    fn value(&self) -> Option<String> {
+        read_target_value(&self.0)
+    }
+    fn checked(&self) -> Option<bool> {
+        read_target_checked(&self.0)
+    }
+    fn data(&self, format: &str) -> Option<String> {
+        self.transfer()?.get_data(format).ok()
+    }
+    fn set_data(&self, format: &str, data: &str) {
+        if let Some(t) = self.transfer() {
+            let _ = t.set_data(format, data);
+        }
+    }
+    fn prevent_default(&self) {
+        self.0.prevent_default();
+    }
+    fn stop_propagation(&self) {
+        self.0.stop_propagation();
+    }
+    fn raw(&self) -> Option<&dyn std::any::Any> {
+        Some(&self.0)
+    }
+}
+
+// Run a fixed-signature handler with `ev` as `lumen_view::current_event()`.
+#[cfg(target_arch = "wasm32")]
+fn with_dom_event<R>(ev: &web_sys::Event, f: impl FnOnce() -> R) -> R {
+    let lev = lumen_view::Event::new(WebEvent(ev.clone()));
+    lumen_view::event::with_current_event(&lev, f)
+}
+
 #[cfg(target_arch = "wasm32")]
 fn read_target_value(ev: &web_sys::Event) -> Option<String> {
     let target = ev.target()?;
@@ -1451,6 +1692,16 @@ fn read_target_checked(ev: &web_sys::Event) -> Option<bool> {
     let target = ev.target()?;
     let input = target.dyn_ref::<web_sys::HtmlInputElement>()?;
     matches!(input.type_().as_str(), "checkbox" | "radio").then(|| input.checked())
+}
+
+// Inline style of an HTML or SVG element.
+#[cfg(target_arch = "wasm32")]
+fn inline_style(el: &web_sys::Element) -> Option<web_sys::CssStyleDeclaration> {
+    if let Some(h) = el.dyn_ref::<web_sys::HtmlElement>() {
+        Some(h.style())
+    } else {
+        el.dyn_ref::<web_sys::SvgElement>().map(|s| s.style())
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1547,9 +1798,7 @@ impl DynAttrReapply {
         let class_state = (name == "class").then(|| class_state.clone()).flatten();
         let style_state = (name == "style").then(|| style_state.clone()).flatten();
         let class_list = class_state.as_ref().map(|_| el.class_list());
-        let style_decl = style_state
-            .as_ref()
-            .map(|_| el.dyn_ref::<web_sys::HtmlElement>().map(|h| h.style()));
+        let style_decl = style_state.as_ref().map(|_| inline_style(el));
         Self {
             class_state,
             class_list,
@@ -1726,8 +1975,7 @@ fn wire_element_bindings(
     }
 
     if !e.dyn_styles.is_empty() {
-        if let Some(html_el) = el.dyn_ref::<web_sys::HtmlElement>() {
-            let style = html_el.style();
+        if let Some(style) = inline_style(el) {
             for (idx, (prop, val_fn)) in e.dyn_styles.iter().enumerate() {
                 let prop = prop.clone();
                 let val_fn = val_fn.clone();
@@ -1764,7 +2012,7 @@ fn wire_element_bindings(
         let h = handler.clone();
         let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
             if let Some(val) = read_target_value(&ev) {
-                h(val);
+                with_dom_event(&ev, || h(val));
             }
         }) as Box<dyn FnMut(web_sys::Event)>);
         add_listener(scope, el, "input", cb);
@@ -1773,7 +2021,7 @@ fn wire_element_bindings(
         let h = handler.clone();
         let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
             ev.prevent_default();
-            h();
+            with_dom_event(&ev, || h());
         }) as Box<dyn FnMut(web_sys::Event)>);
         add_listener(scope, el, "submit", cb);
     }
@@ -1782,7 +2030,9 @@ fn wire_element_bindings(
         let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
             if let Some(val) = read_target_value(&ev) {
                 let checked = read_target_checked(&ev);
-                lumen_view::__view_convert::with_event_checked(checked, || h(val));
+                with_dom_event(&ev, || {
+                    lumen_view::__view_convert::with_event_checked(checked, || h(val))
+                });
             }
         }) as Box<dyn FnMut(web_sys::Event)>);
         add_listener(scope, el, "change", cb);
@@ -1791,24 +2041,32 @@ fn wire_element_bindings(
         let h = handler.clone();
         let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
             if let Some(ke) = ev.dyn_ref::<web_sys::KeyboardEvent>() {
-                h(ke.key());
+                with_dom_event(&ev, || h(ke.key()));
             }
         }) as Box<dyn FnMut(web_sys::Event)>);
         add_listener(scope, el, "keydown", cb);
     }
     if let Some(handler) = &e.on_blur {
         let h = handler.clone();
-        let cb = wasm_bindgen::closure::Closure::wrap(
-            Box::new(move |_ev: web_sys::Event| h()) as Box<dyn FnMut(web_sys::Event)>
-        );
+        let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
+            with_dom_event(&ev, || h())
+        }) as Box<dyn FnMut(web_sys::Event)>);
         add_listener(scope, el, "blur", cb);
     }
     if let Some(handler) = &e.on_focus {
         let h = handler.clone();
-        let cb = wasm_bindgen::closure::Closure::wrap(
-            Box::new(move |_ev: web_sys::Event| h()) as Box<dyn FnMut(web_sys::Event)>
-        );
+        let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
+            with_dom_event(&ev, || h())
+        }) as Box<dyn FnMut(web_sys::Event)>);
         add_listener(scope, el, "focus", cb);
+    }
+    for (name, handler) in &e.events {
+        let h = handler.clone();
+        let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
+            let lev = lumen_view::Event::new(WebEvent(ev));
+            lumen_view::event::with_current_event(&lev, || h(&lev));
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        add_listener(scope, el, name, cb);
     }
 }
 
@@ -1874,15 +2132,27 @@ fn build_web_into(view: &View, backend: &WebDom, scope: Scope, parent: &web_sys:
             }
         }
         View::Element(e) => {
-            let el = doc.create_element(&e.tag).unwrap();
-            wire_element_bindings(backend, &el, e, scope, true);
-            let el_node: &web_sys::Node = el.as_ref();
-            for child in &e.children {
-                build_web_into(child, backend, scope, el_node);
-            }
-            let _ = parent.append_child(el_node);
+            let el = build_web_element(e, backend, scope);
+            let _ = parent.append_child(&el);
         }
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn build_web_element(e: &Element, backend: &WebDom, scope: Scope) -> web_sys::Element {
+    let (el, child_svg) = backend.create_element(&e.tag);
+    wire_element_bindings(backend, &el, e, scope, true);
+    if !e.children.is_empty() {
+        let _ns = NsGuard::enter(backend, child_svg);
+        let el_node: &web_sys::Node = el.as_ref();
+        for child in &e.children {
+            build_web_into(child, backend, scope, el_node);
+        }
+        if e.tag == "select" {
+            resync_select(&el);
+        }
+    }
+    el
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1935,15 +2205,7 @@ fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<web_sys::Node> 
             }
             nodes
         }
-        View::Element(e) => {
-            let el = doc.create_element(&e.tag).unwrap();
-            wire_element_bindings(backend, &el, e, scope, true);
-            let el_node: &web_sys::Node = el.as_ref();
-            for child in &e.children {
-                build_web_into(child, backend, scope, el_node);
-            }
-            vec![el.into()]
-        }
+        View::Element(e) => vec![build_web_element(e, backend, scope).into()],
     }
 }
 
@@ -1977,12 +2239,14 @@ mod tests {
         removals: usize,
         portals: HashMap<String, usize>,
         mount_events: Rc<RefCell<Vec<&'static str>>>,
+        svg_elements: Vec<usize>,
     }
 
     #[derive(Clone)]
     struct MockDom {
         state: Rc<RefCell<MockDomState>>,
         post_mounts: MountQueue,
+        svg: Rc<Cell<bool>>,
     }
 
     impl MockDom {
@@ -2002,6 +2266,7 @@ mod tests {
                 Self {
                     state: Rc::new(RefCell::new(st)),
                     post_mounts: Rc::new(RefCell::new(Vec::new())),
+                    svg: Rc::new(Cell::new(false)),
                 },
                 MockNode(0),
             )
@@ -2281,7 +2546,10 @@ mod tests {
                 return;
             };
             let portal_scope = scope.child();
-            let nodes = portal_scope.run(|| self.build_view(child, portal_scope));
+            let nodes = {
+                let _ns = NsGuard::enter(self, false);
+                portal_scope.run(|| self.build_view(child, portal_scope))
+            };
             self.append_to_root(&MockNode(target_id), nodes.clone());
             let me = self.clone();
             scope.on_cleanup(move || {
@@ -2301,6 +2569,14 @@ mod tests {
             for cb in cbs {
                 cb();
             }
+        }
+
+        fn svg_ns(&self) -> bool {
+            self.svg.get()
+        }
+
+        fn set_svg_ns(&self, svg: bool) -> bool {
+            self.svg.replace(svg)
         }
 
         fn first_child(&self, node: &Self::Node) -> Option<Self::Node> {
@@ -2462,7 +2738,12 @@ mod tests {
                 View::Fragment(cs) => cs.iter().flat_map(|c| self.build_view(c, scope)).collect(),
                 View::Element(e) => {
                     let node = self.alloc_el(e.tag.clone());
+                    let (is_svg, child_svg) = svg_ns_for(&e.tag, self.svg.get());
+                    if is_svg {
+                        self.state.borrow_mut().svg_elements.push(node.0);
+                    }
                     self.wire_mock_element(&node, e, scope);
+                    let _ns = NsGuard::enter(self, child_svg);
                     for c in &e.children {
                         for ch in self.build_view(c, scope) {
                             let mut st = self.state.borrow_mut();
@@ -3007,6 +3288,121 @@ mod tests {
         items.set(Vec::new());
         assert_eq!(dom.render_mock(&root), "");
 
+        scope.dispose();
+    }
+
+    impl MockDom {
+        // Tags of the elements created in the SVG namespace, in creation order.
+        fn svg_tags(&self) -> Vec<String> {
+            let st = self.state.borrow();
+            st.svg_elements
+                .iter()
+                .map(|&id| st.nodes[id].tag_or_text.clone())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn svg_namespace_rule() {
+        assert_eq!(svg_ns_for("svg", false), (true, true));
+        assert_eq!(svg_ns_for("circle", true), (true, true));
+        assert_eq!(svg_ns_for("foreignObject", true), (true, false));
+        assert_eq!(svg_ns_for("div", false), (false, false));
+        // `<circle>` outside `<svg>` stays HTML, as in a browser.
+        assert_eq!(svg_ns_for("circle", false), (false, false));
+    }
+
+    #[test]
+    fn mount_creates_svg_subtree_in_svg_namespace() {
+        let view = view! {
+            <div>
+                <svg viewBox="0 0 10 10">
+                    <g><circle r="1"></circle></g>
+                    <foreignObject><p>"html"</p></foreignObject>
+                </svg>
+                <span>"after"</span>
+            </div>
+        };
+        let (dom, root) = MockDom::new();
+        let scope = Scope::new();
+        let mounted = scope.run(|| dom.build_view(&view, scope));
+        dom.append_to_root(&root, mounted);
+        assert_eq!(dom.svg_tags(), ["svg", "g", "circle", "foreignObject"]);
+        assert!(!dom.svg_ns(), "context restored after the build");
+        scope.dispose();
+    }
+
+    #[test]
+    fn regions_inside_svg_rebuild_in_svg_namespace() {
+        let flag = signal(false);
+        let items = signal(vec![1u32]);
+        let outside = signal(0u32);
+        let view = view! {
+            <div>
+                <svg>
+                    {dyn_view(move || if flag.get() {
+                        view! { <rect></rect> }
+                    } else {
+                        view! { <circle></circle> }
+                    })}
+                    {show(move || flag.get(), || view! { <line></line> })}
+                    {for_each(items, |n| *n, |_| view! { <path></path> })}
+                </svg>
+                {dyn_view(move || { let _ = outside.get(); view! { <p></p> } })}
+            </div>
+        };
+        let (dom, root) = MockDom::new();
+        let scope = Scope::new();
+        let mounted = scope.run(|| dom.build_view(&view, scope));
+        dom.append_to_root(&root, mounted);
+        assert_eq!(dom.svg_tags(), ["svg", "circle", "path"]);
+
+        // Later rebuilds run outside the parent's build: they must
+        // re-enter the SVG context they were created in ...
+        flag.set(true);
+        items.set(vec![1, 2]);
+        assert_eq!(
+            dom.svg_tags(),
+            ["svg", "circle", "path", "rect", "line", "path"]
+        );
+
+        // ... while a region created in HTML stays HTML.
+        outside.set(1);
+        assert_eq!(dom.svg_tags().len(), 6);
+        assert!(!dom.svg_ns());
+        scope.dispose();
+    }
+
+    #[test]
+    fn hydrated_svg_regions_rebuild_in_svg_namespace() {
+        let flag = signal(false);
+        let (dom, root) = MockDom::new();
+        let ssr_svg = dom.alloc_el("svg".into());
+        let ssr_circle = dom.alloc_el("circle".into());
+        dom.append_to_root(&ssr_svg, vec![ssr_circle]);
+        dom.append_to_root(&root, vec![ssr_svg]);
+
+        let tree = view! {
+            <svg>
+                {dyn_view(move || if flag.get() {
+                    view! { <rect></rect> }
+                } else {
+                    view! { <circle></circle> }
+                })}
+            </svg>
+        };
+        let scope = Scope::new();
+        let mut cursor = dom.first_child(&root);
+        scope.run(|| {
+            let _ = hydrate_view(&dom, &tree, &root, &mut cursor, scope);
+        });
+        assert!(
+            dom.svg_tags().is_empty(),
+            "hydration adopts, creates nothing"
+        );
+        flag.set(true);
+        assert_eq!(dom.svg_tags(), ["rect"]);
+        assert!(!dom.svg_ns());
         scope.dispose();
     }
 }

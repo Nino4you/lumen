@@ -76,7 +76,8 @@ A bool-valued `class={..}` (`class={true}`, `class={sig}` for `Signal<bool>`) is
 | --- | --- | --- |
 | `on:click={..}`, `on:mount`, `on:blur`, `on:focus`, `on:submit` | `Fn()` | Handler (§5) |
 | `on:input={..}`, `on:change={..}`, `on:keydown={..}` | `Fn(String)` | Handler with value / change value / key |
-| `bind:value={sig}` | `Signal<String>` | Two-way `value` on `<input>`/`<textarea>` (§6) |
+| `on:<other>={..}` (`on:dragstart`, `on:contextmenu`, `on:my-event`, ...) | `Fn(&Event)` | Handler with the event (§5) |
+| `bind:value={sig}` | `Signal<String>` | Two-way `value` on `<input>`/`<textarea>`/`<select>` (§6) |
 | `bind:checked={sig}` | `Signal<bool>` | Two-way `checked` on `<input>` (§6) |
 | `class:name={cond}` | `bool`, `Signal<bool>`, `Computed<bool>`, `Fn() -> bool` | Toggle class `name` (§10) |
 | `style:prop={value}` | Literal, `Signal<String>`/`Computed<String>`, numeric signals, or a closure returning `String`, `&'static str`, or a number | One CSS property; empty string omits it (§10) |
@@ -268,6 +269,41 @@ btn.on_click.as_ref().unwrap()();
 assert_eq!(clicks.get_untracked(), 2);
 ```
 
+### Other DOM events and the `Event` type
+
+Every other DOM event works as `on:<name>` with a handler that takes `&Event`: drag and drop (`on:dragstart`, `on:dragover`, `on:drop`, ...), `on:contextmenu`, `on:dblclick`, `on:keyup`, `on:pointerdown`, `on:wheel`, `on:paste`, media and animation events, and so on. A name containing `-` (`on:my-event`) is a custom event. Any other unknown name, such as a typo like `on:clik`, is a compile error. The builder form is `.on("dragstart", |ev| ..)`.
+
+`Event` reads the browser event on demand: `key()`, `code()`, `ctrl_key()`, `shift_key()`, `alt_key()`, `meta_key()`, `client_x()`, `client_y()`, `button()`, `value()`, `checked()`, `data(format)` / `set_data(format, data)` (drag data), `prevent_default()`, `stop_propagation()` and `event_type()`. For anything else, `raw()` returns the `web_sys::Event` in the browser (`ev.raw().and_then(|r| r.downcast_ref::<web_sys::Event>())`).
+
+The fixed-signature handlers above (`on:click`, `on:keydown`, ...) keep their shapes. Inside them, `current_event()` returns the event being handled, e.g. for modifiers or `prevent_default()`. Outside a handler it is `None`. Calling `stop_propagation()` in an `on:click` also stops outer Lumen click handlers.
+
+```rust
+use lumen::{current_event, render_to_string, signal, view};
+
+let dragged = signal(String::new());
+let saved = signal(false);
+
+let v = view! {
+    <ul>
+        <li draggable="true" on:dragstart={move |ev| ev.set_data("text/plain", "row-1")}>"Row 1"</li>
+        <li on:dragover={|ev| ev.prevent_default()}
+            on:drop={move |ev| dragged.set(ev.data("text/plain").unwrap_or_default())}>"Drop here"</li>
+        <li on:contextmenu={|ev| ev.prevent_default()}>"No menu"</li>
+        <input on:keydown={move |key| {
+            let ctrl = current_event().is_some_and(|ev| ev.ctrl_key());
+            if ctrl && key == "s" { saved.set(true) }
+        }} />
+    </ul>
+};
+// SSR ignores handlers.
+assert_eq!(
+    render_to_string(&v),
+    r#"<ul><li draggable="true">Row 1</li><li>Drop here</li><li>No menu</li><input></ul>"#
+);
+```
+
+In native tests, build an `Event` from your own `EventSource` (every method has a default) and call the handler from `Element::events`.
+
 ## 6. Forms
 
 ### Two-way binding with `bind:`
@@ -276,7 +312,7 @@ assert_eq!(clicks.get_untracked(), 2);
 
 Limits:
 
-- `bind:value` takes `Signal<String>` only (a `Computed` fails the type check) and works on `<input>`/`<textarea>` only — not `<select>` or other elements. On a `<textarea>` it takes its content from the signal; do not also write children.
+- `bind:value` takes `Signal<String>` only (a `Computed` fails the type check) and works on `<input>`, `<textarea>` and `<select>`. On a `<textarea>` it takes its content from the signal; do not also write children.
 - `bind:checked` works on `<input>` only. The macro enforces `type="checkbox"` only when a literal `type` attribute is present: a literal `type="radio"` is rejected, but with no literal `type` attribute there is no type check. A raw-string literal type also counts — `type=r#"checkbox"#` is accepted as `"checkbox"`.
 - If the element also has `on:input` (or `on:change` for `bind:checked`), the signal is written first, then your handler runs with the same value.
 
@@ -321,6 +357,25 @@ assert!(!agree.get_untracked());
 ```
 
 On `<textarea>`, SSR renders the `value` as text content, preceded by one newline. The HTML parser drops one leading newline in a textarea, so a value that starts with a newline survives.
+
+On `<select>`, `value` (bound or plain) picks the option: SSR marks the first `<option>` whose `value` (or, without one, its text) matches as `selected`, and the browser keeps the selection in sync when options are added later, e.g. after loading them.
+
+```rust
+use lumen::{for_each, render_to_string, signal, view};
+
+let choice = signal("b".to_string());
+let options = signal(vec!["a", "b"]);
+
+let v = view! {
+    <select bind:value={choice}>
+        {for_each(options, |o| *o, |o| view! { <option value={o}>{o}</option> })}
+    </select>
+};
+assert_eq!(
+    render_to_string(&v),
+    r#"<select value="b"><option value="a">a</option><option value="b" selected>b</option></select>"#
+);
+```
 
 ```rust
 use lumen::{render_to_string, signal, view};
@@ -676,7 +731,7 @@ assert_eq!(render_to_string(&v), "");
 ```
 
 ```text
-`bind:value` is only supported on `<input>` and `<textarea>`, not `<section>`
+`bind:value` is only supported on `<input>`, `<textarea>` and `<select>`, not `<section>`
 ```
 
 ```rust,compile_fail

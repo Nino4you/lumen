@@ -68,6 +68,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   forms, lists, conditionals, components, `class:`/`style:`, builder, pitfalls,
   recipes) whose samples compile as doctests via `SyntaxGuideDoctests` in
   `lumen`.
+- Generic DOM events: `view!` accepts `on:<event>` for any DOM event
+  (`on:dragstart`, `on:drop`, `on:contextmenu`, `on:keyup`, `on:pointerdown`,
+  `on:wheel`, `on:paste`, ...) and custom events with `-` in the name, with a
+  `Fn(&Event)` handler; other unknown names stay compile errors. Builder:
+  `ElementBuilder::on(name, f)`. New `lumen::Event` (keys, modifiers, pointer
+  position, drag data, `prevent_default`, `stop_propagation`, `raw()`),
+  `lumen::EventSource` for test doubles, and `lumen::current_event()` for the
+  fixed-shape handlers. `Element` gains the field `events`.
+- `bind:value` works on `<select>`.
 
 ### Removed
 
@@ -317,6 +326,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `lumen-web` creates `<svg>` and its descendants in the SVG namespace
+  (`createElementNS`), also for nodes added later by regions inside an SVG
+  and for portals into an SVG target; `<foreignObject>` content is HTML again.
+  Inline styles on SVG elements now work too.
+- `<select value=..>` / `bind:value` now selects the option: SSR marks the
+  first matching `<option>` as `selected`, and the browser renderer re-applies
+  the value after the options are built and when a region inside the
+  `<select>` adds options.
 - Dynamic `class={..}` / `style={..}` attribute updates in `lumen-web` now
   preserve `class:` toggles and `style:` props (`DynClassState` /
   `DynStyleState`): after writing the whole attribute, currently active toggles

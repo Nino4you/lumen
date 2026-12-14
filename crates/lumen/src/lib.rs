@@ -20,11 +20,11 @@ pub use lumen_core::{
 pub use lumen_i18n as i18n;
 pub use lumen_router as router;
 pub use lumen_view::{
-    bound_text, dyn_computed, dyn_text, dyn_view, each, el, error_boundary,
+    bound_text, current_event, dyn_computed, dyn_text, dyn_view, each, el, error_boundary,
     error_boundary_reactive, for_each, fragment, html, keyed_list, portal, reactive,
     render_into_buf, render_to_string, render_to_writer, show, show_or, static_text, suspense,
     suspense_resource, text, try_view, view, when, AttrOutput, AttrValue, DynamicText, DynamicView,
-    Element, ElementBuilder, Key, KeyedListView, NodeRef, ShowView, View,
+    Element, ElementBuilder, Event, EventSource, Key, KeyedListView, NodeRef, ShowView, View,
 };
 
 #[cfg(doctest)]

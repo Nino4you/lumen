@@ -215,6 +215,93 @@ fn parse_name(c: &mut Cursor) -> Result<(String, Span), TokenStream> {
     Ok((name, span))
 }
 
+// DOM events `on:<name>` accepts besides the typed ones (`click`, `input`,
+// ...). Names containing `-` pass as custom events; anything else stays a
+// compile error so a typo like `on:clik` is caught.
+fn is_dom_event(name: &str) -> bool {
+    matches!(
+        name,
+        "dblclick"
+            | "auxclick"
+            | "contextmenu"
+            | "mousedown"
+            | "mouseup"
+            | "mousemove"
+            | "mouseenter"
+            | "mouseleave"
+            | "mouseover"
+            | "mouseout"
+            | "pointerdown"
+            | "pointerup"
+            | "pointermove"
+            | "pointerenter"
+            | "pointerleave"
+            | "pointerover"
+            | "pointerout"
+            | "pointercancel"
+            | "gotpointercapture"
+            | "lostpointercapture"
+            | "wheel"
+            | "scroll"
+            | "scrollend"
+            | "keyup"
+            | "keypress"
+            | "beforeinput"
+            | "focusin"
+            | "focusout"
+            | "select"
+            | "invalid"
+            | "reset"
+            | "drag"
+            | "dragstart"
+            | "dragend"
+            | "dragenter"
+            | "dragleave"
+            | "dragover"
+            | "drop"
+            | "touchstart"
+            | "touchend"
+            | "touchmove"
+            | "touchcancel"
+            | "copy"
+            | "cut"
+            | "paste"
+            | "compositionstart"
+            | "compositionupdate"
+            | "compositionend"
+            | "load"
+            | "error"
+            | "abort"
+            | "play"
+            | "pause"
+            | "playing"
+            | "ended"
+            | "seeking"
+            | "seeked"
+            | "timeupdate"
+            | "durationchange"
+            | "volumechange"
+            | "ratechange"
+            | "loadedmetadata"
+            | "loadeddata"
+            | "canplay"
+            | "waiting"
+            | "progress"
+            | "animationstart"
+            | "animationend"
+            | "animationiteration"
+            | "animationcancel"
+            | "transitionrun"
+            | "transitionstart"
+            | "transitionend"
+            | "transitioncancel"
+            | "toggle"
+            | "beforetoggle"
+            | "close"
+            | "cancel"
+    )
+}
+
 // Same list as lumen_view::is_void_tag.
 fn is_void_tag(tag: &str) -> bool {
     matches!(
@@ -351,6 +438,7 @@ enum Node {
         on_keydown: Option<TokenStream>,
         on_blur: Option<TokenStream>,
         on_focus: Option<TokenStream>,
+        events: Vec<(String, TokenStream)>,
         bind_value: Option<TokenStream>,
         bind_checked: Option<TokenStream>,
         children: Vec<Node>,
@@ -606,6 +694,7 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
     let mut on_keydown: Option<TokenStream> = None;
     let mut on_blur: Option<TokenStream> = None;
     let mut on_focus: Option<TokenStream> = None;
+    let mut events: Vec<(String, TokenStream)> = Vec::new();
     let mut bind_value: Option<TokenStream> = None;
     let mut bind_checked: Option<TokenStream> = None;
     let mut literal_type: Option<String> = None;
@@ -758,11 +847,11 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
             };
             match bind_name.as_str() {
                 "value" => {
-                    if tag != "input" && tag != "textarea" {
+                    if tag != "input" && tag != "textarea" && tag != "select" {
                         return Err(compile_error(
                             bind_span,
                             &format!(
-                                "`bind:value` is only supported on `<input>` and `<textarea>`, not `<{tag}>`"
+                                "`bind:value` is only supported on `<input>`, `<textarea>` and `<select>`, not `<{tag}>`"
                             ),
                         ));
                     }
@@ -814,13 +903,11 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
         // Event handler `on:click={...}`
         if attr_name == "on" && c.peek_punct(':') {
             c.next(); // ':'
-            let (ev_name, ev_span) = match c.next() {
-                Some(TokenTree::Ident(id)) => (id.to_string(), id.span()),
-                other => {
-                    let span = other.map_or(attr_span, |t| t.span());
-                    return Err(compile_error(span, "expected event name after `on:`"));
-                }
-            };
+            if !matches!(c.peek_at(0), Some(TokenTree::Ident(_))) {
+                let span = c.peek_at(0).map_or(attr_span, |t| t.span());
+                return Err(compile_error(span, "expected event name after `on:`"));
+            }
+            let (ev_name, ev_span) = parse_name(c)?;
             if !c.peek_punct('=') {
                 return Err(compile_error(
                     c.cur_span(),
@@ -847,10 +934,19 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                 "keydown" => &mut on_keydown,
                 "blur" => &mut on_blur,
                 "focus" => &mut on_focus,
+                name if is_dom_event(name) || name.contains('-') => {
+                    if events.iter().any(|(n, _)| n == name) {
+                        return Err(compile_error(ev_span, "duplicate event handler on element"));
+                    }
+                    events.push((ev_name, handler));
+                    continue;
+                }
                 _ => {
                     return Err(compile_error(
                         ev_span,
-                        "unknown event; supported events are `on:mount`, `on:click`, `on:input`, `on:submit`, `on:change`, `on:keydown`, `on:blur`, `on:focus`",
+                        &format!(
+                            "unknown event `{ev_name}`: use a DOM event name such as `on:dragstart`, `on:contextmenu` or `on:keyup`, or a custom event name containing `-`"
+                        ),
                     ));
                 }
             };
@@ -1132,6 +1228,7 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
         on_keydown,
         on_blur,
         on_focus,
+        events,
         bind_value,
         bind_checked,
         children,
@@ -1390,6 +1487,7 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
             on_keydown,
             on_blur,
             on_focus,
+            events,
             bind_value,
             bind_checked,
             children,
@@ -1610,6 +1708,22 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
             push_field(&mut fields, "on_keydown", emit_option_rc(on_keydown));
             push_field(&mut fields, "on_blur", emit_option_rc(on_blur));
             push_field(&mut fields, "on_focus", emit_option_rc(on_focus));
+            let event_items = events
+                .into_iter()
+                .map(|(name, handler)| {
+                    let mut item = vec![
+                        TokenTree::Literal(Literal::string(&name)),
+                        TokenTree::Punct(Punct::new(',', Spacing::Alone)),
+                    ];
+                    item.extend(emit_view_convert_call(
+                        krate,
+                        "event_handler",
+                        vec![handler],
+                    ));
+                    TokenStream::from(paren(item.into_iter().collect()))
+                })
+                .collect();
+            push_field(&mut fields, "events", emit_vec(true, event_items));
 
             let mut el_struct = Vec::new();
             push_path(&mut el_struct, krate, "Element");

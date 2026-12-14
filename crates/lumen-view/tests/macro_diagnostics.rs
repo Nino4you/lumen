@@ -84,7 +84,7 @@ const CASES: &[(&str, &str, &str)] = &[
     (
         "bind_value_tag",
         r##"{ let s = lumen_core::signal(String::new()); view! { <section bind:value={s}></section> } }"##,
-        "`bind:value` is only supported on `<input>` and `<textarea>`, not `<section>`",
+        "`bind:value` is only supported on `<input>`, `<textarea>` and `<select>`, not `<section>`",
     ),
     (
         "bind_checked_tag",
@@ -120,6 +120,21 @@ const CASES: &[(&str, &str, &str)] = &[
         "bind_literal_value",
         r##"view! { <input bind:value="x" /> }"##,
         "expected `{signal}` after `=`",
+    ),
+    (
+        "event_unknown",
+        r##"view! { <button on:clik={|_| ()}></button> }"##,
+        "unknown event `clik`: use a DOM event name such as `on:dragstart`, `on:contextmenu` or `on:keyup`, or a custom event name containing `-`",
+    ),
+    (
+        "event_dup_generic",
+        r##"view! { <div on:keyup={|_| ()} on:keyup={|_| ()}></div> }"##,
+        "duplicate event handler on element",
+    ),
+    (
+        "event_handler_wrong_arity",
+        r##"view! { <div on:dragstart={|| ()}></div> }"##,
+        "closure is expected to take 1 argument",
     ),
     (
         "bind_value_wrong_type",

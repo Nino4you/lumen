@@ -15,6 +15,7 @@
 //! ```
 
 pub mod each;
+pub mod event;
 pub mod html;
 pub mod interpolate;
 
@@ -26,6 +27,7 @@ use std::mem::MaybeUninit;
 use std::rc::Rc;
 
 pub use each::each;
+pub use event::{current_event, Event, EventHandler, EventSource};
 pub use interpolate::{interpolate, TextPart};
 
 #[doc(hidden)]
@@ -941,6 +943,8 @@ pub struct Element {
     pub on_keydown: Option<Rc<dyn Fn(String)>>,
     pub on_blur: Option<Rc<dyn Fn()>>,
     pub on_focus: Option<Rc<dyn Fn()>>,
+    /// Other DOM events (`on:<name>`): event type and handler.
+    pub events: Vec<(&'static str, EventHandler)>,
 }
 
 /// The whole view tree.
@@ -1494,6 +1498,10 @@ pub mod __view_convert {
         }
     }
 
+    pub fn event_handler(f: impl Fn(&super::Event) + 'static) -> super::EventHandler {
+        Rc::new(f)
+    }
+
     pub fn bind_value_signal(s: Signal<String>) -> Signal<String> {
         s
     }
@@ -1571,6 +1579,7 @@ pub struct ElementBuilder {
     on_keydown: Option<Rc<dyn Fn(String)>>,
     on_blur: Option<Rc<dyn Fn()>>,
     on_focus: Option<Rc<dyn Fn()>>,
+    events: Vec<(&'static str, EventHandler)>,
     bound_value: Option<Signal<String>>,
     bound_checked: Option<Signal<bool>>,
 }
@@ -1591,6 +1600,7 @@ pub fn el(tag: &str) -> ElementBuilder {
         on_keydown: None,
         on_blur: None,
         on_focus: None,
+        events: Vec::new(),
         bound_value: None,
         bound_checked: None,
     }
@@ -1685,8 +1695,8 @@ impl ElementBuilder {
 
     /// Two-way-bind the `value` attribute to a signal: renders the
     /// signal's current value and writes input events back into it.
-    /// Supported on `<input>` and `<textarea>` (on a `<textarea>` the
-    /// value renders as text content). Composes with `oninput` /
+    /// Supported on `<input>`, `<textarea>` (the value renders as text
+    /// content) and `<select>` (the matching `<option>` is selected). Composes with `oninput` /
     /// `on_input` regardless of call order: the signal is written
     /// before the user handler runs.
     pub fn bind_value(mut self, sig: Signal<String>) -> Self {
@@ -1764,6 +1774,13 @@ impl ElementBuilder {
         self
     }
 
+    /// Handle any other DOM event by type, e.g. `"dragstart"`,
+    /// `"contextmenu"` or `"keyup"`; the handler gets the [`Event`].
+    pub fn on(mut self, event: &'static str, f: impl Fn(&Event) + 'static) -> Self {
+        self.events.push((event, Rc::new(f)));
+        self
+    }
+
     pub fn child(mut self, v: impl Into<View>) -> Self {
         self.children.push(v.into());
         self
@@ -1816,6 +1833,7 @@ impl ElementBuilder {
             on_keydown: self.on_keydown,
             on_blur: self.on_blur,
             on_focus: self.on_focus,
+            events: self.events,
         })
     }
 }
@@ -2316,6 +2334,74 @@ fn dyn_attr_string(dt: &DynamicText) -> String {
     dt.to_string_untracked()
 }
 
+thread_local! {
+    // `value` of the `<select>` being rendered. HTML ignores a `value`
+    // attribute on `<select>`, so SSR marks the first matching `<option>`.
+    static SSR_SELECT_VALUE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+// Sets the wanted option value for a `<select>` subtree; restores on drop.
+struct SelectScope(Option<String>);
+
+impl SelectScope {
+    #[cold]
+    fn enter(e: &Element) -> Self {
+        let want = e
+            .attrs
+            .iter()
+            .rev()
+            .find(|(n, _)| n == "value")
+            .and_then(|(_, v)| v.text_untracked());
+        Self(SSR_SELECT_VALUE.with(|c| c.replace(want)))
+    }
+}
+
+impl Drop for SelectScope {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        SSR_SELECT_VALUE.with(|c| *c.borrow_mut() = prev);
+    }
+}
+
+// Whether this `<option>` is the first one matching its select's value
+// (like `select.value = v`). An explicit `selected` attribute is kept.
+#[cold]
+#[inline(never)]
+fn ssr_option_selected(e: &Element) -> bool {
+    SSR_SELECT_VALUE.with(|c| {
+        let mut want = c.borrow_mut();
+        let Some(w) = want.as_deref() else {
+            return false;
+        };
+        if e.attrs.iter().any(|(n, _)| n == "selected") {
+            return false;
+        }
+        let hit = match e.attrs.iter().rev().find(|(n, _)| n == "value") {
+            Some((_, v)) => v.text_untracked().as_deref() == Some(w),
+            None => option_label(e) == w,
+        };
+        if hit {
+            *want = None;
+        }
+        hit
+    })
+}
+
+// Text an `<option>` without `value` submits: its text, whitespace collapsed.
+fn option_label(e: &Element) -> String {
+    let mut text = String::new();
+    for c in &e.children {
+        match c {
+            View::Text(s) => text.push_str(s),
+            View::StaticText(s) => text.push_str(s),
+            View::Dynamic(sig) => sig.with_untracked(|s| text.push_str(s)),
+            View::DynamicText(dt) => text.push_str(&dt.to_string_untracked()),
+            _ => {}
+        }
+    }
+    text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
     match view {
         View::Empty => {}
@@ -2539,8 +2625,12 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
                 }
             }
 
+            if e.tag == "option" && ssr_option_selected(e) {
+                out.push_str(" selected");
+            }
             out.push_byte(b'>');
             if !is_void_tag(&e.tag) {
+                let _select = (e.tag == "select").then(|| SelectScope::enter(e));
                 if let Some(value) = textarea_value {
                     if let Some(s) = value.text_untracked() {
                         out.push_byte(b'\n');
@@ -2822,8 +2912,12 @@ fn render_into<F: FnMut(&str) -> std::io::Result<()>>(
                 }
             }
 
+            if e.tag == "option" && ssr_option_selected(e) {
+                push(" selected")?;
+            }
             push(">")?;
             if !is_void_tag(&e.tag) {
+                let _select = (e.tag == "select").then(|| SelectScope::enter(e));
                 if let Some(value) = textarea_value {
                     if let Some(s) = value.text_untracked() {
                         push("\n")?;
