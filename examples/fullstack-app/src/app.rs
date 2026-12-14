@@ -4,9 +4,9 @@
 use lumen::i18n::{I18n, Locale};
 use lumen::router::{nav_link, router_view, GuardDecision, Router};
 use lumen::{
-    create_resource, error_boundary_reactive, for_each, portal, provide_context, show, show_or,
-    signal, suspense_resource, use_context, view, NodeRef, Resource, ResourceSetter, Scope, Signal,
-    View,
+    create_hydrated_resource, error_boundary_reactive, for_each, portal, provide_context, show,
+    show_or, signal, suspense_resource, use_context, view, NodeRef, Resource, ResourceSetter,
+    Scope, Signal, View,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -49,6 +49,7 @@ pub struct AppCtx {
     pub next_id: Signal<u64>,
     pub modal_open: Signal<bool>,
     pub mounted_flag: Signal<bool>,
+    pub fetch_count: Signal<u64>,
     pub api_status: Resource<String, String>,
     pub api_setter_for_test: Rc<Cell<Option<ResourceSetter<String, String>>>>,
 }
@@ -113,7 +114,7 @@ fn NavBar(router: Router) -> View {
                         i18n_lang.set_locale(next);
                     }}
                 >
-                    {move || i18n.current_locale().as_str().to_uppercase()}
+                    {move || i18n.locale.get().as_str().to_uppercase()}
                 </button>
                 <button
                     type="button"
@@ -174,6 +175,7 @@ fn home_page() -> View {
                     |msg| view! { <p>{msg}</p> },
                 )}
                 <div class="row">
+                    <span>{move || format!("Client-Fetches: {}", ctx.fetch_count.get())}</span>
                     <span>{move || if ctx.mounted_flag.get() { "DOM gemounted" } else { "SSR / Bereit" }}</span>
                     <button type="button" on:click={move || ctx.api_status.refetch()}>"Refetch"</button>
                 </div>
@@ -309,15 +311,20 @@ pub fn build_app(initial_path: &str, auto_resolve_resource: bool) -> (View, Rout
     let next_id = signal(3u64);
     let modal_open = signal(false);
     let mounted_flag = signal(false);
+    let fetch_count = signal(0u64);
     let setter_cell = Rc::new(Cell::new(None));
     let setter_cell_c = setter_cell.clone();
 
-    let api_status = create_resource(
+    let api_status = create_hydrated_resource(
+        "api_status",
         || (),
+        |raw| Some(raw.to_string()),
         move |_, setter| {
+            fetch_count.update(|n| *n += 1);
+            let n = fetch_count.get_untracked();
             setter_cell_c.set(Some(setter));
             if auto_resolve_resource {
-                setter.resolve("API bereit (hydrate + Resource aktiv)".to_string());
+                setter.resolve(format!("API neu geladen (Fetch #{n})"));
             }
         },
     );
@@ -331,6 +338,7 @@ pub fn build_app(initial_path: &str, auto_resolve_resource: bool) -> (View, Rout
         next_id,
         modal_open,
         mounted_flag,
+        fetch_count,
         api_status,
         api_setter_for_test: setter_cell,
     };

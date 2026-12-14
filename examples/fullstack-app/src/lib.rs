@@ -23,7 +23,11 @@ pub fn start() {
     let initial_path = window.location().pathname().unwrap_or_else(|_| "/".into());
 
     let scope = Scope::new();
-    let (view, router, _ctx) = app::mount_in_scope(scope, &initial_path);
+    let ssr = lumen::read_ssr_data();
+    let (view, router, _ctx) = scope.run(|| {
+        lumen::provide_ssr_data(ssr);
+        app::build_app(&initial_path, true)
+    });
     router.attach_popstate(scope);
 
     let mount = scope.run(|| {

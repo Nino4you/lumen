@@ -10,16 +10,24 @@ use std::path::{Component, Path, PathBuf};
 use std::thread;
 
 fn render_document(path: &str) -> String {
+    let ssr = lumen::SsrData::new();
+    ssr.insert(
+        "api_status",
+        "API bereit (per SSR übertragen, 0 Client-Fetches)",
+    );
     let body_html = with_ssr_scope(|| {
+        lumen::provide_ssr_data(ssr.clone());
         let (view, _, _) = build_app(path, true);
         render_to_string(&view)
     });
+    let ssr_script = ssr.to_script_tag();
     format!(
         "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>Lumen Fullstack SSR + Hydration</title>\
          <style>{APP_CSS}</style></head>\
          <body><div id=\"app\">{body_html}</div><div id=\"modal-root\"></div>\
+         {ssr_script}\
          <script type=\"module\">import init from \"/lumen_fullstack_app.js\";init();</script>\
          </body></html>"
     )
