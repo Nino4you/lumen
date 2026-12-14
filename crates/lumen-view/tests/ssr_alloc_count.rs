@@ -2,7 +2,7 @@
 //! nodes performs at most 1 heap allocation.
 
 use lumen_core::signal;
-use lumen_view::{fragment, render_to_string, view};
+use lumen_view::{el, fragment, render_to_string, view};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -54,5 +54,41 @@ fn render_to_string_100_dynamic_nodes_uses_single_allocation() {
     assert!(
         allocs <= 1,
         "expected <= 1 allocation for 100 dynamic nodes, got {allocs}"
+    );
+}
+
+#[test]
+fn render_to_string_dynamic_attrs_uses_single_allocation() {
+    let rows: Vec<_> = (0..100)
+        .map(|i| {
+            let n = signal(i);
+            let b = signal(i % 2 == 0);
+            el("p")
+                .attr("data-n", n)
+                .attr("data-d", move || n.get() * 2)
+                .attr("hidden", move || b.get())
+                .attr("inert", true)
+                .build()
+        })
+        .collect();
+    let tree = fragment(rows);
+
+    let _ = render_to_string(&tree);
+
+    ALLOC_COUNT.store(0, Ordering::Relaxed);
+    IN_MEASURE.with(|c| c.set(true));
+    let out = render_to_string(&tree);
+    IN_MEASURE.with(|c| c.set(false));
+    let allocs = ALLOC_COUNT.load(Ordering::Relaxed);
+    assert!(
+        out.starts_with(
+            r#"<p data-n="0" data-d="0" hidden inert></p><p data-n="1" data-d="2" inert></p>"#
+        ),
+        "unexpected prefix: {}",
+        &out[..out.len().min(120)]
+    );
+    assert!(
+        allocs <= 1,
+        "expected <= 1 allocation for 100 dynamic attrs, got {allocs}"
     );
 }
