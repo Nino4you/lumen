@@ -58,24 +58,106 @@ impl Cursor {
     }
 }
 
+fn punct(ch: char, spacing: Spacing, span: Span) -> TokenTree {
+    let mut p = Punct::new(ch, spacing);
+    p.set_span(span);
+    TokenTree::Punct(p)
+}
+
 fn compile_error(span: Span, msg: &str) -> TokenStream {
     let mut lit = Literal::string(msg);
     lit.set_span(span);
     let inner = TokenStream::from(TokenTree::Literal(lit));
     let mut grp = Group::new(Delimiter::Parenthesis, inner);
     grp.set_span(span);
+    // Every token (including the `::` and `!` punctuation) carries the target
+    // span: rustc anchors `compile_error!` at the macro invocation, so tokens
+    // left at call-site would underline the whole `view! { ... }`.
     vec![
-        TokenTree::Punct(Punct::new(':', Spacing::Joint)),
-        TokenTree::Punct(Punct::new(':', Spacing::Alone)),
+        punct(':', Spacing::Joint, span),
+        punct(':', Spacing::Alone, span),
         TokenTree::Ident(Ident::new("core", span)),
-        TokenTree::Punct(Punct::new(':', Spacing::Joint)),
-        TokenTree::Punct(Punct::new(':', Spacing::Alone)),
+        punct(':', Spacing::Joint, span),
+        punct(':', Spacing::Alone, span),
         TokenTree::Ident(Ident::new("compile_error", span)),
-        TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+        punct('!', Spacing::Alone, span),
         TokenTree::Group(grp),
     ]
     .into_iter()
     .collect()
+}
+
+const BAD_NUMERIC_MSG: &str = "numeric attribute literals must be plain decimal \
+    (e.g. `0`, `1.5`); use \"...\" or {expr} for other forms";
+
+/// Classification of a literal token in attribute-value position.
+enum NumericLit {
+    /// Plain unsuffixed decimal integer/float (`0`, `1.5`, `1e-3`), as text
+    /// with `_` separators removed.
+    Plain(String),
+    /// Numeric-looking but not plain decimal: a type suffix (`1u8`, `1.5f32`)
+    /// or a non-decimal prefix (`0x10`, `0o17`, `0b101`).
+    NonDecimal,
+    /// Not a numeric literal at all.
+    NotNumeric,
+}
+
+fn classify_numeric(lit: &Literal) -> NumericLit {
+    let s = lit.to_string();
+    let bytes = s.as_bytes();
+    if !matches!(bytes.first(), Some(b) if b.is_ascii_digit()) {
+        return NumericLit::NotNumeric;
+    }
+    if s.len() > 2
+        && bytes[0] == b'0'
+        && matches!(bytes[1], b'x' | b'X' | b'o' | b'O' | b'b' | b'B')
+    {
+        return NumericLit::NonDecimal;
+    }
+    let mut end = 0;
+    let chars: Vec<char> = s.chars().collect();
+    while end < chars.len()
+        && (chars[end].is_ascii_digit() || chars[end] == '.' || chars[end] == '_')
+    {
+        end += 1;
+    }
+    // Optional exponent, e.g. `1e-3`.
+    if end < chars.len() && (chars[end] == 'e' || chars[end] == 'E') {
+        let mut exp_end = end + 1;
+        if exp_end < chars.len() && (chars[exp_end] == '+' || chars[exp_end] == '-') {
+            exp_end += 1;
+        }
+        let digits_start = exp_end;
+        while exp_end < chars.len() && chars[exp_end].is_ascii_digit() {
+            exp_end += 1;
+        }
+        if exp_end > digits_start {
+            end = exp_end;
+        }
+    }
+    if end != chars.len() {
+        // Leftover characters: a type suffix (`u8`, `f32`, …).
+        return NumericLit::NonDecimal;
+    }
+    NumericLit::Plain(chars[..end].iter().filter(|ch| **ch != '_').collect())
+}
+
+/// Text of a plain decimal numeric literal, or `None` for anything else.
+fn numeric_literal_text(lit: &Literal) -> Option<String> {
+    match classify_numeric(lit) {
+        NumericLit::Plain(text) => Some(text),
+        _ => None,
+    }
+}
+
+fn is_nondecimal_numeric(lit: &Literal) -> bool {
+    matches!(classify_numeric(lit), NumericLit::NonDecimal)
+}
+
+fn string_literal_with_span(text: &str, span: Span) -> Literal {
+    let mut lit = Literal::string(text);
+    lit.set_span(span);
+    lit
 }
 
 fn parse_krate_prefix(c: &mut Cursor) -> Result<Vec<TokenTree>, TokenStream> {
@@ -333,8 +415,24 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
             let (_prop_name, prop_span) = parse_name(c)?;
             if c.peek_punct('=') {
                 c.next();
+                // Negative numeric prop: `-1` arrives as punct + literal.
+                if c.peek_punct('-')
+                    && matches!(c.peek_at(1), Some(TokenTree::Literal(l)) if numeric_literal_text(l).is_some() || is_nondecimal_numeric(l))
+                {
+                    let minus = c.next().unwrap();
+                    let lit = c.next().unwrap();
+                    if let TokenTree::Literal(l) = &lit {
+                        if is_nondecimal_numeric(l) {
+                            return Err(compile_error(l.span(), BAD_NUMERIC_MSG));
+                        }
+                    }
+                    args.push(TokenStream::from_iter([minus, lit]));
+                    continue;
+                }
                 match c.next() {
-                    Some(TokenTree::Literal(lit)) if is_string_literal(&lit) => {
+                    Some(TokenTree::Literal(lit))
+                        if is_string_literal(&lit) || numeric_literal_text(&lit).is_some() =>
+                    {
                         args.push(TokenStream::from(TokenTree::Literal(lit)));
                     }
                     Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
@@ -343,11 +441,14 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                         }
                         args.push(g.stream());
                     }
+                    Some(TokenTree::Literal(lit)) if is_nondecimal_numeric(&lit) => {
+                        return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
+                    }
                     other => {
                         let span = other.map_or(prop_span, |t| t.span());
                         return Err(compile_error(
                             span,
-                            "expected `\"string\"` or `{expr}` after `=`",
+                            "expected `\"string\"`, number, or `{expr}` after `=`",
                         ));
                     }
                 }
@@ -442,6 +543,9 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
     let mut bind_checked: Option<TokenStream> = None;
     let mut literal_type: Option<String> = None;
     let mut seen: Vec<String> = Vec::new();
+    // A bare `class` is neither a mergeable literal nor the one `{expr}`:
+    // it stands alone, so any other `class` value next to it is a duplicate.
+    let mut seen_bare_class = false;
 
     // Parse attributes until '>' or '/>'
     let self_closing = loop {
@@ -503,22 +607,53 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                 ));
             }
             c.next(); // '='
-            let expr = match c.next() {
-                Some(TokenTree::Literal(lit)) if is_string_literal(&lit) => {
-                    TokenStream::from(TokenTree::Literal(lit))
+                      // Negative numeric style value: `-1` arrives as punct + literal.
+            let expr = if c.peek_punct('-')
+                && matches!(c.peek_at(1), Some(TokenTree::Literal(l)) if numeric_literal_text(l).is_some() || is_nondecimal_numeric(l))
+            {
+                let minus_span = c.next().unwrap().span();
+                let lit = match c.next() {
+                    Some(TokenTree::Literal(l)) => l,
+                    _ => unreachable!(),
+                };
+                if is_nondecimal_numeric(&lit) {
+                    return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
                 }
-                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
-                    if g.stream().is_empty() {
-                        return Err(compile_error(g.span(), "empty `{}` expression in `style:`"));
+                let text = format!("-{}", numeric_literal_text(&lit).unwrap());
+                TokenStream::from(TokenTree::Literal(string_literal_with_span(
+                    &text, minus_span,
+                )))
+            } else {
+                match c.next() {
+                    Some(TokenTree::Literal(lit)) if is_string_literal(&lit) => {
+                        TokenStream::from(TokenTree::Literal(lit))
                     }
-                    g.stream()
-                }
-                other => {
-                    let span = other.map_or(prop_span, |t| t.span());
-                    return Err(compile_error(
-                        span,
-                        "expected `\"string\"` or `{expr}` after `=`",
-                    ));
+                    Some(TokenTree::Literal(lit)) if numeric_literal_text(&lit).is_some() => {
+                        let text = numeric_literal_text(&lit).unwrap();
+                        TokenStream::from(TokenTree::Literal(string_literal_with_span(
+                            &text,
+                            lit.span(),
+                        )))
+                    }
+                    Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+                        if g.stream().is_empty() {
+                            return Err(compile_error(
+                                g.span(),
+                                "empty `{}` expression in `style:`",
+                            ));
+                        }
+                        g.stream()
+                    }
+                    Some(TokenTree::Literal(lit)) if is_nondecimal_numeric(&lit) => {
+                        return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
+                    }
+                    other => {
+                        let span = other.map_or(prop_span, |t| t.span());
+                        return Err(compile_error(
+                            span,
+                            "expected `\"string\"`, number, or `{expr}` after `=`",
+                        ));
+                    }
                 }
             };
             check_seen(
@@ -688,12 +823,66 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
 
         if c.peek_punct('=') {
             c.next(); // '='
+                      // Negative numeric attribute: `-1` arrives as punct + literal.
+            if c.peek_punct('-')
+                && matches!(c.peek_at(1), Some(TokenTree::Literal(l)) if numeric_literal_text(l).is_some() || is_nondecimal_numeric(l))
+            {
+                let minus_span = c.next().unwrap().span();
+                let lit = match c.next() {
+                    Some(TokenTree::Literal(l)) => l,
+                    _ => unreachable!(),
+                };
+                if is_nondecimal_numeric(&lit) {
+                    return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
+                }
+                let text = format!("-{}", numeric_literal_text(&lit).unwrap());
+                let lit = string_literal_with_span(&text, minus_span);
+                if attr_name == "class" {
+                    if seen_bare_class {
+                        return Err(compile_error(
+                            attr_span,
+                            &format!(
+                                "duplicate `class={{..}}` on `<{tag}>`: use one expression, or `class:name={{cond}}` per toggled class"
+                            ),
+                        ));
+                    }
+                    class_lits.push(lit);
+                } else {
+                    check_seen(
+                        &mut seen,
+                        attr_name.clone(),
+                        attr_span,
+                        format!("duplicate attribute `{attr_name}` on `<{tag}>`"),
+                    )?;
+                    attrs.push(AttrItem {
+                        name: attr_name,
+                        value: AttrKind::StaticLit(lit),
+                    });
+                }
+                continue;
+            }
             match c.next() {
-                Some(TokenTree::Literal(lit)) if is_string_literal(&lit) => {
+                Some(TokenTree::Literal(raw_lit))
+                    if is_string_literal(&raw_lit) || numeric_literal_text(&raw_lit).is_some() =>
+                {
+                    let lit = if is_string_literal(&raw_lit) {
+                        raw_lit.clone()
+                    } else {
+                        let text = numeric_literal_text(&raw_lit).unwrap();
+                        string_literal_with_span(&text, raw_lit.span())
+                    };
                     if attr_name == "type" {
                         literal_type = Some(lit.to_string());
                     }
                     if attr_name == "class" {
+                        if seen_bare_class {
+                            return Err(compile_error(
+                                attr_span,
+                                &format!(
+                                    "duplicate `class={{..}}` on `<{tag}>`: use one expression, or `class:name={{cond}}` per toggled class"
+                                ),
+                            ));
+                        }
                         class_lits.push(lit);
                     } else {
                         check_seen(
@@ -713,9 +902,10 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                         return Err(compile_error(g.span(), "empty `{}` attribute expression"));
                     }
                     if attr_name == "class" {
-                        if attrs
-                            .iter()
-                            .any(|a| matches!(a.value, AttrKind::ClassExpr(_)))
+                        if seen_bare_class
+                            || attrs
+                                .iter()
+                                .any(|a| matches!(a.value, AttrKind::ClassExpr(_)))
                         {
                             return Err(compile_error(
                                 attr_span,
@@ -741,17 +931,35 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                         });
                     }
                 }
+                Some(TokenTree::Literal(lit)) if is_nondecimal_numeric(&lit) => {
+                    return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
+                }
                 other => {
                     let span = other.map_or(attr_span, |t| t.span());
                     return Err(compile_error(
                         span,
-                        "expected `\"string\"` or `{expr}` after `=`",
+                        "expected `\"string\"`, number, or `{expr}` after `=`",
                     ));
                 }
             }
         } else {
             // Bare boolean attribute (e.g. `disabled`, `open`, `hidden`).
-            if attr_name != "class" {
+            if attr_name == "class" {
+                if seen_bare_class
+                    || !class_lits.is_empty()
+                    || attrs
+                        .iter()
+                        .any(|a| matches!(a.value, AttrKind::ClassExpr(_)))
+                {
+                    return Err(compile_error(
+                        attr_span,
+                        &format!(
+                            "duplicate `class={{..}}` on `<{tag}>`: use one expression, or `class:name={{cond}}` per toggled class"
+                        ),
+                    ));
+                }
+                seen_bare_class = true;
+            } else {
                 check_seen(
                     &mut seen,
                     attr_name.clone(),

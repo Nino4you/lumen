@@ -57,6 +57,26 @@ const CASES: &[(&str, &str, &str)] = &[
         "duplicate `class={..}` on `<p>`: use one expression, or `class:name={cond}` per toggled class",
     ),
     (
+        "dup_class_expr_after_literal",
+        r##"view! { <p class="pre" class={String::new()} class={String::new()}></p> }"##,
+        "duplicate `class={..}` on `<p>`: use one expression, or `class:name={cond}` per toggled class",
+    ),
+    (
+        "dup_bare_class",
+        r##"view! { <p class class></p> }"##,
+        "duplicate `class={..}` on `<p>`: use one expression, or `class:name={cond}` per toggled class",
+    ),
+    (
+        "numeric_hex_attr",
+        r##"view! { <div tabindex=0x10></div> }"##,
+        "numeric attribute literals must be plain decimal (e.g. `0`, `1.5`); use \"...\" or {expr} for other forms",
+    ),
+    (
+        "numeric_suffixed_attr",
+        r##"view! { <div tabindex=1u8></div> }"##,
+        "numeric attribute literals must be plain decimal (e.g. `0`, `1.5`); use \"...\" or {expr} for other forms",
+    ),
+    (
         "attr_unsupported_type",
         r##"view! { <p title={vec![1u8]}></p> }"##,
         "__lumen_into_attr",
@@ -106,6 +126,18 @@ const CASES: &[(&str, &str, &str)] = &[
         r##"{ let s = lumen_core::signal(0i32); view! { <input bind:value={s} /> } }"##,
         "mismatched types",
     ),
+];
+
+/// (case, token whose last occurrence in the generated line 2 must carry the
+/// diagnostic column). Short-format rustc output is `path:line:col: error: …`.
+const SPAN_CASES: &[(&str, &str, usize)] = &[
+    ("dup_attr", "id=\"b\"", 0),
+    ("void_children", "<br>", 1), // span is the tag name, after `<`
+    ("dup_class_expr", "class={String::new()}", 0),
+    ("dup_bare_class", "class", 0),
+    ("attr_unsupported_type", "vec!", 0),
+    ("numeric_hex_attr", "0x10", 0),
+    ("numeric_suffixed_attr", "1u8", 0),
 ];
 
 #[test]
@@ -165,6 +197,32 @@ fn view_macro_reports_exact_diagnostics() {
                 .join("\n")
         );
     }
+
+    for (name, needle, offset) in SPAN_CASES {
+        let body = CASES.iter().find(|(case, _, _)| case == name).map_or_else(
+            || panic!("span case `{name}` not in CASES"),
+            |(_, body, _)| body,
+        );
+        let generated_line = format!("fn main() {{ let _ = {body}; }}");
+        let expected_col = generated_line
+            .rfind(needle)
+            .unwrap_or_else(|| panic!("needle `{needle}` not in generated line for `{name}`"))
+            + 1
+            + offset;
+        let prefix = format!("src/bin/{name}.rs:");
+        let cols: Vec<usize> = stderr
+            .lines()
+            .filter(|line| line.starts_with(&prefix))
+            .filter_map(|line| line.strip_prefix(&prefix))
+            .filter_map(|rest| rest.split(':').nth(1))
+            .filter_map(|col| col.parse().ok())
+            .collect();
+        assert!(
+            cols.contains(&expected_col),
+            "case `{name}`: expected diagnostic at column {expected_col} (token `{needle}`)\n\
+             got columns {cols:?}\nfull stderr:\n{stderr}"
+        );
+    }
 }
 
 #[test]
@@ -198,6 +256,32 @@ fn same_attribute_on_nested_elements_is_fine() {
         render_to_string(&v),
         r#"<div id="a"><span id="b"></span></div>"#
     );
+}
+
+#[test]
+fn numeric_attribute_literals_become_static_text() {
+    let v = view! { <input tabindex=0 cols=3 maxlength=-1 /> };
+    assert_eq!(
+        render_to_string(&v),
+        r#"<input tabindex="0" cols="3" maxlength="-1">"#
+    );
+    let v = view! { <div data-x=1.5 style:opacity=0.5></div> };
+    assert_eq!(
+        render_to_string(&v),
+        r#"<div data-x="1.5" style="opacity:0.5"></div>"#
+    );
+}
+
+#[test]
+fn class_literal_expr_and_toggle_merge_into_one_attribute() {
+    let v = view! { <p class="a" class={String::from("b")} class:on={true}>"x"</p> };
+    assert_eq!(render_to_string(&v), r#"<p class="a b on">x</p>"#);
+}
+
+#[test]
+fn single_bare_class_still_compiles() {
+    let v = view! { <p class>"x"</p> };
+    assert_eq!(render_to_string(&v), r#"<p class="">x</p>"#);
 }
 
 #[test]
