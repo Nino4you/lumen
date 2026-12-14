@@ -916,7 +916,9 @@ pub fn mount(view: &View, container: &web_sys::Element) -> Mount {
         doc,
         post_mounts: Rc::new(RefCell::new(Vec::new())),
     };
-    let scope = Scope::new();
+    let scope = lumen_core::current_scope()
+        .map(|s| s.child())
+        .unwrap_or_default();
     let nodes = scope.run(|| build_web(view, &backend, scope));
     for n in nodes {
         let _ = container.append_child(&n);
@@ -930,9 +932,10 @@ pub fn mount(view: &View, _container_selector: &str) -> Mount {
     // Native fallback: render to string (SSR/tests). The string is
     // discarded here; callers needing it use `render_to_string`.
     let _ = render_to_string(view);
-    Mount {
-        scope: Scope::new(),
-    }
+    let scope = lumen_core::current_scope()
+        .map(|s| s.child())
+        .unwrap_or_default();
+    Mount { scope }
 }
 
 /// Hydrate existing SSR DOM inside `container`, attaching fine-grained effects,
@@ -944,7 +947,9 @@ pub fn hydrate(view: &View, container: &web_sys::Element) -> Mount {
         doc,
         post_mounts: Rc::new(RefCell::new(Vec::new())),
     };
-    let scope = Scope::new();
+    let scope = lumen_core::current_scope()
+        .map(|s| s.child())
+        .unwrap_or_default();
     let parent: web_sys::Node = container.clone().into();
     let mut cursor = parent.first_child();
     scope.run(|| {
@@ -958,9 +963,10 @@ pub fn hydrate(view: &View, container: &web_sys::Element) -> Mount {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn hydrate(view: &View, _container_selector: &str) -> Mount {
     let _ = render_to_string(view);
-    Mount {
-        scope: Scope::new(),
-    }
+    let scope = lumen_core::current_scope()
+        .map(|s| s.child())
+        .unwrap_or_default();
+    Mount { scope }
 }
 
 #[cfg(target_arch = "wasm32")]

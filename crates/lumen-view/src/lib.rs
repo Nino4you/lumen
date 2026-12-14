@@ -18,7 +18,7 @@ pub mod each;
 pub mod html;
 pub mod interpolate;
 
-use lumen_core::{untrack, Computed, Resource, ResourceState, Signal};
+use lumen_core::{current_scope, untrack, Computed, Resource, ResourceState, Scope, Signal};
 use std::any::Any;
 use std::cell::RefCell;
 use std::fmt::{self, Write as _};
@@ -177,7 +177,18 @@ impl From<&str> for Key {
     }
 }
 
+#[inline]
+fn with_owner<R>(owner: Option<Scope>, f: impl FnOnce() -> R) -> R {
+    if current_scope().is_none() {
+        if let Some(sc) = owner.filter(|s| !s.is_disposed()) {
+            return sc.run(f);
+        }
+    }
+    f()
+}
+
 struct ShowInner {
+    owner: Option<Scope>,
     cond: Box<dyn Fn() -> bool>,
     when_true: Box<dyn Fn() -> View>,
     when_false: Option<Box<dyn Fn() -> View>>,
@@ -205,13 +216,15 @@ impl ShowView {
     /// Build the selected branch's `View`.
     #[inline]
     pub fn build_branch(&self, branch: bool) -> View {
-        if branch {
-            (self.inner.when_true)()
-        } else if let Some(ref f) = self.inner.when_false {
-            f()
-        } else {
-            View::Empty
-        }
+        with_owner(self.inner.owner, || {
+            if branch {
+                (self.inner.when_true)()
+            } else if let Some(ref f) = self.inner.when_false {
+                f()
+            } else {
+                View::Empty
+            }
+        })
     }
 }
 
@@ -220,6 +233,7 @@ impl ShowView {
 pub fn show(cond: impl Fn() -> bool + 'static, render: impl Fn() -> View + 'static) -> View {
     View::Show(ShowView {
         inner: Rc::new(ShowInner {
+            owner: current_scope(),
             cond: Box::new(cond),
             when_true: Box::new(render),
             when_false: None,
@@ -235,6 +249,7 @@ pub fn show_or(
 ) -> View {
     View::Show(ShowView {
         inner: Rc::new(ShowInner {
+            owner: current_scope(),
             cond: Box::new(cond),
             when_true: Box::new(when_true),
             when_false: Some(Box::new(when_false)),
@@ -272,6 +287,7 @@ impl KeyedListView {
 }
 
 struct ForEachSource<T, K, KF, RF> {
+    owner: Option<Scope>,
     items: Signal<Vec<T>>,
     key: KF,
     render: Rc<RF>,
@@ -299,10 +315,12 @@ where
     }
 
     fn for_each_ssr(&self, f: &mut dyn FnMut(View)) {
-        self.items.with_untracked(|vec| {
-            for item in vec {
-                f(untrack(|| (self.render)(item.clone())));
-            }
+        with_owner(self.owner, || {
+            self.items.with_untracked(|vec| {
+                for item in vec {
+                    f(untrack(|| (self.render)(item.clone())));
+                }
+            });
         });
     }
 
@@ -319,6 +337,7 @@ pub fn for_each<T: Clone + 'static, K: Into<Key> + 'static>(
     render: impl Fn(T) -> View + 'static,
 ) -> View {
     View::KeyedList(KeyedListView(Rc::new(ForEachSource {
+        owner: current_scope(),
         items,
         key,
         render: Rc::new(render),
@@ -327,6 +346,7 @@ pub fn for_each<T: Clone + 'static, K: Into<Key> + 'static>(
 }
 
 struct KeyedSignalListSource<T, K, KF, RF> {
+    owner: Option<Scope>,
     source: Signal<Vec<Signal<T>>>,
     key: KF,
     row: Rc<RF>,
@@ -353,10 +373,12 @@ where
     }
 
     fn for_each_ssr(&self, f: &mut dyn FnMut(View)) {
-        self.source.with_untracked(|vec| {
-            for &row_sig in vec {
-                f(untrack(|| (self.row)(row_sig)));
-            }
+        with_owner(self.owner, || {
+            self.source.with_untracked(|vec| {
+                for &row_sig in vec {
+                    f(untrack(|| (self.row)(row_sig)));
+                }
+            });
         });
     }
 
@@ -374,6 +396,7 @@ pub fn keyed_list<T: 'static, K: Into<Key> + 'static>(
     row: impl Fn(Signal<T>) -> View + 'static,
 ) -> View {
     View::KeyedList(KeyedListView(Rc::new(KeyedSignalListSource {
+        owner: current_scope(),
         source,
         key,
         row: Rc::new(row),
@@ -384,26 +407,32 @@ pub fn keyed_list<T: 'static, K: Into<Key> + 'static>(
 /// Reactive arbitrary view switcher created by [`dyn_view`] or used by
 /// [`router_view`](https://docs.rs/lumen-router) / [`error_boundary_reactive`].
 #[derive(Clone)]
-pub struct DynamicView(Rc<dyn Fn() -> View>);
+pub struct DynamicView {
+    owner: Option<Scope>,
+    f: Rc<dyn Fn() -> View>,
+}
 
 impl DynamicView {
     /// Evaluate view closure with tracking (for live DOM updates).
     #[inline]
     pub fn build(&self) -> View {
-        (self.0)()
+        with_owner(self.owner, &*self.f)
     }
 
     /// Evaluate view closure without subscribing (for SSR).
     #[inline]
     pub fn build_untracked(&self) -> View {
-        untrack(&*self.0)
+        with_owner(self.owner, || untrack(&*self.f))
     }
 }
 
 /// Mount a dynamically computed [`View`] whose subtree is replaced and whose
 /// [`Scope`](lumen_core::Scope) is disposed whenever read signals change.
 pub fn dyn_view(f: impl Fn() -> View + 'static) -> View {
-    View::DynamicView(DynamicView(Rc::new(f)))
+    View::DynamicView(DynamicView {
+        owner: current_scope(),
+        f: Rc::new(f),
+    })
 }
 
 /// Mount `child` into an external DOM target matching CSS selector `target`

@@ -223,3 +223,40 @@ fn suspense_resource_error_boundary_and_portal_ssr() {
 
     scope.dispose();
 }
+
+#[test]
+fn lazy_views_preserve_scope_context_for_post_scope_ssr() {
+    use lumen_core::{provide_context, use_context};
+
+    #[derive(Clone)]
+    struct Tag(&'static str);
+
+    let scope = Scope::new();
+    let items = signal(vec![1u64]);
+    let v = scope.run(|| {
+        provide_context(Tag("ctx"));
+        view! {
+            <div>
+                {dyn_view(|| {
+                    let t = use_context::<Tag>().unwrap().0;
+                    view! { <span>{t}</span> }
+                })}
+                {lumen_view::show(|| true, || {
+                    let t = use_context::<Tag>().unwrap().0;
+                    view! { <b>{t}</b> }
+                })}
+                {lumen_view::for_each(items, |&x| x, |_| {
+                    let t = use_context::<Tag>().unwrap().0;
+                    view! { <i>{t}</i> }
+                })}
+            </div>
+        }
+    });
+
+    // `render_to_string` runs AFTER `scope.run(...)` returned: context still resolves!
+    assert_eq!(
+        render_to_string(&v),
+        "<div><span>ctx</span><b>ctx</b><i>ctx</i></div>"
+    );
+    scope.dispose();
+}
