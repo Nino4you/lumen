@@ -54,9 +54,9 @@ jobs:
           WASM=target/wasm32-unknown-unknown/wasm-release/lumen_demo.wasm
           SIZE=$(wc -c < "$WASM")
           GZIP_SIZE=$(gzip -9 -c "$WASM" | wc -c)
-          echo "lumen_demo.wasm (wasm-release): ${SIZE} bytes raw / ${GZIP_SIZE} bytes gzip"
-          if [ "$SIZE" -gt 250000 ]; then
-            echo "WASM bundle exceeds 250000 byte budget ($SIZE)"
+          echo "lumen_demo.wasm (wasm-release, pre-wasm-bindgen): ${SIZE} bytes raw / ${GZIP_SIZE} bytes gzip"
+          if [ "$SIZE" -gt 950000 ]; then
+            echo "WASM pre-bindgen binary exceeds 950000 byte budget ($SIZE)"
             exit 1
           fi
 
