@@ -10,7 +10,7 @@ use lumen_core::Scope;
 use lumen_core::{untrack, Effect, Signal};
 #[cfg(not(target_arch = "wasm32"))]
 use lumen_view::render_to_string;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(target_arch = "wasm32")]
 use lumen_view::AttrValue;
 use lumen_view::View;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -865,25 +865,11 @@ fn text_prefix_len(data: &str, prefix: &str) -> Option<usize> {
 /// for bool kinds, which render nothing there.
 #[cfg(any(target_arch = "wasm32", test))]
 fn textarea_value_prefix(e: &Element) -> Option<String> {
-    let mut found = None;
-    for (name, value) in &e.attrs {
-        if name == "value" {
-            found = match value {
-                AttrValue::Static(s) => Some(s.clone()),
-                AttrValue::StaticStr(s) => Some((*s).to_string()),
-                AttrValue::Bound(sig) => Some(sig.with_untracked(|s| s.clone())),
-                AttrValue::Dynamic(dt) => {
-                    let mut s = String::new();
-                    let _ = dt.fmt_untracked(&mut s);
-                    Some(s)
-                }
-                AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_) => {
-                    None
-                }
-            };
-        }
-    }
-    found
+    e.attrs
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "value")
+        .and_then(|(_, value)| value.text_untracked())
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -1532,6 +1518,62 @@ type DynClassState = Rc<RefCell<Vec<(String, bool)>>>;
 #[cfg(target_arch = "wasm32")]
 type DynStyleState = Rc<RefCell<Vec<(String, String)>>>;
 
+// Shared class/style re-apply state for one dynamic attribute binding.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+struct DynAttrReapply {
+    class_state: Option<DynClassState>,
+    class_list: Option<web_sys::DomTokenList>,
+    style_state: Option<DynStyleState>,
+    style_decl: Option<Option<web_sys::CssStyleDeclaration>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl DynAttrReapply {
+    fn for_attr(
+        el: &web_sys::Element,
+        name: &str,
+        class_state: &Option<DynClassState>,
+        style_state: &Option<DynStyleState>,
+    ) -> Self {
+        let class_state = (name == "class").then(|| class_state.clone()).flatten();
+        let style_state = (name == "style").then(|| style_state.clone()).flatten();
+        let class_list = class_state.as_ref().map(|_| el.class_list());
+        let style_decl = style_state
+            .as_ref()
+            .map(|_| el.dyn_ref::<web_sys::HtmlElement>().map(|h| h.style()));
+        Self {
+            class_state,
+            class_list,
+            style_state,
+            style_decl,
+        }
+    }
+
+    fn apply(&self, el: &web_sys::Element, name: &str, v: &str, is_first: bool, is_value: bool) {
+        if !(is_first && el.get_attribute(name).as_deref() == Some(v)) {
+            let _ = el.set_attribute(name, v);
+            if let (Some(state), Some(list)) = (&self.class_state, &self.class_list) {
+                for (cls, active) in state.borrow().iter() {
+                    if *active {
+                        let _ = list.toggle_with_force(cls, true);
+                    }
+                }
+            }
+            if let (Some(state), Some(Some(style))) = (&self.style_state, &self.style_decl) {
+                for (prop, val) in state.borrow().iter() {
+                    if !val.is_empty() {
+                        let _ = style.set_property(prop, val);
+                    }
+                }
+            }
+        }
+        if is_value {
+            sync_value_prop(el, v);
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn wire_element_bindings(
     backend: &WebDom,
@@ -1605,73 +1647,24 @@ fn wire_element_bindings(
             AttrValue::Bound(sig) => {
                 let sig = *sig;
                 let el2 = el.clone();
-                let is_class = name == "class";
-                let is_style = name == "style";
                 let name = name.clone();
                 let is_value = name == "value";
-                let class_state = if is_class {
-                    dyn_class_state.clone()
-                } else {
-                    None
-                };
-                let style_state = if is_style {
-                    dyn_style_state.clone()
-                } else {
-                    None
-                };
-                let class_list = class_state.as_ref().map(|_| el.class_list());
-                let style_decl = style_state
-                    .as_ref()
-                    .map(|_| el.dyn_ref::<web_sys::HtmlElement>().map(|h| h.style()));
+                let reapply =
+                    DynAttrReapply::for_attr(el, &name, &dyn_class_state, &dyn_style_state);
                 let mut first = !set_static_attrs;
                 let _ = Effect::new_in(scope, move || {
                     let is_first = first;
                     first = false;
-                    sig.with(|v| {
-                        if !(is_first && el2.get_attribute(&name).as_deref() == Some(v.as_str())) {
-                            let _ = el2.set_attribute(&name, v);
-                            if let (Some(state), Some(list)) = (&class_state, &class_list) {
-                                for (cls, active) in state.borrow().iter() {
-                                    if *active {
-                                        let _ = list.toggle_with_force(cls, true);
-                                    }
-                                }
-                            }
-                            if let (Some(state), Some(Some(style))) = (&style_state, &style_decl) {
-                                for (prop, val) in state.borrow().iter() {
-                                    if !val.is_empty() {
-                                        let _ = style.set_property(prop, val);
-                                    }
-                                }
-                            }
-                        }
-                        if is_value {
-                            sync_value_prop(&el2, v);
-                        }
-                    });
+                    sig.with(|v| reapply.apply(&el2, &name, v, is_first, is_value));
                 });
             }
             AttrValue::Dynamic(dt) => {
                 let dt = dt.clone();
                 let el2 = el.clone();
-                let is_class = name == "class";
-                let is_style = name == "style";
                 let name = name.clone();
                 let is_value = name == "value";
-                let class_state = if is_class {
-                    dyn_class_state.clone()
-                } else {
-                    None
-                };
-                let style_state = if is_style {
-                    dyn_style_state.clone()
-                } else {
-                    None
-                };
-                let class_list = class_state.as_ref().map(|_| el.class_list());
-                let style_decl = style_state
-                    .as_ref()
-                    .map(|_| el.dyn_ref::<web_sys::HtmlElement>().map(|h| h.style()));
+                let reapply =
+                    DynAttrReapply::for_attr(el, &name, &dyn_class_state, &dyn_style_state);
                 let mut buf = String::new();
                 let mut first = !set_static_attrs;
                 let _ = Effect::new_in(scope, move || {
@@ -1679,26 +1672,7 @@ fn wire_element_bindings(
                     first = false;
                     buf.clear();
                     dt.fmt_tracked(&mut buf);
-                    if !(is_first && el2.get_attribute(&name).as_deref() == Some(buf.as_str())) {
-                        let _ = el2.set_attribute(&name, &buf);
-                        if let (Some(state), Some(list)) = (&class_state, &class_list) {
-                            for (cls, active) in state.borrow().iter() {
-                                if *active {
-                                    let _ = list.toggle_with_force(cls, true);
-                                }
-                            }
-                        }
-                        if let (Some(state), Some(Some(style))) = (&style_state, &style_decl) {
-                            for (prop, val) in state.borrow().iter() {
-                                if !val.is_empty() {
-                                    let _ = style.set_property(prop, val);
-                                }
-                            }
-                        }
-                    }
-                    if is_value {
-                        sync_value_prop(&el2, &buf);
-                    }
+                    reapply.apply(&el2, &name, &buf, is_first, is_value);
                 });
             }
             AttrValue::StaticBool(b) => {

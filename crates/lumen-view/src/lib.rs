@@ -66,6 +66,15 @@ impl DynamicText {
     fn est_len(&self) -> usize {
         self.0.est_len()
     }
+
+    /// Untracked string form (SSR/hydration bridge; bool kinds excluded by callers).
+    #[doc(hidden)]
+    #[inline]
+    pub fn to_string_untracked(&self) -> String {
+        let mut s = String::new();
+        let _ = self.fmt_untracked(&mut s);
+        s
+    }
 }
 
 struct SignalDisplaySource<T>(Signal<T>);
@@ -191,6 +200,8 @@ fn fmt_prefixed_tracked(prefix: &str, inner: &DynamicText, buf: &mut String) {
     }
 }
 
+// PrefixedSource ('static, macro) vs PrefixedOwnedSource (owned, builder):
+// separate types so the macro path needs no allocation for its prefix.
 struct PrefixedSource(&'static str, DynamicText);
 
 impl DynTextSource for PrefixedSource {
@@ -208,7 +219,7 @@ impl DynTextSource for PrefixedSource {
     }
 }
 
-// Builder class merge sources: owned text, written into the caller's buffer.
+// Builder class merge source: owned prefix, written into the caller's buffer.
 struct PrefixedOwnedSource(String, DynamicText);
 
 impl DynTextSource for PrefixedOwnedSource {
@@ -820,6 +831,21 @@ pub enum AttrValue {
     StaticBool(bool),
 }
 
+impl AttrValue {
+    /// Untracked text form shared by SSR and hydration; `None` for bool kinds.
+    #[doc(hidden)]
+    #[inline]
+    pub fn text_untracked(&self) -> Option<String> {
+        match self {
+            AttrValue::Static(s) => Some(s.clone()),
+            AttrValue::StaticStr(s) => Some((*s).to_string()),
+            AttrValue::Bound(sig) => Some(sig.with_untracked(|s| s.clone())),
+            AttrValue::Dynamic(dt) => Some(dt.to_string_untracked()),
+            AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_) => None,
+        }
+    }
+}
+
 impl From<&str> for AttrValue {
     fn from(s: &str) -> Self {
         Self::Static(s.to_string())
@@ -1333,7 +1359,11 @@ pub mod __view_convert {
 
     pub fn merge_class(prefix: &'static str, v: AttrValue) -> AttrValue {
         match v {
+            AttrValue::Static(s) if prefix.is_empty() => AttrValue::Static(s),
+            AttrValue::Static(s) if s.is_empty() => AttrValue::StaticStr(prefix),
             AttrValue::Static(s) => AttrValue::Static(format!("{prefix} {s}")),
+            AttrValue::StaticStr(s) if prefix.is_empty() => AttrValue::StaticStr(s),
+            AttrValue::StaticStr("") => AttrValue::StaticStr(prefix),
             AttrValue::StaticStr(s) => AttrValue::Static(format!("{prefix} {s}")),
             AttrValue::Bound(sig) => AttrValue::Dynamic(DynamicText(Rc::new(PrefixedSource(
                 prefix,
@@ -2241,9 +2271,7 @@ fn render_extra_attr_writer<F: FnMut(&str) -> std::io::Result<()>>(
 #[cold]
 #[inline(never)]
 fn dyn_attr_string(dt: &DynamicText) -> String {
-    let mut s = String::new();
-    let _ = dt.fmt_untracked(&mut s);
-    s
+    dt.to_string_untracked()
 }
 
 fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
@@ -2472,26 +2500,9 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
             out.push_byte(b'>');
             if !is_void_tag(&e.tag) {
                 if let Some(value) = textarea_value {
-                    match value {
-                        AttrValue::Static(s) => {
-                            out.push_byte(b'\n');
-                            out.escape_str(s);
-                        }
-                        AttrValue::StaticStr(s) => {
-                            out.push_byte(b'\n');
-                            out.escape_str(s);
-                        }
-                        AttrValue::Bound(sig) => {
-                            out.push_byte(b'\n');
-                            sig.with_untracked(|s| out.escape_str(s));
-                        }
-                        AttrValue::Dynamic(dt) => {
-                            out.push_byte(b'\n');
-                            out.write_dt(dt);
-                        }
-                        AttrValue::BoundBool(_)
-                        | AttrValue::DynamicBool(_)
-                        | AttrValue::StaticBool(_) => {}
+                    if let Some(s) = value.text_untracked() {
+                        out.push_byte(b'\n');
+                        out.escape_str(&s);
                     }
                 }
                 for c in &e.children {
@@ -2772,28 +2783,9 @@ fn render_into<F: FnMut(&str) -> std::io::Result<()>>(
             push(">")?;
             if !is_void_tag(&e.tag) {
                 if let Some(value) = textarea_value {
-                    match value {
-                        AttrValue::Static(s) => {
-                            push("\n")?;
-                            escape_html_to(s, push)?;
-                        }
-                        AttrValue::StaticStr(s) => {
-                            push("\n")?;
-                            escape_html_to(s, push)?;
-                        }
-                        AttrValue::Bound(sig) => {
-                            push("\n")?;
-                            sig.with_untracked(|s| escape_html_to(s, push))?;
-                        }
-                        AttrValue::Dynamic(dt) => {
-                            push("\n")?;
-                            let mut writer = EscapingIoWriter(push, Ok(()));
-                            let _ = dt.fmt_untracked(&mut writer);
-                            writer.1?;
-                        }
-                        AttrValue::BoundBool(_)
-                        | AttrValue::DynamicBool(_)
-                        | AttrValue::StaticBool(_) => {}
+                    if let Some(s) = value.text_untracked() {
+                        push("\n")?;
+                        escape_html_to(&s, push)?;
                     }
                 }
                 for c in &e.children {
