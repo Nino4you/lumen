@@ -4,14 +4,14 @@ use std::cell::RefCell;
 
 pub use crate::docs_list::{doc_path, english_source, DocEntry, DOCS, TRANSLATED};
 
-pub const GITHUB: &str = "https://github.com/Nino4you/lumen";
-pub const GITHUB_BLOB: &str = "https://github.com/Nino4you/lumen/blob/main";
+pub const GITHUB: &str = "https://github.com/Nino4you/lumivy";
+pub const GITHUB_BLOB: &str = "https://github.com/Nino4you/lumivy/blob/main";
 
 thread_local! {
     static BASE: RefCell<String> = RefCell::new("/".to_string());
 }
 
-/// Sets the path the site is served under, e.g. `/` or `/lumen/`.
+/// Sets the path the site is served under, e.g. `/` or `/lumivy/`.
 pub fn set_base(base: &str) {
     let mut b = String::from("/");
     b.push_str(base.trim_matches('/'));
@@ -25,7 +25,7 @@ pub fn base() -> String {
     BASE.with(|c| c.borrow().clone())
 }
 
-/// URL for a site path (`/docs/` -> `/lumen/docs/` under base `/lumen/`).
+/// URL for a site path (`/docs/` -> `/lumivy/docs/` under base `/lumivy/`).
 pub fn href(path: &str) -> String {
     BASE.with(|c| {
         let b = c.borrow();
@@ -165,7 +165,7 @@ pub struct Text {
     pub nf_home: &'static str,
 }
 
-const STEP_NEW: &str = r#"cargo install --git https://github.com/Nino4you/lumen lumivy-cli --locked
+const STEP_NEW: &str = r#"cargo install lumivy-cli --locked
 lumivy new my-app
 cd my-app"#;
 
@@ -221,7 +221,7 @@ pub static EN: Text = Text {
     hero_lead: "Lumivy is a Rust framework for web interfaces. Every text node and attribute is bound to the signals it reads, so a change runs one small update instead of re-rendering a component. The same views render on the server and hydrate in the browser.",
     cta_primary: "Start the tutorial",
     cta_secondary: "View on GitHub",
-    install_label: "Add Lumivy from Git. A crates.io release is planned.",
+    install_label: "Add Lumivy from crates.io.",
 
     demo_caption: "This cart is a Lumivy component. The tree below it is its DOM. Add an item and watch which nodes get written.",
     cart_title: "Cart",
@@ -282,7 +282,7 @@ pub static EN: Text = Text {
 
     start_title: "Start in three steps",
     steps: [
-        Step { title: "Create a project", body: "Install the CLI from Git. The new app includes a counter, an interaction test and `AGENTS.md`.", lang: "sh", code: STEP_NEW },
+        Step { title: "Create a project", body: "Install the CLI from crates.io. The new app includes a counter, an interaction test and `AGENTS.md`.", lang: "sh", code: STEP_NEW },
         Step { title: "Open src/lib.rs", body: "Edit `app()` to change both the HTML preview and the browser UI. The generated counter uses one signal.", lang: "rust", code: STEP_VIEW },
         Step { title: "Test and run", body: "Run native tests first. Install the browser tools once, then use `lumivy dev` for live reload.", lang: "sh", code: STEP_RUN },
     ],
@@ -319,7 +319,7 @@ pub static DE: Text = Text {
     hero_lead: "Lumivy ist ein Rust-Framework für Weboberflächen. Jeder Textknoten und jedes Attribut ist an die Signale gebunden, die es liest. Eine Änderung löst deshalb ein kleines Update aus, statt eine Komponente neu zu rendern. Dieselben Views rendern auf dem Server und werden im Browser hydriert.",
     cta_primary: "Tutorial starten",
     cta_secondary: "Auf GitHub ansehen",
-    install_label: "Lumivy per Git einbinden. Ein Release auf crates.io ist geplant.",
+    install_label: "Lumivy von crates.io einbinden.",
 
     demo_caption: "Dieser Warenkorb ist eine Lumivy-Komponente. Darunter steht sein DOM-Baum. Leg einen Artikel hinein und sieh, welche Knoten geschrieben werden.",
     cart_title: "Warenkorb",
@@ -380,7 +380,7 @@ pub static DE: Text = Text {
 
     start_title: "In drei Schritten starten",
     steps: [
-        Step { title: "Projekt anlegen", body: "Installiere die CLI aus Git. Das Projekt enthält einen Zähler, einen Klicktest und eine `AGENTS.md`.", lang: "sh", code: STEP_NEW },
+        Step { title: "Projekt anlegen", body: "Installiere die CLI von crates.io. Das Projekt enthält einen Zähler, einen Klicktest und eine `AGENTS.md`.", lang: "sh", code: STEP_NEW },
         Step { title: "src/lib.rs öffnen", body: "Ändere `app()` für die HTML-Vorschau und die Browser-Oberfläche. Der Zähler verwendet ein Signal.", lang: "rust", code: STEP_VIEW },
         Step { title: "Testen und starten", body: "Starte zuerst die nativen Tests. Installiere einmalig die Browser-Werkzeuge und nutze danach `lumivy dev` mit Live-Reload.", lang: "sh", code: STEP_RUN },
     ],

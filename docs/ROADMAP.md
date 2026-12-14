@@ -7,12 +7,12 @@
 - **WASM DOM & Hydration (`lumivy-web`)**: `Scope`-owned `Mount`, keyed list reconciler, `Portal`, `NodeRef` (`node_ref_element`, `node_ref_focus`), cursor-based `hydrate()`, controlled form/dialog/link elements.
 - **SPA Routing (`lumivy-router`)**: zero-alloc misses, specificity priority, percent-decoding, query parsing, typed params, navigation guards & redirect-loop detection, `link`, `nav_link`, `router_view`, `attach_popstate`.
 - **i18n (`lumivy-i18n`)**: `Locale` signal, fallback lookup, `{name}` interpolation.
-- **Design-Agnostic Core**: `lumivy-material` removed so applications bring their own CSS or component library with zero forced CSS/bundle overhead.
+- **Design-Agnostic Core**: the Material 3 crate removed so applications bring their own CSS or component library with zero forced CSS/bundle overhead.
 - **Dev Tooling**: auto-rebuild & live-reload `scripts/dev_server.py` (`.ps1` / `.sh`) with optional `wasm-opt -Oz`.
+- **crates.io release** — `0.1.0` of `lumivy`, `lumivy-core`, `lumivy-macros`, `lumivy-view`, `lumivy-router`, `lumivy-web`, `lumivy-i18n` and `lumivy-cli`.
 - **Agent tooling** — CLI recipes, JSON checks, native interaction helpers and browser smoke tests for the generated app, Todo and SSR hydration.
 
 ## Next (0.2.0+)
 
 - Async SSR streaming (`suspense` streaming chunks over `AsyncWrite`).
-- First crates.io `0.1.0` publication across workspace crates (`lumivy-core`, `lumivy-macros`, `lumivy-view`, `lumivy-router`, `lumivy-web`, `lumivy-i18n`, `lumivy-cli`, `lumivy`).
 - Optional standalone headless accessibility primitives crate (dialog focus trap, ARIA menu/tabs state machines) outside the core.

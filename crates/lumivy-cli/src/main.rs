@@ -1103,7 +1103,10 @@ mod tests {
         assert!(tmp.join("src/main.rs").exists());
         let cargo = fs::read_to_string(tmp.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("[workspace]"));
-        assert!(cargo.contains("lumivy = { git = \"https://github.com/Nino4you/lumen\" }"));
+        assert!(cargo.contains(&format!(
+            "lumivy = {{ version = \"{}\" }}",
+            env!("CARGO_PKG_VERSION")
+        )));
         let _ = fs::remove_dir_all(&tmp);
     }
 }

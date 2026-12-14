@@ -7,7 +7,7 @@ use super::parse_pkg_name;
 fn dependency(path: Option<&Path>) -> Result<String, String> {
     let local = Path::new("crates/lumivy");
     let Some(dir) = path.or_else(|| local.join("Cargo.toml").is_file().then_some(local)) else {
-        return Ok(format!("git = \"{}\"", env!("CARGO_PKG_REPOSITORY")));
+        return Ok(format!("version = \"{}\"", env!("CARGO_PKG_VERSION")));
     };
     let dir = dir
         .canonicalize()

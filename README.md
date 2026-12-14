@@ -1,6 +1,6 @@
 # Lumivy
 
-[![CI](https://github.com/Nino4you/lumen/actions/workflows/ci.yml/badge.svg)](https://github.com/Nino4you/lumen/actions/workflows/ci.yml)
+[![CI](https://github.com/Nino4you/lumivy/actions/workflows/ci.yml/badge.svg)](https://github.com/Nino4you/lumivy/actions/workflows/ci.yml)
 
 **A performance-first web frontend framework in Rust.**
 
@@ -64,7 +64,7 @@ different interaction. The default is `counter`.
 
 The generated `AGENTS.md` points to `app()` in `src/lib.rs` and a native
 interaction test in `tests/app.rs`. The browser uses that same view. To use
-the CLI inside any app, install it with `cargo install --path crates/lumivy-cli --locked`.
+the CLI inside any app, install it with `cargo install lumivy-cli --locked`.
 
 Read the [agent workflow](docs/agents.md), [offline recipes](crates/lumivy-cli/guide.md)
 or [plain-text documentation index](llms.txt). If you used the old crate

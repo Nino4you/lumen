@@ -21,9 +21,8 @@ cargo run --quiet --manifest-path my-app/Cargo.toml
 
 The scaffold is a standalone workspace. It uses an absolute path for local
 development. For work on another machine, point that dependency at the
-corresponding checkout. Outside the framework repository, `new` defaults
-to the project's Git repository. The Lumivy revision must be present
-there before that mode can resolve it. A crates.io release is pending.
+corresponding checkout. Outside the framework repository, `new` depends
+on the published `lumivy` crate from crates.io.
 
 ## Pick a starter
 
@@ -44,8 +43,9 @@ a starter's HTML from the repository root without creating an app.
 
 ## Iterate in the app
 
-Install the CLI once from the checkout with
-`cargo install --path crates/lumivy-cli --locked`. Change into your app.
+Install the CLI once with `cargo install lumivy-cli --locked`, or from a
+checkout with `cargo install --path crates/lumivy-cli --locked`. Change
+into your app.
 
 ```sh
 lumivy guide
@@ -128,7 +128,7 @@ example. Use `cargo test --workspace` for all framework crates.
 Change the dependency to `lumivy`, replace imports such as `lumen::view`
 with `lumivy::view`, and use `lumivy-cli` and the `lumivy` executable.
 Crate folders now start with `crates/lumivy`. For path overrides use
-`--lumivy-path`. The repository URL and Pages base still use `lumen`.
+`--lumivy-path`.
 
 Rebuild server and browser together. Update any hardcoded SSR data id to
 `__lumivy_ssr_data__` or use `lumivy::SSR_DATA_SCRIPT_ID`. Router links

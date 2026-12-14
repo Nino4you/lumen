@@ -34,9 +34,9 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     let out = get("--out").map(PathBuf::from);
     let base = get("--base").unwrap_or_else(|| "/".into());
     if base.contains(':') || base.contains('\\') {
-        // Git Bash rewrites `/lumen/` into a Windows path.
+        // Git Bash rewrites `/lumivy/` into a Windows path.
         return Err(format!(
-            "--base {base:?} looks like a file path; pass it without the leading slash, e.g. --base lumen"
+            "--base {base:?} looks like a file path; pass it without the leading slash, e.g. --base lumivy"
         ));
     }
     Ok(Opts {

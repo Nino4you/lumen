@@ -210,7 +210,7 @@ fn home(lang: Lang, ctx: &Ctx) -> Page {
         path: path.clone(),
         lang,
     };
-    let install = "cargo add lumivy --git https://github.com/Nino4you/lumen";
+    let install = "cargo add lumivy";
     let hero_island = in_page(|| island("hero", &props, "hero-stage"));
     let tour_island = in_page(|| island("tour", &props, "tour-stage"));
     let kb = format!("{:.1} KB", ctx.assets.script_kb());

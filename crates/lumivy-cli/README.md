@@ -1,12 +1,12 @@
 # lumivy-cli
 
 The zero-dependency `lumivy` executable creates, checks, bundles and serves
-Rust web apps. From a framework checkout, install the CLI and create an app.
+Rust web apps. Install the CLI and create an app.
 
 ```sh
-cargo install --path crates/lumivy-cli --locked
+cargo install lumivy-cli --locked
 lumivy templates --json
-lumivy new my-app --template form --lumivy-path crates/lumivy
+lumivy new my-app --template form
 cd my-app
 lumivy guide
 lumivy guide --search bind:value
@@ -16,7 +16,7 @@ cargo run --quiet
 ```
 
 `new` uses the local facade automatically from the framework root.
-Otherwise it defaults to the Git repository. To share a local checkout
+Otherwise it depends on `lumivy` from crates.io. To share a local checkout
 across projects set `LUMIVY_PATH` to the facade directory. The explicit
 `--lumivy-path` flag takes priority and resolves relative to the caller. The destination must be new or empty.
 

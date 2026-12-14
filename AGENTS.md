@@ -4,7 +4,7 @@ Für Apps zuerst [Agenten-Einstieg](docs/agents.md) und
 [kompakte Rezepte](crates/lumivy-cli/guide.md) lesen. Für die vollständige
 `view!`-Syntax gibt es [kompilierte Beispiele](docs/syntax.md). Alle
 folgenden Befehle starten im Repository-Stamm. Die Rust-API heißt
-`lumivy`, auch wenn der Checkout oder die GitHub-URL noch `lumen` heißt.
+`lumivy`.
 
 ```sh
 cargo run -q -p lumivy-cli -- guide --json

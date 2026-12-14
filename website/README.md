@@ -25,12 +25,12 @@ Options for `build`:
 
 | Option | Default | Use |
 |---|---|---|
-| `--base /lumen/` | `/` | Serve the site from a subfolder, e.g. GitHub Pages project sites |
+| `--base /lumivy/` | `/` | Serve the site from a subfolder, e.g. GitHub Pages project sites |
 | `--out <dir>` | `website/dist` | Output folder (only the default one is wiped before a build) |
 | `--site-url https://...` | none | Absolute URL for canonical links, `sitemap.xml` and `robots.txt` |
 
-In Git Bash, `--base /lumen/` is rewritten into a Windows path; write
-`--base lumen` there (the build refuses a base that looks like a path).
+In Git Bash, `--base /lumivy/` is rewritten into a Windows path; write
+`--base lumivy` there (the build refuses a base that looks like a path).
 
 The output is plain files: `index.html` per page, fingerprinted assets in
 `assets/`, `404.html`, `robots.txt` and, with `--site-url`, `sitemap.xml`.
@@ -42,7 +42,7 @@ The builder reads the same recipes embedded in `lumivy guide`.
 ## Deployment
 
 `.github/workflows/pages.yml` builds the site on every push to `main` and
-publishes it with GitHub Pages at https://nino4you.github.io/lumen/.
+publishes it with GitHub Pages at https://nino4you.github.io/lumivy/.
 
 ## Layout
 

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-14
+
+First release on crates.io. The repository moved to
+<https://github.com/Nino4you/lumivy> and the website to
+<https://nino4you.github.io/lumivy/>. New apps from `lumivy new` depend
+on the published `lumivy` crate.
+
 ### Framework rename and agent support
 
 - The workspace and example manifests now declare Rust 1.81, matching

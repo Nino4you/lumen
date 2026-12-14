@@ -40,7 +40,7 @@ jobs:
 
       - name: Build the site
         working-directory: website
-        run: cargo run --release -- build --base /lumen/ --site-url https://nino4you.github.io/lumen
+        run: cargo run --release -- build --base /lumivy/ --site-url https://nino4you.github.io/lumivy
 
       - uses: actions/configure-pages@v5
 
