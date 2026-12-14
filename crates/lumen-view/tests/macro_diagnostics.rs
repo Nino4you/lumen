@@ -155,7 +155,8 @@ fn nested_cargo_check(cases: &[(&str, &str, &str)]) -> String {
     let bin_dir = src.join("bin");
     fs::create_dir_all(&bin_dir).expect("create src/bin");
 
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
+    // Forward slashes: a Windows `\` would be a TOML escape.
+    let manifest_dir = env!("CARGO_MANIFEST_DIR").replace('\\', "/");
     let cargo_toml = format!(
         "[package]\nname = \"diag\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\nlumen-view = {{ path = \"{manifest_dir}\" }}\nlumen-core = {{ path = \"{manifest_dir}/../lumen-core\" }}\n"
     );
@@ -180,7 +181,8 @@ fn nested_cargo_check(cases: &[(&str, &str, &str)]) -> String {
         .output()
         .expect("run nested cargo check");
 
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    // rustc prints `src\bin\..` on Windows; the cases match `src/bin/..`.
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("src\\bin\\", "src/bin/");
     assert!(
         !output.status.success(),
         "nested cargo check should fail\nstderr:\n{stderr}"

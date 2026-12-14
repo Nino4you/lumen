@@ -1445,6 +1445,14 @@ fn read_target_value(ev: &web_sys::Event) -> Option<String> {
     }
 }
 
+// `checked` of a checkbox/radio event target; `None` for anything else.
+#[cfg(target_arch = "wasm32")]
+fn read_target_checked(ev: &web_sys::Event) -> Option<bool> {
+    let target = ev.target()?;
+    let input = target.dyn_ref::<web_sys::HtmlInputElement>()?;
+    matches!(input.type_().as_str(), "checkbox" | "radio").then(|| input.checked())
+}
+
 #[cfg(target_arch = "wasm32")]
 fn sync_value_prop(el: &web_sys::Element, v: &str) {
     if let Some(input) = el.dyn_ref::<web_sys::HtmlInputElement>() {
@@ -1773,7 +1781,8 @@ fn wire_element_bindings(
         let h = handler.clone();
         let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
             if let Some(val) = read_target_value(&ev) {
-                h(val);
+                let checked = read_target_checked(&ev);
+                lumen_view::__view_convert::with_event_checked(checked, || h(val));
             }
         }) as Box<dyn FnMut(web_sys::Event)>);
         add_listener(scope, el, "change", cb);

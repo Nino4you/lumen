@@ -272,7 +272,7 @@ assert_eq!(clicks.get_untracked(), 2);
 
 ### Two-way binding with `bind:`
 
-`bind:value={sig}` writes the signal to `value` and each input event back; `bind:checked={sig}` writes it to the `checked` attribute and property and toggles it on each `change` event.
+`bind:value={sig}` writes the signal to `value` and each input event back; `bind:checked={sig}` writes it to the `checked` attribute and property and on each `change` event sets it from the checkbox's real `checked` state.
 
 Limits:
 

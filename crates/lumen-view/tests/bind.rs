@@ -246,3 +246,45 @@ fn bind_helpers() {
     assert!(b.get_untracked());
     assert_eq!(*observed.borrow(), vec![true]);
 }
+
+#[test]
+fn builder_bind_replaces_existing_value_and_checked() {
+    let draft = signal("Ada".to_string());
+    let v = el("input").attr("value", "x").bind_value(draft).build();
+    assert_eq!(render_to_string(&v), r#"<input value="Ada">"#);
+
+    let done = signal(false);
+    let v = el("input")
+        .attr("type", "checkbox")
+        .attr("checked", true)
+        .bind_checked(done)
+        .build();
+    assert_eq!(render_to_string(&v), r#"<input type="checkbox">"#);
+}
+
+#[test]
+fn bind_checked_follows_event_checked_state() {
+    // Signal and DOM out of sync (e.g. after `form.reset()`): the event's
+    // real `checked` wins instead of a blind toggle.
+    let b = signal(true);
+    let h = __view_convert::bind_checked(b);
+    __view_convert::with_event_checked(Some(true), || h("on".to_string()));
+    assert!(b.get_untracked());
+    __view_convert::with_event_checked(Some(false), || h("on".to_string()));
+    assert!(!b.get_untracked());
+
+    // The user handler sees the synced value.
+    let b = signal(false);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&seen);
+    let h = __view_convert::bind_checked_with(b, move |_: String| {
+        sink.borrow_mut().push(b.get_untracked());
+    });
+    __view_convert::with_event_checked(Some(false), || h("on".to_string()));
+    assert_eq!(*seen.borrow(), vec![false]);
+
+    // State is scoped to the call: outside it, toggling applies again.
+    let h = __view_convert::bind_checked(b);
+    h("on".to_string());
+    assert!(b.get_untracked());
+}

@@ -1450,7 +1450,8 @@ pub mod __view_convert {
         #[inline]
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String> {
             let s = self.0.take().expect("style expr taken once");
-            Rc::new(move || s.get().to_string())
+            // Borrowed read: one allocation per update, as before.
+            Rc::new(move || s.with(|v| v.to_string()))
         }
     }
 
@@ -1463,8 +1464,19 @@ pub mod __view_convert {
         #[inline]
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String> {
             let c = self.0.take().expect("style expr taken once");
-            Rc::new(move || c.get().to_string())
+            Rc::new(move || c.with(|v| v.to_string()))
         }
+    }
+
+    // Move a `String` result through unchanged instead of copying it; the
+    // type check is resolved at compile time.
+    #[inline]
+    fn into_style_string<R: fmt::Display + 'static>(v: R) -> String {
+        let mut slot = Some(v);
+        if let Some(s) = (&mut slot as &mut dyn std::any::Any).downcast_mut::<Option<String>>() {
+            return s.take().unwrap_or_default();
+        }
+        slot.map_or_else(String::new, |v| v.to_string())
     }
 
     pub trait FnStyleKind {
@@ -1473,12 +1485,12 @@ pub mod __view_convert {
     impl<F, R> FnStyleKind for __StyleWrap<F>
     where
         F: Fn() -> R + 'static,
-        R: fmt::Display,
+        R: fmt::Display + 'static,
     {
         #[inline]
         fn __lumen_into_style(&self) -> Rc<dyn Fn() -> String> {
             let f = self.0.take().expect("style expr taken once");
-            Rc::new(move || f().to_string())
+            Rc::new(move || into_style_string(f()))
         }
     }
 
@@ -1504,8 +1516,32 @@ pub mod __view_convert {
         })
     }
 
+    thread_local! {
+        // `checked` of the change event's target while its handler runs.
+        static EVENT_CHECKED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Run a change handler with the target's real `checked` state visible
+    /// to `bind:checked` (set by the DOM renderer for checkbox targets).
+    pub fn with_event_checked<R>(checked: Option<bool>, f: impl FnOnce() -> R) -> R {
+        let prev = EVENT_CHECKED.with(|c| c.replace(checked));
+        let out = f();
+        EVENT_CHECKED.with(|c| c.set(prev));
+        out
+    }
+
+    // Prefer the DOM's state, so a `form.reset()` or other silent change
+    // cannot invert the binding; toggle only when no state is known.
+    #[inline]
+    fn sync_checked(sig: Signal<bool>) {
+        match EVENT_CHECKED.with(std::cell::Cell::get) {
+            Some(on) => sig.set(on),
+            None => sig.update(|b| *b = !*b),
+        }
+    }
+
     pub fn bind_checked(sig: Signal<bool>) -> Rc<dyn Fn(String)> {
-        Rc::new(move |_: String| sig.update(|b| *b = !*b))
+        Rc::new(move |_: String| sync_checked(sig))
     }
 
     pub fn bind_checked_with(
@@ -1513,7 +1549,7 @@ pub mod __view_convert {
         user: impl Fn(String) + 'static,
     ) -> Rc<dyn Fn(String)> {
         Rc::new(move |v: String| {
-            sig.update(|b| *b = !*b);
+            sync_checked(sig);
             user(v);
         })
     }
@@ -1654,20 +1690,26 @@ impl ElementBuilder {
     /// `on_input` regardless of call order: the signal is written
     /// before the user handler runs.
     pub fn bind_value(mut self, sig: Signal<String>) -> Self {
-        self.attrs
-            .push(("value".to_string(), AttrValue::Bound(sig)));
+        self.set_single_attr("value", AttrValue::Bound(sig));
         self.bound_value = Some(sig);
         self
     }
 
+    // Replace an existing `name` attribute instead of adding a second one
+    // (SSR would emit both and the browser would keep the first).
+    fn set_single_attr(&mut self, name: &str, value: AttrValue) {
+        self.attrs.retain(|(n, _)| n != name);
+        self.attrs.push((name.to_string(), value));
+    }
+
     /// Two-way-bind the `checked` attribute of a checkbox to a signal:
-    /// renders presence from the signal and toggles it on change
-    /// events. Supported on `<input type="checkbox">` only. Composes
-    /// with `on_change` regardless of call order: the signal is
-    /// toggled before the user handler runs.
+    /// renders presence from the signal and sets it from the box's
+    /// real `checked` state on change events. Supported on
+    /// `<input type="checkbox">` only. Composes with `on_change`
+    /// regardless of call order: the signal is updated before the user
+    /// handler runs.
     pub fn bind_checked(mut self, sig: Signal<bool>) -> Self {
-        self.attrs
-            .push(("checked".to_string(), AttrValue::BoundBool(sig)));
+        self.set_single_attr("checked", AttrValue::BoundBool(sig));
         self.bound_checked = Some(sig);
         self
     }
