@@ -317,7 +317,7 @@ mod tests {
         let tracked_seen = signal(String::new());
         let _tracked = Effect::new({
             let i18n = i18n.clone();
-            let seen = tracked_seen.clone();
+            let seen = tracked_seen;
             move || seen.set(i18n.t_tracked("nav.home"))
         });
         assert_eq!(tracked_seen.get_untracked(), "Home");
@@ -325,7 +325,7 @@ mod tests {
         let snapshot_seen = signal(String::new());
         let _snapshot = Effect::new({
             let i18n = i18n.clone();
-            let seen = snapshot_seen.clone();
+            let seen = snapshot_seen;
             move || seen.set(i18n.t("nav.home"))
         });
         assert_eq!(snapshot_seen.get_untracked(), "Home");
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn set_locale_updates_shared_signal_clones() {
         let i18n = sample();
-        let shared = i18n.locale.clone();
+        let shared = i18n.locale;
         i18n.set_locale(Locale::De);
         assert_eq!(shared.get_untracked(), Locale::De);
     }

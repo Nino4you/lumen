@@ -142,7 +142,7 @@ mod tests {
         let v = el("p")
             .child(interpolate([
                 TextPart::Static("Hallo ".into()),
-                TextPart::Bound(name.clone()),
+                TextPart::Bound(name),
                 TextPart::Static("!".into()),
             ]))
             .build();
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn single_bound_part_is_one_dynamic() {
         let s = signal("x".to_string());
-        let v = interpolate([TextPart::Bound(s.clone())]);
+        let v = interpolate([TextPart::Bound(s)]);
         assert!(matches!(v, View::Dynamic(_)));
         s.set("y".into());
         assert_eq!(render_to_string(&v), "y");
@@ -184,9 +184,9 @@ mod tests {
         let a = signal("A".to_string());
         let b = signal("B".to_string());
         let v = interpolate([
-            TextPart::Bound(a.clone()),
+            TextPart::Bound(a),
             TextPart::Static("-".into()),
-            TextPart::Bound(b.clone()),
+            TextPart::Bound(b),
         ]);
         match &v {
             View::Fragment(children) => {
@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn from_conversions_match_attr_value_style() {
         let s = signal("dyn".to_string());
-        let parts: Vec<TextPart> = vec!["a".into(), String::from("b").into(), s.clone().into()];
+        let parts: Vec<TextPart> = vec!["a".into(), String::from("b").into(), s.into()];
         let v = interpolate(parts);
         assert_eq!(render_to_string(&v), "abdyn");
         s.set("z".into());
