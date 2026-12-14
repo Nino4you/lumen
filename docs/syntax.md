@@ -224,8 +224,7 @@ assert_eq!(render_to_string(&v), "");
 expected "string", number, or {expr} after =
 ```
 
-<!-- pending fw2 -->
-```rust,ignore
+```rust
 use lumen::{el, render_to_string, view};
 
 let name = "Ada".to_string();
@@ -323,8 +322,7 @@ assert!(!agree.get_untracked());
 
 On `<textarea>`, SSR renders the `value` as text content, preceded by one newline. The HTML parser drops one leading newline in a textarea, so a value that starts with a newline survives.
 
-<!-- pending fw2 -->
-```rust,ignore
+```rust
 use lumen::{render_to_string, signal, view};
 
 let agree = signal(true);
@@ -475,12 +473,16 @@ assert_eq!(
 
 A bool-valued `class={..}` — `class={true}`, `class={sig}` for `Signal<bool>`/`Computed<bool>`, or a closure returning `bool` — is a compile error pointing to `class:name={cond}` for a toggle:
 
-<!-- pending fw2 -->
-```rust,ignore
-use lumen::{signal, view};
+```rust,compile_fail
+use lumen::{render_to_string, signal, view};
 
 let on = signal(true);
-let v = view! { <div class={on}>"x"</div> }; // error: use `class:name={cond}` to toggle
+let v = view! { <div class={on}>"x"</div> };
+assert_eq!(render_to_string(&v), "");
+```
+
+```text
+error[E0277]: the trait bound `&&&&...: __ClassExprMustProduceTextUseClassNameCondToToggle` is not satisfied
 ```
 
 In the builder, `.class(..)` and `.attr("class", ..)` merge into one `class` attribute — empty pieces add no spaces — so the builder never emits two.
