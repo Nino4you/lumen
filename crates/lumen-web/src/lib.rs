@@ -146,9 +146,16 @@ trait DomBackend: Clone + 'static {
     fn is_element_tag(&self, node: &Self::Node, tag: &str) -> bool;
     fn is_text_node(&self, node: &Self::Node) -> bool;
     fn split_text_if_prefix(&self, node: &Self::Node, prefix: &str) -> bool;
-    /// Split `node` after `prefix` (or after `"\n" + prefix`), returning
-    /// the remainder node; `None` when neither prefix matches properly.
-    fn split_text_after_prefix(&self, node: &Self::Node, prefix: &str) -> Option<Self::Node>;
+    /// Split `node` after `prefix` (or after `"\n" + prefix`). Outer
+    /// `None` means neither prefix matched (cursor unchanged). On a
+    /// match, `Some(inner)` is the node children should start at: the
+    /// remainder node after a split, or `node`'s next sibling when the
+    /// prefix consumes the whole text node (value node left untouched).
+    fn split_text_after_prefix(
+        &self,
+        node: &Self::Node,
+        prefix: &str,
+    ) -> Option<Option<Self::Node>>;
     fn insert_before_in_parent(
         &self,
         parent: &Self::Node,
@@ -950,7 +957,7 @@ fn hydrate_view<B: DomBackend>(
                             {
                                 if let Some(rest) = backend.split_text_after_prefix(&first, &prefix)
                                 {
-                                    child_cursor = Some(rest);
+                                    child_cursor = rest;
                                 }
                             }
                         }
@@ -1283,15 +1290,24 @@ impl DomBackend for WebDom {
         false
     }
 
-    fn split_text_after_prefix(&self, node: &Self::Node, prefix: &str) -> Option<Self::Node> {
+    fn split_text_after_prefix(
+        &self,
+        node: &Self::Node,
+        prefix: &str,
+    ) -> Option<Option<Self::Node>> {
         let text = node.dyn_ref::<web_sys::Text>()?;
         let data = text.data();
         let consumed = text_prefix_len(&data, prefix)?;
         if consumed >= data.len() {
-            return None;
+            return Some(node.next_sibling());
         }
         let utf16_offset = data[..consumed].encode_utf16().count() as u32;
-        text.split_text(utf16_offset).ok().map(web_sys::Node::from)
+        let rest = text
+            .split_text(utf16_offset)
+            .ok()
+            .map(web_sys::Node::from)
+            .or_else(|| node.next_sibling());
+        Some(rest)
     }
 
     fn insert_before_in_parent(
@@ -2229,31 +2245,42 @@ mod tests {
             false
         }
 
-        fn split_text_after_prefix(&self, node: &Self::Node, prefix: &str) -> Option<Self::Node> {
-            let rest_opt = {
+        fn split_text_after_prefix(
+            &self,
+            node: &Self::Node,
+            prefix: &str,
+        ) -> Option<Option<Self::Node>> {
+            let (parent_id, consumed, data_len) = {
+                let st = self.state.borrow();
+                let d = &st.nodes[node.0];
+                if !d.is_text {
+                    return None;
+                }
+                let consumed = text_prefix_len(&d.tag_or_text, prefix)?;
+                (d.parent, consumed, d.tag_or_text.len())
+            };
+            if consumed >= data_len {
+                return Some(self.next_sibling(node));
+            }
+            // No parent: nowhere to insert the remainder; leave the
+            // node untouched rather than truncating its text away.
+            let Some(parent_id) = parent_id else {
+                return Some(self.next_sibling(node));
+            };
+            let rest = {
                 let mut st = self.state.borrow_mut();
                 let d = &mut st.nodes[node.0];
-                if !d.is_text {
-                    None
-                } else {
-                    let consumed = text_prefix_len(&d.tag_or_text, prefix)?;
-                    if consumed >= d.tag_or_text.len() {
-                        None
-                    } else {
-                        let rest = d.tag_or_text[consumed..].to_string();
-                        d.tag_or_text.truncate(consumed);
-                        d.parent.map(|p| (p, rest))
-                    }
-                }
+                let rest = d.tag_or_text[consumed..].to_string();
+                d.tag_or_text.truncate(consumed);
+                rest
             };
-            let (parent_id, rest) = rest_opt?;
             let next_node = self.alloc_text(rest);
             let mut st = self.state.borrow_mut();
             st.nodes[next_node.0].parent = Some(parent_id);
             let ch = &mut st.nodes[parent_id].children;
             let pos = ch.iter().position(|&id| id == node.0).unwrap_or(ch.len());
             ch.insert(pos + 1, next_node.0);
-            Some(next_node)
+            Some(Some(next_node))
         }
 
         fn insert_before_in_parent(
@@ -2725,6 +2752,37 @@ mod tests {
         // Two extra nodes: value-prefix split + child text split.
         assert_eq!(dom.state.borrow().nodes.len(), nodes_before + 2);
         assert_eq!(dom.render_mock(&root), "<textarea>abc</textarea>");
+        scope.dispose();
+
+        // Value followed by a non-text child: SSR
+        // "<textarea>\na<em>x</em></textarea>" parses to text "a" + <em>.
+        // The value prefix consumes the whole text node, so hydration
+        // must advance past it (untouched) and adopt the <em> in place.
+        let (dom, root) = MockDom::new();
+        let ssr_area = dom.alloc_el("textarea".into());
+        let ssr_text = dom.alloc_text("a".into());
+        let ssr_em = dom.alloc_el("em".into());
+        let ssr_em_text = dom.alloc_text("x".into());
+        dom.append_to_root(&ssr_em, vec![ssr_em_text]);
+        dom.append_to_root(&ssr_area, vec![ssr_text, ssr_em.clone()]);
+        dom.append_to_root(&root, vec![ssr_area.clone()]);
+        let nodes_before = dom.state.borrow().nodes.len();
+        let elements_before = dom.state.borrow().elements_created;
+
+        let tree = el("textarea")
+            .attr("value", "a")
+            .child(el("em").child("x"))
+            .build();
+        let scope = Scope::new();
+        let mut cursor = dom.first_child(&root);
+        scope.run(|| {
+            let _ = hydrate_view(&dom, &tree, &root, &mut cursor, scope);
+        });
+        dom.flush_mounts();
+
+        assert_eq!(dom.state.borrow().nodes.len(), nodes_before);
+        assert_eq!(dom.state.borrow().elements_created, elements_before);
+        assert_eq!(dom.render_mock(&root), "<textarea>a<em>x</em></textarea>");
         scope.dispose();
     }
 
