@@ -7,15 +7,66 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Thread-safe reload sequence broadcaster for SSE clients and polling fallback.
+struct ReloadBus {
+    state: Mutex<u64>,
+    cv: Condvar,
+}
+
+impl ReloadBus {
+    fn new(initial: u64) -> Self {
+        Self {
+            state: Mutex::new(initial),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn current(&self) -> u64 {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn bump(&self) -> u64 {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = guard.wrapping_add(1);
+        let v = *guard;
+        self.cv.notify_all();
+        v
+    }
+
+    fn wait_change(&self, last: u64, timeout: Duration) -> Option<u64> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = Instant::now() + timeout;
+        while *guard == last {
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (next_guard, res) = self
+                .cv
+                .wait_timeout(guard, deadline - now)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+            if res.timed_out() && *guard == last {
+                return None;
+            }
+        }
+        Some(*guard)
+    }
+}
+
 const LIVE_RELOAD_SNIPPET: &str = r#"<script>
 (function(){
+  if (typeof EventSource !== 'undefined') {
+    var es = new EventSource('/__lumen_events');
+    es.addEventListener('reload', function(){ location.reload(); });
+    return;
+  }
   var ver = null;
   setInterval(function(){
     fetch('/__lumen_version', {cache:'no-store'})
@@ -50,6 +101,7 @@ struct BuildOpts {
     manifest_path: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     release: bool,
+    no_opt: bool,
 }
 
 fn print_help() {
@@ -58,12 +110,13 @@ fn print_help() {
          USAGE:\n  \
            lumen new <dir> [--lumen-path <path>]   Scaffold a new standalone Lumen app\n  \
            lumen build [OPTIONS]                   Build WASM + wasm-bindgen bundle\n  \
-           lumen dev [OPTIONS] [--port <port>]     Auto-rebuild dev server with live reload\n\n\
+           lumen dev [OPTIONS] [--port <port>]     Auto-rebuild dev server with SSE live reload\n\n\
          OPTIONS:\n  \
            --example <name>        Example directory under examples/\n  \
            --manifest-path <path>  Path to Cargo.toml (defaults to examples/todo-app or ./Cargo.toml)\n  \
            --out-dir <dir>         Output directory (defaults to target/dist-<name>)\n  \
            --release               Build optimized WASM bundle (uses wasm-release if available + wasm-opt)\n  \
+           --no-opt                Skip running wasm-opt even on --release builds\n  \
            --port <port>           HTTP port for dev server (default: 8080)\n  \
            -h, --help              Show help\n  \
            -V, --version           Show version"
@@ -121,6 +174,7 @@ fn parse_build_opts(args: &[String], allow_port: bool) -> Result<(BuildOpts, u16
         manifest_path: None,
         out_dir: None,
         release: false,
+        no_opt: false,
     };
     let mut port = 8080u16;
     let mut i = 0;
@@ -148,6 +202,7 @@ fn parse_build_opts(args: &[String], allow_port: bool) -> Result<(BuildOpts, u16
                 opts.out_dir = Some(PathBuf::from(v));
             }
             "--release" => opts.release = true,
+            "--no-opt" => opts.no_opt = true,
             "--port" if allow_port => {
                 i += 1;
                 let v = args
@@ -495,19 +550,32 @@ fn build_once(opts: &BuildOpts, manifest: &Path, live_reload: bool) -> Result<Pa
     }
 
     let bg_wasm = dist_dir.join(format!("{pkg_name}_bg.wasm"));
-    if opts.release && bg_wasm.exists() && command_exists("wasm-opt") {
-        let opt_status = Command::new("wasm-opt")
-            .args([
-                "-Oz",
-                &bg_wasm.to_string_lossy(),
-                "-o",
-                &bg_wasm.to_string_lossy(),
-            ])
-            .status();
-        if let Ok(s) = opt_status {
-            if s.success() {
-                println!("[lumen] optimized with wasm-opt -Oz");
+    if opts.release && bg_wasm.exists() && !opts.no_opt {
+        let before = fs::metadata(&bg_wasm).map(|m| m.len()).unwrap_or(0);
+        if command_exists("wasm-opt") {
+            let opt_status = Command::new("wasm-opt")
+                .args([
+                    "-Oz",
+                    &bg_wasm.to_string_lossy(),
+                    "-o",
+                    &bg_wasm.to_string_lossy(),
+                ])
+                .status();
+            if let Ok(s) = opt_status {
+                if s.success() {
+                    let after = fs::metadata(&bg_wasm).map(|m| m.len()).unwrap_or(before);
+                    let pct = if before > 0 && after <= before {
+                        ((before - after) as f64 / before as f64) * 100.0
+                    } else {
+                        0.0
+                    };
+                    println!("[lumen] wasm-opt -Oz: {before} -> {after} bytes ({pct:.1}% saved)");
+                }
             }
+        } else {
+            println!(
+                "[lumen] tip: install wasm-opt (binaryen) for smaller --release bundles, or pass --no-opt"
+            );
         }
     }
 
@@ -603,7 +671,33 @@ fn write_http_response(
     stream.flush()
 }
 
-fn handle_client(stream: TcpStream, dist_dir: &Path, version: &AtomicU64) {
+fn serve_sse_events(mut stream: TcpStream, bus: &ReloadBus) {
+    let mut ver = bus.current();
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\nevent: init\ndata: {ver}\n\n"
+    );
+    if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
+        return;
+    }
+    loop {
+        match bus.wait_change(ver, Duration::from_secs(20)) {
+            Some(next) => {
+                ver = next;
+                let msg = format!("event: reload\ndata: {ver}\n\n");
+                if stream.write_all(msg.as_bytes()).is_err() || stream.flush().is_err() {
+                    break;
+                }
+            }
+            None => {
+                if stream.write_all(b": ping\n\n").is_err() || stream.flush().is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn handle_client(stream: TcpStream, dist_dir: &Path, bus: &ReloadBus) {
     let mut buf = [0u8; 4096];
     let Ok(n) = (&stream).read(&mut buf) else {
         return;
@@ -616,8 +710,13 @@ fn handle_client(stream: TcpStream, dist_dir: &Path, version: &AtomicU64) {
         .unwrap_or("/");
     let clean = raw_path.split('?').next().unwrap_or("/");
 
+    if clean == "/__lumen_events" {
+        serve_sse_events(stream, bus);
+        return;
+    }
+
     if clean == "/__lumen_version" {
-        let v = version.load(Ordering::Relaxed).to_string();
+        let v = bus.current().to_string();
         let _ = write_http_response(stream, "200 OK", "text/plain; charset=ascii", v.as_bytes());
         return;
     }
@@ -650,7 +749,7 @@ fn handle_client(stream: TcpStream, dist_dir: &Path, version: &AtomicU64) {
 fn cmd_dev(opts: BuildOpts, port: u16) -> Result<(), String> {
     let manifest = resolve_manifest(&opts)?;
     let dist_dir = build_once(&opts, &manifest, true)?;
-    let version = Arc::new(AtomicU64::new(1));
+    let bus = Arc::new(ReloadBus::new(1));
 
     let app_dir = manifest
         .parent()
@@ -662,7 +761,7 @@ fn cmd_dev(opts: BuildOpts, port: u16) -> Result<(), String> {
         watch_roots.push(crates_dir);
     }
 
-    let ver_watch = Arc::clone(&version);
+    let bus_watch = Arc::clone(&bus);
     let opts_watch = opts.clone();
     let manifest_watch = manifest.clone();
     thread::spawn(move || {
@@ -674,7 +773,7 @@ fn cmd_dev(opts: BuildOpts, port: u16) -> Result<(), String> {
                 prev = cur;
                 match build_once(&opts_watch, &manifest_watch, true) {
                     Ok(_) => {
-                        ver_watch.fetch_add(1, Ordering::Relaxed);
+                        bus_watch.bump();
                     }
                     Err(e) => eprintln!("[lumen] rebuild error: {e}"),
                 }
@@ -688,8 +787,8 @@ fn cmd_dev(opts: BuildOpts, port: u16) -> Result<(), String> {
 
     for stream in listener.incoming().flatten() {
         let dist = dist_dir.clone();
-        let ver = Arc::clone(&version);
-        thread::spawn(move || handle_client(stream, &dist, &ver));
+        let bus_c = Arc::clone(&bus);
+        thread::spawn(move || handle_client(stream, &dist, &bus_c));
     }
     Ok(())
 }
@@ -738,12 +837,13 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_args(&s(&["build", "--example", "demo", "--release"])).unwrap(),
+            parse_args(&s(&["build", "--example", "demo", "--release", "--no-opt"])).unwrap(),
             Cmd::Build(BuildOpts {
                 example: Some("demo".into()),
                 manifest_path: None,
                 out_dir: None,
                 release: true,
+                no_opt: true,
             })
         );
         assert_eq!(
@@ -754,6 +854,7 @@ mod tests {
                     manifest_path: None,
                     out_dir: None,
                     release: false,
+                    no_opt: false,
                 },
                 port: 9090,
             }
@@ -780,12 +881,22 @@ mod tests {
             mime_type(Path::new("app.js")),
             "application/javascript; charset=utf-8"
         );
-        assert!(
-            inject_live_reload("<html><body><div id=\"app\"></div></body></html>")
-                .contains("/__lumen_version")
-        );
+        let injected = inject_live_reload("<html><body><div id=\"app\"></div></body></html>");
+        assert!(injected.contains("/__lumen_events"));
+        assert!(injected.contains("/__lumen_version"));
         assert!(safe_rel_path("/../secret").is_none());
         assert_eq!(safe_rel_path("/app.js"), Some(PathBuf::from("app.js")));
+    }
+
+    #[test]
+    fn reload_bus_wakes_waiter_on_bump() {
+        let bus = Arc::new(ReloadBus::new(1));
+        let bus_c = Arc::clone(&bus);
+        let handle = thread::spawn(move || bus_c.wait_change(1, Duration::from_secs(2)));
+        thread::sleep(Duration::from_millis(20));
+        let next = bus.bump();
+        assert_eq!(next, 2);
+        assert_eq!(handle.join().unwrap(), Some(2));
     }
 
     #[test]
