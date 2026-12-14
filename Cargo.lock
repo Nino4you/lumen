@@ -54,7 +54,6 @@ name = "lumen"
 version = "0.1.0"
 dependencies = [
  "lumen-core",
- "lumen-material",
  "lumen-router",
  "lumen-view",
  "lumen-web",
@@ -74,18 +73,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "lumen-material"
+name = "lumen-macros"
 version = "0.1.0"
-dependencies = [
- "lumen-core",
- "lumen-view",
-]
 
 [[package]]
 name = "lumen-router"
 version = "0.1.0"
 dependencies = [
  "lumen-core",
+ "lumen-view",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -95,6 +91,7 @@ name = "lumen-view"
 version = "0.1.0"
 dependencies = [
  "lumen-core",
+ "lumen-macros",
 ]
 
 [[package]]
@@ -102,7 +99,6 @@ name = "lumen-web"
 version = "0.1.0"
 dependencies = [
  "lumen-core",
- "lumen-material",
  "lumen-view",
  "wasm-bindgen",
  "web-sys",

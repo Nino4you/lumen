@@ -13,5 +13,4 @@ workspace = true
 lumen-core = { path = "../lumen-core", version = "0.1.0" }
 lumen-view = { path = "../lumen-view", version = "0.1.0" }
 lumen-router = { path = "../lumen-router", version = "0.1.0" }
-lumen-material = { path = "../lumen-material", version = "0.1.0" }
 lumen-web = { path = "../lumen-web", version = "0.1.0" }

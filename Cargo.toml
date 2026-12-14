@@ -2,9 +2,9 @@
 resolver = "2"
 members = [
     "crates/lumen-core",
+    "crates/lumen-macros",
     "crates/lumen-view",
     "crates/lumen-router",
-    "crates/lumen-material",
     "crates/lumen-web",
     "crates/lumen",
     "examples/demo",
