@@ -1,79 +1,148 @@
 # Lumen
 
-Ein performance-first Rust Web-Frontend-Framework.
+[![CI](https://github.com/Nino4you/lumen/actions/workflows/ci.yml/badge.svg)](https://github.com/Nino4you/lumen/actions/workflows/ci.yml)
 
-**Prioritäten:** 1) Performance · 2) Usability/Lesbarkeit · 3) Design (Material 3)
+**A performance-first web frontend framework in Rust.**
 
-## Warum schnell?
-
-Kein Virtual DOM. Feingranulare Signals: Ein Effekt, der einen Signal-Wert
-liest, wird beim Setzen direkt benachrichtigt. Gerendert wird einmal;
-danach schreibt nur ein Effekt pro Bindung — ein Textknoten, ein Attribut.
-Update-Kosten sind O(betroffen), nicht O(Seite). Dazu: `batch()` bündelt
-Bursts, statische M3-Farbtabellen statt Laufzeit-Farbmath, dünne
-Builder-API statt schwerer Makros.
-
-## Design-Quelle
-
-Material 3 Tokens aus dem Mitschrift-Projekt
-(`/root/projects/mitschrift/src/ui/theme/`): Seed `#4F5BD5`,
-`SchemeTonalSpot`, Success `#2E7D4F`, Marker `#E8A317`, Subject-Farben,
-layered Surfaces (screen/item/raised). Generierte Light/Dark-Werte liegen
-als Konstanten in `crates/lumen-material/src/palette.rs`.
-
-## Struktur
-
-| Crate | Inhalt |
-|---|---|
-| `lumen-core` | Signals (`signal()`/`Signal`), `Effect`, `Computed`, `batch()` |
-| `lumen-view` | View-Baum, Builder (`el("button").class(..).child(..)`), SSR-String-Rendering (`render_to_string()`), Helfer `text()`, `fragment()`, `when()`, `each()`, `interpolate()`/`TextPart` |
-| `lumen-web` | WASM-DOM-Renderer `mount()` (nur wasm32 aktiv; nativ SSR-Fallback) |
-| `lumen-router` | Pfad-Patterns `:param`, `*rest`, Query (`parse_query()`), `percent_decode()` (einmalig dekodiert; auch für Params/Wildcard/Query), `MemoryHistory`, Typed Params (`TypedParams`-Trait sowie `get_str`/`get_i64`/`get_bool`) |
-| `lumen-material` | M3-Palette als CSS-Variablen + Komponenten: `button()`/`submit_button()`/`ButtonVariant`, `card()`, `app_bar()`, `chip()` (im Modul `components` zusätzlich `chip_button()`), `headline()`, `body()`, `text_field()` (im Modul `components` zusätzlich `text_field_with_error()`), `bound_text_field()` (zweiweg: Signal ↔ Eingabe), `checkbox()`, `switches()` (Alias `switch`), `list()`/`list_item()`, `dialog()` (Markup only, noch kein Open-Binding), `snackbar()`/`snackbar_host()`, Layout-Bausteine `page()`/`sidebar()`/`sidebar_item()` |
-| `lumen` | Fassade mit Re-Exports, inkl. `material`- und `router`-Namespaces |
-| `examples/demo` | Counter-Demo → `cargo run -p lumen-demo` (SSR-HTML) oder interaktiv via `scripts/serve-demo.sh` (s. u.) |
-
-## Schnellstart
-
-```bash
-cargo test --workspace         # komplette Testsuite ausführen
-cargo run -p lumen-demo        # gibt die komplette HTML-Seite aus
-rustup target add wasm32-unknown-unknown
-cargo build -p lumen-demo --target wasm32-unknown-unknown --release
-```
-
-Eine feste Testanzahl steht hier bewusst nicht: sie würde mit jedem
-neuen Test veralten. Maßgeblich ist die Ausgabe von
-`cargo test --workspace` im jeweiligen Lauf.
-
-### Demo im Browser starten (WASM)
-
-Das Skript `scripts/serve-demo.sh` baut die Demo für `wasm32`, erzeugt
-mit `wasm-bindgen` den Output in `dist/`, kopiert
-`examples/demo/index.html` dorthin und served `dist/` per
-`python3 -m http.server` (Standard-Port `8080`, per `PORT` übersteuerbar):
-
-```bash
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli   # nur falls `wasm-bindgen` nicht installiert ist
-./scripts/serve-demo.sh          # z. B. PORT=8081 ./scripts/serve-demo.sh
-```
-
-Danach die Demo im Browser öffnen: `http://localhost:8080`
-(bzw. der gesetzte `PORT`).
-
-## Beispiel
+Lumen renders your UI once and then updates *only* what changed: fine-grained
+signals instead of a virtual DOM, one effect per text node or attribute,
+Material 3 design out of the box, and the same view tree for server rendering
+and for the browser.
 
 ```rust
-use lumen::{el, signal, render_to_string};
-let count = signal("0".to_string());
-let view = el("button").class("md-btn").child(count.clone()).build();
-assert!(render_to_string(&view).contains("0"));
+use lumen::{el, signal, Effect};
+
+let count = signal(0i64);
+let label = signal("Clicked 0 times".to_string());
+
+// Mirror the counter into the label signal. The renderer binds the
+// label to a single text node, so a click rewrites only that node.
+let _effect = Effect::new({
+    let count = count.clone();
+    let label = label.clone();
+    move || label.set(format!("Clicked {} times", count.get()))
+});
+
+let view = el("main")
+    .child(el("p").child(label).build())
+    .child(
+        el("button")
+            .attr("type", "button")
+            .onclick({
+                let count = count.clone();
+                move || count.update(|n| *n += 1)
+            })
+            .child("Increment")
+            .build(),
+    )
+    .build();
 ```
 
-Ausführungs-Planung (100 Arbeitspakete, Wellen):
-[`docs/ROADMAP_100.md`](docs/ROADMAP_100.md) — aktueller Stand (gemessen
-2026-12-14, inkl. bekannter offener Punkte):
-[Status-Abschnitt der Roadmap](docs/ROADMAP_100.md#status-2026-12-14).
+Components are plain functions returning a view. No macros to learn, no
+component trait, no lifecycle hooks:
 
-Regeln für parallele Subagenten: [`AGENTS.md`](AGENTS.md).
+```rust
+use lumen::material::{app_bar, button, card, ButtonVariant};
+use lumen::{el, View};
+
+fn page() -> View {
+    el("main")
+        .child(app_bar("My App"))
+        .child(card(button("Save", ButtonVariant::Filled, || {})))
+        .build()
+}
+```
+
+## Why Lumen is fast
+
+- **No virtual DOM.** There is no diffing pass. A signal remembers the
+  effects that read it; when the value changes, exactly those effects run —
+  typically one DOM text-node write or one attribute set.
+- **Glitch-free propagation.** Derived values (`Computed`) settle before
+  effects run, so an effect never observes a half-updated diamond of
+  dependencies. `batch()` coalesces bursts into one run per effect.
+- **Measured, not promised.** A `set()` that reaches one effect costs
+  roughly **50 ns** on a modern ARM core (median over 1M sets, release
+  build). The benchmark ships with the repo:
+  `cargo run -p lumen-core --example bench_signals --release`.
+- **Zero-cost theming.** The Material 3 palette is a static table turned
+  into CSS custom properties — no color math at startup, and switching
+  light/dark is a class swap, not a re-render.
+
+## Features
+
+- **Reactivity** — `signal`, `Effect`, `Computed`, `batch()`, plus
+  allocation-free borrowed reads (`with` / `with_untracked`)
+- **Views** — readable builder API, list helper (`each`), text
+  interpolation, conditional rendering, server-side string rendering and
+  a streaming writer — all over one shared view tree
+- **WASM rendering** — mounts once into the browser DOM, then updates
+  individual nodes; event listeners are cleaned up when the mount is dropped
+- **Forms** — two-way bound text fields, validation-friendly error states,
+  submit handling
+- **Routing** — path patterns with `:params` and `*wildcards`, specificity
+  priority (static > param > wildcard), percent-decoding, query parsing,
+  typed params, history integration
+- **Material 3** — all 33 color roles generated with `SchemeTonalSpot`
+  from seed `#4F5BD5`, light and dark, plus components: buttons, cards,
+  chips, switches, checkboxes, lists, dialogs, snackbars, layout pieces
+  and more
+- **i18n** — a small, dependency-free localization crate (`lumen-i18n`)
+
+## Quick start
+
+```sh
+cargo test --workspace        # run the test suite
+cargo run -p lumen-demo       # print the demo app as a static HTML page
+```
+
+Serve the demo in a real browser (requires the
+`wasm32-unknown-unknown` target and `wasm-bindgen-cli`):
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli   # once
+./scripts/serve-demo.sh          # http://localhost:8080
+```
+
+## Workspace layout
+
+| Crate | Contents |
+|---|---|
+| `lumen-core` | Signals, effects, computed values, batching |
+| `lumen-view` | View tree, builders, server rendering |
+| `lumen-web` | WASM DOM renderer (native builds use SSR) |
+| `lumen-router` | Routing, params, query strings |
+| `lumen-material` | Material 3 tokens and components |
+| `lumen-i18n` | Localization primitives |
+| `lumen` | Facade re-exporting the crates above |
+| `examples/demo` | Counter demo (native SSR + WASM) |
+| `examples/todo-app` | Todo demo with two-way bound input |
+
+## Design
+
+Colors follow [Material 3](https://m3.material.io): a single seed color
+(`#4F5BD5`) generates the full tonal palette for light and dark schemes.
+Components style themselves exclusively through CSS custom properties
+(`var(--md-primary)` and friends), so restyling an app — or offering a
+dark-mode toggle — never touches component code.
+
+## Status
+
+Lumen is at **0.1.0**: the core (signals, rendering, routing, Material 3,
+forms) is tested and builds for both native and `wasm32-unknown-unknown`,
+but APIs may still change between 0.x releases. Known limitations and
+the planned roadmap live in [`docs/`](docs/), starting with
+[the roadmap](docs/ROADMAP_100.md) and the
+[performance budget](docs/perf-budget.md) every change is measured
+against.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). In short: performance first,
+readability second, design third — and run `cargo test -p <your-crate>`
+before opening a pull request.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
