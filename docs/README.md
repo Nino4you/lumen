@@ -1,0 +1,18 @@
+# Lumen Documentation
+
+Lumen is a design-agnostic, performance-first Rust web frontend framework.
+There is no virtual DOM: each reactive text node or attribute binds a dedicated
+effect, and server-side rendering (SSR) and WebAssembly DOM mounting/hydration
+walk the same `View` tree.
+
+## Guides
+
+- [Tutorial](tutorial.md) — Counter, components, `for_each`, Context, `Resource`, Routing, Dev-Server
+- [Reactivity, Scope, Context & Resource](reactivity.md) — `Signal`, `Computed`, `Effect`, `Scope`, `provide_context`/`use_context`, `create_resource`
+- [Views, `view!` Macro & SSR](views.md) — `view!`, `class:`/`style:`, `NodeRef`, `show`, `for_each`, `suspense`, `error_boundary`, `portal`, SSR
+- [Routing & SPA UI](routing.md) — `Route`, `Router`, navigation guards, `link`, `nav_link`, `router_view`
+- [WASM, Hydration & Dev-Server](wasm-and-hydration.md) — `mount`, cursor `hydrate`, `NodeRef`, `Portal`, `scripts/dev_server.py`
+- [Internationalization (`lumen-i18n`)](i18n.md) — `Locale`, `I18n`, fallback lookup, `{name}` interpolation
+- [Performance Budget & Benchmarks](perf-budget.md) — Measured `--release` baselines, invariants, regression gates
+- [Local CI Checks](ci-local.md) — `fmt`, `clippy`, `test`, `wasm32` build checks
+- [Roadmap](ROADMAP.md) — Completed v2 milestones and 0.2+ plans
