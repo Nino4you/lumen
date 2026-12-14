@@ -17,8 +17,5 @@ lumen-core = { path = "../lumen-core", version = "0.1.0" }
 lumen-view = { path = "../lumen-view", version = "0.1.0" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Node", "Text", "HtmlInputElement", "HtmlTextAreaElement", "Event", "HtmlDialogElement"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Node", "Text", "CharacterData", "DomTokenList", "HtmlElement", "CssStyleDeclaration", "HtmlInputElement", "HtmlTextAreaElement", "HtmlSelectElement", "Event", "KeyboardEvent", "HtmlDialogElement"] }
 wasm-bindgen = "0.2"
-
-[dev-dependencies]
-lumen-material = { path = "../lumen-material", version = "0.1.0" }

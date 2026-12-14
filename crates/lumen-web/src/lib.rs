@@ -1,243 +1,1204 @@
-//! DOM renderer. Mounts a `View` once; afterwards only signal-bound
-//! text nodes and attributes are touched (one effect per binding).
-//! On native targets `mount` falls back to [`lumen_view::render_to_string`]
-//! so the same code path is testable without a browser.
+//! DOM renderer. Mounts or hydrates a `View` once inside a [`Scope`];
+//! afterwards only signal-bound text nodes, attributes, dynamic classes/styles,
+//! [`Show`](View::Show) regions, [`DynamicView`](View::DynamicView) outlets, and
+//! [`KeyedList`](View::KeyedList) rows are touched.
+//! On native targets `mount` and `hydrate` fall back to
+//! [`lumen_view::render_to_string`] so the same code path is testable without a browser.
 
-use lumen_core::Effect;
+use lumen_core::Scope;
+#[cfg(any(target_arch = "wasm32", test))]
+use lumen_core::{untrack, Effect, Signal};
 #[cfg(not(target_arch = "wasm32"))]
 use lumen_view::render_to_string;
 #[cfg(target_arch = "wasm32")]
 use lumen_view::AttrValue;
 use lumen_view::View;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
+use lumen_view::{DynamicText, DynamicView, Element, Key, KeyedListView, ShowView};
+#[cfg(any(target_arch = "wasm32", test))]
+use std::cell::RefCell;
+#[cfg(any(target_arch = "wasm32", test))]
+use std::collections::{HashMap, HashSet};
+#[cfg(any(target_arch = "wasm32", test))]
 use std::rc::Rc;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 
-/// Handles kept alive for the mounted tree's lifetime. Dropping the
-/// returned `Mount` disposes all bindings (effects stop) and, on
-/// wasm32, all listeners: each registration is removed before its
-/// closure is released, so no handler of this mount fires after drop
-/// (docs/wasm-events.md B+C). Page-lifetime listeners are expressed
-/// by forgetting/owning the `Mount` itself, never an individual
-/// closure.
+/// Handle kept alive for the mounted tree's lifetime. Dropping the
+/// returned `Mount` disposes its root [`Scope`], which stops all binding
+/// effects, child scopes, portals, and (on wasm32) removes every DOM event listener.
 pub struct Mount {
-    _effects: Vec<Effect>,
-    #[cfg(target_arch = "wasm32")]
-    _listeners: Vec<ListenerGuard>,
+    scope: Scope,
 }
 
-/// One DOM registration, owned by `Mount`. `Drop` removes the
-/// registration while `cb` is still alive; the closure field is
-/// released only after that, so a dropped closure can never be
-/// invoked by a surviving registration.
-#[cfg(target_arch = "wasm32")]
-struct ListenerGuard {
-    target: web_sys::Element,
-    event: &'static str,
-    // Unified `FnMut(Event)` signature: `click` ignores the event,
-    // `input`/`submit` need it (target value / `prevent_default`).
-    cb: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl Drop for ListenerGuard {
+impl Drop for Mount {
     fn drop(&mut self) {
-        // Best-effort, never panics during teardown/unwinding.
-        // Known edge (wasm-events §5): a handler dropping its own
-        // Mount mid-dispatch drops this closure on-stack; verify on
-        // wasm32 before relying on self-disposal.
-        let _ = self
-            .target
-            .remove_event_listener_with_callback(self.event, self.cb.as_ref().unchecked_ref());
+        self.scope.dispose();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn node_ref_element(nr: &lumen_view::NodeRef) -> Option<web_sys::Element> {
+    nr.get_raw()
+        .and_then(|any| any.downcast_ref::<web_sys::Element>().cloned())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn node_ref_focus(nr: &lumen_view::NodeRef) -> bool {
+    node_ref_element(nr)
+        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+        .map(|html| html.focus().is_ok())
+        .unwrap_or(false)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+trait DomBackend: Clone + 'static {
+    type Node: Clone + PartialEq;
+    fn create_text(&self, text: &str) -> Self::Node;
+    fn has_parent(&self, node: &Self::Node) -> bool;
+    fn next_sibling_is(&self, node: &Self::Node, expected: &Self::Node) -> bool;
+    fn insert_before_anchor(&self, anchor: &Self::Node, node: &Self::Node, ref_node: &Self::Node);
+    fn remove_node(&self, node: &Self::Node);
+    fn build_view(&self, view: &View, scope: Scope) -> Vec<Self::Node>;
+    fn mount_portal(&self, target: &str, child: &View, scope: Scope);
+    fn queue_mount(&self, cb: Rc<dyn Fn()>);
+    fn flush_mounts(&self);
+
+    // Hydration cursor helpers
+    fn first_child(&self, node: &Self::Node) -> Option<Self::Node>;
+    fn next_sibling(&self, node: &Self::Node) -> Option<Self::Node>;
+    fn is_element_tag(&self, node: &Self::Node, tag: &str) -> bool;
+    fn is_text_node(&self, node: &Self::Node) -> bool;
+    fn split_text_if_prefix(&self, node: &Self::Node, prefix: &str) -> bool;
+    fn insert_before_in_parent(
+        &self,
+        parent: &Self::Node,
+        new_node: &Self::Node,
+        ref_node: Option<&Self::Node>,
+    );
+    fn bind_existing_text_dyn(&self, node: &Self::Node, sig: Signal<String>, scope: Scope);
+    fn bind_existing_text_dt(&self, node: &Self::Node, dt: &DynamicText, scope: Scope);
+    fn hydrate_existing_element(&self, node: &Self::Node, el: &Element, scope: Scope);
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+struct RowMount<N> {
+    scope: Scope,
+    nodes: Vec<N>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn mount_show<B: DomBackend>(backend: &B, sv: &ShowView, scope: Scope) -> Vec<B::Node> {
+    let sv = sv.clone();
+    let backend = backend.clone();
+    let anchor = backend.create_text("");
+    let anchor_ref = anchor.clone();
+
+    struct ShowState<N> {
+        last_branch: Option<bool>,
+        branch_scope: Option<Scope>,
+        nodes: Vec<N>,
+    }
+
+    let state = Rc::new(RefCell::new(ShowState {
+        last_branch: None,
+        branch_scope: None,
+        nodes: Vec::new(),
+    }));
+    let state_eff = state.clone();
+
+    let _ = Effect::new_in(scope, move || {
+        let next = sv.eval_cond_tracked();
+        let (old_scope, old_nodes) = {
+            let mut st = state_eff.borrow_mut();
+            if st.last_branch == Some(next) {
+                return;
+            }
+            st.last_branch = Some(next);
+            (st.branch_scope.take(), std::mem::take(&mut st.nodes))
+        };
+
+        if let Some(sc) = old_scope {
+            sc.dispose();
+        }
+        for n in old_nodes {
+            backend.remove_node(&n);
+        }
+
+        let next_scope = scope.child();
+        let sub_view = next_scope.run(|| sv.build_branch(next));
+        let new_nodes = next_scope.run(|| backend.build_view(&sub_view, next_scope));
+
+        let attached = backend.has_parent(&anchor_ref);
+        if attached {
+            for n in &new_nodes {
+                backend.insert_before_anchor(&anchor_ref, n, &anchor_ref);
+            }
+            backend.flush_mounts();
+        }
+
+        let mut st = state_eff.borrow_mut();
+        st.branch_scope = Some(next_scope);
+        st.nodes = new_nodes;
+    });
+
+    let mut out = state.borrow().nodes.clone();
+    out.push(anchor);
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn mount_dynamic_view<B: DomBackend>(backend: &B, dv: &DynamicView, scope: Scope) -> Vec<B::Node> {
+    let dv = dv.clone();
+    let backend = backend.clone();
+    let anchor = backend.create_text("");
+    let anchor_ref = anchor.clone();
+
+    struct DynViewState<N> {
+        branch_scope: Option<Scope>,
+        nodes: Vec<N>,
+    }
+
+    let state = Rc::new(RefCell::new(DynViewState {
+        branch_scope: None,
+        nodes: Vec::new(),
+    }));
+    let state_eff = state.clone();
+
+    let _ = Effect::new_in(scope, move || {
+        let (old_scope, old_nodes) = {
+            let mut st = state_eff.borrow_mut();
+            (st.branch_scope.take(), std::mem::take(&mut st.nodes))
+        };
+
+        if let Some(sc) = old_scope {
+            sc.dispose();
+        }
+        for n in old_nodes {
+            backend.remove_node(&n);
+        }
+
+        let next_scope = scope.child();
+        let sub_view = next_scope.run(|| dv.build());
+        let new_nodes = next_scope.run(|| backend.build_view(&sub_view, next_scope));
+
+        if backend.has_parent(&anchor_ref) {
+            for n in &new_nodes {
+                backend.insert_before_anchor(&anchor_ref, n, &anchor_ref);
+            }
+            backend.flush_mounts();
+        }
+
+        let mut st = state_eff.borrow_mut();
+        st.branch_scope = Some(next_scope);
+        st.nodes = new_nodes;
+    });
+
+    let mut out = state.borrow().nodes.clone();
+    out.push(anchor);
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn mount_keyed_list<B: DomBackend>(backend: &B, kl: &KeyedListView, scope: Scope) -> Vec<B::Node> {
+    let kl = kl.clone();
+    let backend = backend.clone();
+    let anchor = backend.create_text("");
+    let anchor_ref = anchor.clone();
+
+    struct ListState<N> {
+        rows: HashMap<Key, RowMount<N>>,
+        order: Vec<Key>,
+    }
+
+    let state: Rc<RefCell<ListState<B::Node>>> = Rc::new(RefCell::new(ListState {
+        rows: HashMap::new(),
+        order: Vec::new(),
+    }));
+    let state_eff = state.clone();
+
+    let _ = Effect::new_in(scope, move || {
+        let snapshot = kl.snapshot_tracked();
+        let mut seen = HashSet::with_capacity(snapshot.len());
+        let mut old_rows = {
+            let mut st = state_eff.borrow_mut();
+            st.order.clear();
+            std::mem::take(&mut st.rows)
+        };
+
+        enum PendingRow<N> {
+            Existing(Key, RowMount<N>),
+            New(Key, lumen_view::KeyedRowBuilder),
+        }
+
+        let mut plan = Vec::with_capacity(snapshot.len());
+        for (k, builder) in snapshot {
+            if !seen.insert(k.clone()) {
+                debug_assert!(false, "keyed_list/for_each: duplicate key");
+                continue;
+            }
+            if let Some(existing) = old_rows.remove(&k) {
+                plan.push(PendingRow::Existing(k, existing));
+            } else {
+                plan.push(PendingRow::New(k, builder));
+            }
+        }
+
+        // Dispose deleted rows BEFORE removing their DOM nodes so active
+        // effects cannot touch detached nodes under `batch()`.
+        for (_, old) in old_rows {
+            old.scope.dispose();
+            for n in old.nodes {
+                backend.remove_node(&n);
+            }
+        }
+
+        let mounted = backend.has_parent(&anchor_ref);
+        let mut cursor = anchor_ref.clone();
+        let mut new_rows = HashMap::with_capacity(plan.len());
+        let mut new_order = Vec::with_capacity(plan.len());
+        new_order.resize_with(plan.len(), || Key::U64(0));
+        let mut any_new = false;
+
+        for (i, item) in plan.into_iter().enumerate().rev() {
+            let (k, row_mount) = match item {
+                PendingRow::Existing(k, existing) => {
+                    if mounted {
+                        let last_node = existing.nodes.last().expect("row always has >= 1 node");
+                        if !backend.next_sibling_is(last_node, &cursor) {
+                            for n in &existing.nodes {
+                                backend.insert_before_anchor(&anchor_ref, n, &cursor);
+                            }
+                        }
+                        cursor = existing.nodes[0].clone();
+                    }
+                    (k, existing)
+                }
+                PendingRow::New(k, builder) => {
+                    any_new = true;
+                    let row_scope = scope.child();
+                    let row_view = row_scope.run(builder);
+                    let mut nodes = row_scope.run(|| backend.build_view(&row_view, row_scope));
+                    if nodes.is_empty() {
+                        nodes.push(backend.create_text(""));
+                    }
+                    if mounted {
+                        for n in &nodes {
+                            backend.insert_before_anchor(&anchor_ref, n, &cursor);
+                        }
+                        cursor = nodes[0].clone();
+                    }
+                    (
+                        k,
+                        RowMount {
+                            scope: row_scope,
+                            nodes,
+                        },
+                    )
+                }
+            };
+            new_order[i] = k.clone();
+            new_rows.insert(k, row_mount);
+        }
+
+        let mut st = state_eff.borrow_mut();
+        st.rows = new_rows;
+        st.order = new_order;
+        drop(st);
+
+        if mounted && any_new {
+            backend.flush_mounts();
+        }
+    });
+
+    let st = state.borrow();
+    let mut out = Vec::with_capacity(st.order.len() + 1);
+    for k in &st.order {
+        if let Some(row) = st.rows.get(k) {
+            out.extend(row.nodes.iter().cloned());
+        }
+    }
+    out.push(anchor);
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn hydrate_static_text<B: DomBackend>(
+    backend: &B,
+    s: &str,
+    parent: &B::Node,
+    cursor: &mut Option<B::Node>,
+) -> Vec<B::Node> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    if let Some(cur) = cursor.as_ref().filter(|n| backend.is_text_node(n)).cloned() {
+        let _ = backend.split_text_if_prefix(&cur, s);
+        *cursor = backend.next_sibling(&cur);
+        vec![cur]
+    } else {
+        let t = backend.create_text(s);
+        backend.insert_before_in_parent(parent, &t, cursor.as_ref());
+        vec![t]
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn hydrate_show<B: DomBackend>(
+    backend: &B,
+    sv: &ShowView,
+    parent: &B::Node,
+    cursor: &mut Option<B::Node>,
+    scope: Scope,
+) -> Vec<B::Node> {
+    let sv = sv.clone();
+    let backend = backend.clone();
+    let branch = untrack(|| sv.eval_cond_tracked());
+    let init_scope = scope.child();
+    let sub_view = init_scope.run(|| sv.build_branch(branch));
+    let init_nodes =
+        init_scope.run(|| hydrate_view(&backend, &sub_view, parent, cursor, init_scope));
+    let anchor = backend.create_text("");
+    backend.insert_before_in_parent(parent, &anchor, cursor.as_ref());
+    let anchor_ref = anchor.clone();
+
+    struct ShowState<N> {
+        last_branch: Option<bool>,
+        branch_scope: Option<Scope>,
+        nodes: Vec<N>,
+    }
+
+    let state = Rc::new(RefCell::new(ShowState {
+        last_branch: Some(branch),
+        branch_scope: Some(init_scope),
+        nodes: init_nodes.clone(),
+    }));
+    let state_eff = state.clone();
+
+    let _ = Effect::new_in(scope, move || {
+        let next = sv.eval_cond_tracked();
+        let (old_scope, old_nodes) = {
+            let mut st = state_eff.borrow_mut();
+            if st.last_branch == Some(next) {
+                return;
+            }
+            st.last_branch = Some(next);
+            (st.branch_scope.take(), std::mem::take(&mut st.nodes))
+        };
+
+        if let Some(sc) = old_scope {
+            sc.dispose();
+        }
+        for n in old_nodes {
+            backend.remove_node(&n);
+        }
+
+        let next_scope = scope.child();
+        let sub_view = next_scope.run(|| sv.build_branch(next));
+        let new_nodes = next_scope.run(|| backend.build_view(&sub_view, next_scope));
+
+        if backend.has_parent(&anchor_ref) {
+            for n in &new_nodes {
+                backend.insert_before_anchor(&anchor_ref, n, &anchor_ref);
+            }
+            backend.flush_mounts();
+        }
+
+        let mut st = state_eff.borrow_mut();
+        st.branch_scope = Some(next_scope);
+        st.nodes = new_nodes;
+    });
+
+    let mut out = init_nodes;
+    out.push(anchor);
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn hydrate_dynamic_view<B: DomBackend>(
+    backend: &B,
+    dv: &DynamicView,
+    parent: &B::Node,
+    cursor: &mut Option<B::Node>,
+    scope: Scope,
+) -> Vec<B::Node> {
+    let dv = dv.clone();
+    let backend = backend.clone();
+    let anchor = backend.create_text("");
+    let anchor_ref = anchor.clone();
+
+    struct DynViewState<N> {
+        branch_scope: Option<Scope>,
+        nodes: Vec<N>,
+    }
+
+    let state = Rc::new(RefCell::new(DynViewState {
+        branch_scope: None,
+        nodes: Vec::new(),
+    }));
+    let state_eff = state.clone();
+    let hydrate_cursor: Rc<RefCell<Option<(B::Node, Option<B::Node>)>>> =
+        Rc::new(RefCell::new(Some((parent.clone(), cursor.take()))));
+    let hydrate_cursor_eff = hydrate_cursor.clone();
+
+    let _ = Effect::new_in(scope, move || {
+        let first_init = hydrate_cursor_eff.borrow_mut().take();
+        if let Some((init_parent, mut init_cur)) = first_init {
+            let next_scope = scope.child();
+            let sub_view = next_scope.run(|| dv.build());
+            let new_nodes = next_scope
+                .run(|| hydrate_view(&backend, &sub_view, &init_parent, &mut init_cur, next_scope));
+            backend.insert_before_in_parent(&init_parent, &anchor_ref, init_cur.as_ref());
+            let mut st = state_eff.borrow_mut();
+            st.branch_scope = Some(next_scope);
+            st.nodes = new_nodes;
+            *hydrate_cursor_eff.borrow_mut() = Some((init_parent, init_cur));
+            return;
+        }
+
+        let (old_scope, old_nodes) = {
+            let mut st = state_eff.borrow_mut();
+            (st.branch_scope.take(), std::mem::take(&mut st.nodes))
+        };
+        if let Some(sc) = old_scope {
+            sc.dispose();
+        }
+        for n in old_nodes {
+            backend.remove_node(&n);
+        }
+
+        let next_scope = scope.child();
+        let sub_view = next_scope.run(|| dv.build());
+        let new_nodes = next_scope.run(|| backend.build_view(&sub_view, next_scope));
+        if backend.has_parent(&anchor_ref) {
+            for n in &new_nodes {
+                backend.insert_before_anchor(&anchor_ref, n, &anchor_ref);
+            }
+            backend.flush_mounts();
+        }
+
+        let mut st = state_eff.borrow_mut();
+        st.branch_scope = Some(next_scope);
+        st.nodes = new_nodes;
+    });
+
+    if let Some((_, updated_cur)) = hydrate_cursor.borrow_mut().take() {
+        *cursor = updated_cur;
+    }
+
+    let mut out = state.borrow().nodes.clone();
+    out.push(anchor);
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn hydrate_keyed_list<B: DomBackend>(
+    backend: &B,
+    kl: &KeyedListView,
+    parent: &B::Node,
+    cursor: &mut Option<B::Node>,
+    scope: Scope,
+) -> Vec<B::Node> {
+    let kl = kl.clone();
+    let backend = backend.clone();
+    let anchor = backend.create_text("");
+    let anchor_ref = anchor.clone();
+
+    struct ListState<N> {
+        rows: HashMap<Key, RowMount<N>>,
+        order: Vec<Key>,
+    }
+
+    let state: Rc<RefCell<ListState<B::Node>>> = Rc::new(RefCell::new(ListState {
+        rows: HashMap::new(),
+        order: Vec::new(),
+    }));
+    let state_eff = state.clone();
+    let hydrate_cursor: Rc<RefCell<Option<(B::Node, Option<B::Node>)>>> =
+        Rc::new(RefCell::new(Some((parent.clone(), cursor.take()))));
+    let hydrate_cursor_eff = hydrate_cursor.clone();
+
+    let _ = Effect::new_in(scope, move || {
+        let first_init = hydrate_cursor_eff.borrow_mut().take();
+        if let Some((init_parent, mut init_cur)) = first_init {
+            let snapshot = kl.snapshot_tracked();
+            let mut seen = HashSet::with_capacity(snapshot.len());
+            let mut new_rows = HashMap::with_capacity(snapshot.len());
+            let mut new_order = Vec::with_capacity(snapshot.len());
+            for (k, builder) in snapshot {
+                if !seen.insert(k.clone()) {
+                    debug_assert!(false, "keyed_list/for_each: duplicate key");
+                    continue;
+                }
+                let row_scope = scope.child();
+                let row_view = row_scope.run(builder);
+                let mut nodes = row_scope.run(|| {
+                    hydrate_view(&backend, &row_view, &init_parent, &mut init_cur, row_scope)
+                });
+                if nodes.is_empty() {
+                    let placeholder = backend.create_text("");
+                    backend.insert_before_in_parent(&init_parent, &placeholder, init_cur.as_ref());
+                    nodes.push(placeholder);
+                }
+                new_order.push(k.clone());
+                new_rows.insert(
+                    k,
+                    RowMount {
+                        scope: row_scope,
+                        nodes,
+                    },
+                );
+            }
+            backend.insert_before_in_parent(&init_parent, &anchor_ref, init_cur.as_ref());
+            let mut st = state_eff.borrow_mut();
+            st.rows = new_rows;
+            st.order = new_order;
+            *hydrate_cursor_eff.borrow_mut() = Some((init_parent, init_cur));
+            return;
+        }
+
+        let snapshot = kl.snapshot_tracked();
+        let mut seen = HashSet::with_capacity(snapshot.len());
+        let mut old_rows = {
+            let mut st = state_eff.borrow_mut();
+            st.order.clear();
+            std::mem::take(&mut st.rows)
+        };
+
+        enum PendingRow<N> {
+            Existing(Key, RowMount<N>),
+            New(Key, lumen_view::KeyedRowBuilder),
+        }
+
+        let mut plan = Vec::with_capacity(snapshot.len());
+        for (k, builder) in snapshot {
+            if !seen.insert(k.clone()) {
+                debug_assert!(false, "keyed_list/for_each: duplicate key");
+                continue;
+            }
+            if let Some(existing) = old_rows.remove(&k) {
+                plan.push(PendingRow::Existing(k, existing));
+            } else {
+                plan.push(PendingRow::New(k, builder));
+            }
+        }
+
+        for (_, old) in old_rows {
+            old.scope.dispose();
+            for n in old.nodes {
+                backend.remove_node(&n);
+            }
+        }
+
+        let mounted = backend.has_parent(&anchor_ref);
+        let mut list_cur = anchor_ref.clone();
+        let mut new_rows = HashMap::with_capacity(plan.len());
+        let mut new_order = Vec::with_capacity(plan.len());
+        new_order.resize_with(plan.len(), || Key::U64(0));
+        let mut any_new = false;
+
+        for (i, item) in plan.into_iter().enumerate().rev() {
+            let (k, row_mount) = match item {
+                PendingRow::Existing(k, existing) => {
+                    if mounted {
+                        let last_node = existing.nodes.last().expect("row always has >= 1 node");
+                        if !backend.next_sibling_is(last_node, &list_cur) {
+                            for n in &existing.nodes {
+                                backend.insert_before_anchor(&anchor_ref, n, &list_cur);
+                            }
+                        }
+                        list_cur = existing.nodes[0].clone();
+                    }
+                    (k, existing)
+                }
+                PendingRow::New(k, builder) => {
+                    any_new = true;
+                    let row_scope = scope.child();
+                    let row_view = row_scope.run(builder);
+                    let mut nodes = row_scope.run(|| backend.build_view(&row_view, row_scope));
+                    if nodes.is_empty() {
+                        nodes.push(backend.create_text(""));
+                    }
+                    if mounted {
+                        for n in &nodes {
+                            backend.insert_before_anchor(&anchor_ref, n, &list_cur);
+                        }
+                        list_cur = nodes[0].clone();
+                    }
+                    (
+                        k,
+                        RowMount {
+                            scope: row_scope,
+                            nodes,
+                        },
+                    )
+                }
+            };
+            new_order[i] = k.clone();
+            new_rows.insert(k, row_mount);
+        }
+
+        let mut st = state_eff.borrow_mut();
+        st.rows = new_rows;
+        st.order = new_order;
+        drop(st);
+
+        if mounted && any_new {
+            backend.flush_mounts();
+        }
+    });
+
+    if let Some((_, updated_cur)) = hydrate_cursor.borrow_mut().take() {
+        *cursor = updated_cur;
+    }
+
+    let st = state.borrow();
+    let mut out = Vec::with_capacity(st.order.len() + 1);
+    for k in &st.order {
+        if let Some(row) = st.rows.get(k) {
+            out.extend(row.nodes.iter().cloned());
+        }
+    }
+    out.push(anchor);
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn hydrate_view<B: DomBackend>(
+    backend: &B,
+    view: &View,
+    parent: &B::Node,
+    cursor: &mut Option<B::Node>,
+    scope: Scope,
+) -> Vec<B::Node> {
+    match view {
+        View::Empty => Vec::new(),
+        View::Text(s) => hydrate_static_text(backend, s, parent, cursor),
+        View::StaticText(s) => hydrate_static_text(backend, s, parent, cursor),
+        View::Dynamic(sig) => {
+            if let Some(cur) = cursor.as_ref().filter(|n| backend.is_text_node(n)).cloned() {
+                *cursor = backend.next_sibling(&cur);
+                backend.bind_existing_text_dyn(&cur, *sig, scope);
+                vec![cur]
+            } else {
+                let nodes = backend.build_view(view, scope);
+                for n in &nodes {
+                    backend.insert_before_in_parent(parent, n, cursor.as_ref());
+                }
+                nodes
+            }
+        }
+        View::DynamicText(dt) => {
+            if let Some(cur) = cursor.as_ref().filter(|n| backend.is_text_node(n)).cloned() {
+                *cursor = backend.next_sibling(&cur);
+                backend.bind_existing_text_dt(&cur, dt, scope);
+                vec![cur]
+            } else {
+                let nodes = backend.build_view(view, scope);
+                for n in &nodes {
+                    backend.insert_before_in_parent(parent, n, cursor.as_ref());
+                }
+                nodes
+            }
+        }
+        View::Fragment(cs) => {
+            let mut out = Vec::new();
+            for c in cs {
+                out.extend(hydrate_view(backend, c, parent, cursor, scope));
+            }
+            out
+        }
+        View::Portal { target, child } => {
+            backend.mount_portal(target, child, scope);
+            Vec::new()
+        }
+        View::Element(e) => {
+            if let Some(cur) = cursor
+                .as_ref()
+                .filter(|n| backend.is_element_tag(n, &e.tag))
+                .cloned()
+            {
+                *cursor = backend.next_sibling(&cur);
+                backend.hydrate_existing_element(&cur, e, scope);
+                if !e.children.is_empty() {
+                    let mut child_cursor = backend.first_child(&cur);
+                    for ch in &e.children {
+                        let _ = hydrate_view(backend, ch, &cur, &mut child_cursor, scope);
+                    }
+                }
+                vec![cur]
+            } else {
+                let nodes = backend.build_view(view, scope);
+                for n in &nodes {
+                    backend.insert_before_in_parent(parent, n, cursor.as_ref());
+                }
+                nodes
+            }
+        }
+        View::Show(sv) => hydrate_show(backend, sv, parent, cursor, scope),
+        View::DynamicView(dv) => hydrate_dynamic_view(backend, dv, parent, cursor, scope),
+        View::KeyedList(kl) => hydrate_keyed_list(backend, kl, parent, cursor, scope),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+struct WebDom {
+    doc: web_sys::Document,
+    post_mounts: Rc<RefCell<Vec<Rc<dyn Fn()>>>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl DomBackend for WebDom {
+    type Node = web_sys::Node;
+
+    fn create_text(&self, text: &str) -> Self::Node {
+        self.doc.create_text_node(text).into()
+    }
+
+    fn has_parent(&self, node: &Self::Node) -> bool {
+        node.parent_node().is_some()
+    }
+
+    fn next_sibling_is(&self, node: &Self::Node, expected: &Self::Node) -> bool {
+        node.next_sibling().as_ref() == Some(expected)
+    }
+
+    fn insert_before_anchor(&self, anchor: &Self::Node, node: &Self::Node, ref_node: &Self::Node) {
+        if let Some(parent) = anchor.parent_node() {
+            let _ = parent.insert_before(node, Some(ref_node));
+        }
+    }
+
+    fn remove_node(&self, node: &Self::Node) {
+        if let Some(parent) = node.parent_node() {
+            let _ = parent.remove_child(node);
+        }
+    }
+
+    fn build_view(&self, view: &View, scope: Scope) -> Vec<Self::Node> {
+        build_web(view, self, scope)
+    }
+
+    fn mount_portal(&self, target: &str, child: &View, scope: Scope) {
+        let target_el = self
+            .doc
+            .query_selector(target)
+            .ok()
+            .flatten()
+            .or_else(|| self.doc.body().map(Into::into));
+        let Some(target_el) = target_el else {
+            return;
+        };
+        let portal_scope = scope.child();
+        let nodes = portal_scope.run(|| build_web(child, self, portal_scope));
+        for n in &nodes {
+            let _ = target_el.append_child(n);
+        }
+        self.flush_mounts();
+        scope.on_cleanup(move || {
+            portal_scope.dispose();
+            for n in nodes {
+                if let Some(p) = n.parent_node() {
+                    let _ = p.remove_child(&n);
+                }
+            }
+        });
+    }
+
+    fn queue_mount(&self, cb: Rc<dyn Fn()>) {
+        self.post_mounts.borrow_mut().push(cb);
+    }
+
+    fn flush_mounts(&self) {
+        let cbs = std::mem::take(&mut *self.post_mounts.borrow_mut());
+        for cb in cbs {
+            cb();
+        }
+    }
+
+    fn first_child(&self, node: &Self::Node) -> Option<Self::Node> {
+        node.first_child()
+    }
+
+    fn next_sibling(&self, node: &Self::Node) -> Option<Self::Node> {
+        node.next_sibling()
+    }
+
+    fn is_element_tag(&self, node: &Self::Node, tag: &str) -> bool {
+        node.dyn_ref::<web_sys::Element>()
+            .is_some_and(|el| el.tag_name().eq_ignore_ascii_case(tag))
+    }
+
+    fn is_text_node(&self, node: &Self::Node) -> bool {
+        node.node_type() == web_sys::Node::TEXT_NODE
+    }
+
+    fn split_text_if_prefix(&self, node: &Self::Node, prefix: &str) -> bool {
+        let Some(text) = node.dyn_ref::<web_sys::Text>() else {
+            return false;
+        };
+        let data = text.data();
+        if data.len() > prefix.len() && data.starts_with(prefix) {
+            let utf16_offset = prefix.encode_utf16().count() as u32;
+            let _ = text.split_text(utf16_offset);
+            return true;
+        }
+        false
+    }
+
+    fn insert_before_in_parent(
+        &self,
+        parent: &Self::Node,
+        new_node: &Self::Node,
+        ref_node: Option<&Self::Node>,
+    ) {
+        let _ = parent.insert_before(new_node, ref_node);
+    }
+
+    fn bind_existing_text_dyn(&self, node: &Self::Node, sig: Signal<String>, scope: Scope) {
+        if let Some(text) = node.dyn_ref::<web_sys::Text>().cloned() {
+            let _ = Effect::new_in(scope, move || {
+                sig.with(|s| {
+                    if text.data() != *s {
+                        text.set_data(s);
+                    }
+                });
+            });
+        }
+    }
+
+    fn bind_existing_text_dt(&self, node: &Self::Node, dt: &DynamicText, scope: Scope) {
+        if let Some(text) = node.dyn_ref::<web_sys::Text>().cloned() {
+            let dt = dt.clone();
+            let mut buf = String::new();
+            let _ = Effect::new_in(scope, move || {
+                buf.clear();
+                dt.fmt_tracked(&mut buf);
+                if text.data() != buf {
+                    text.set_data(&buf);
+                }
+            });
+        }
+    }
+
+    fn hydrate_existing_element(&self, node: &Self::Node, e: &Element, scope: Scope) {
+        if let Some(el) = node.dyn_ref::<web_sys::Element>() {
+            wire_element_bindings(self, el, e, scope, false);
+        }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 fn add_listener(
+    scope: Scope,
     el: &web_sys::Element,
     event: &'static str,
     cb: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
-    listeners: &mut Vec<ListenerGuard>,
 ) {
     let _ = el.add_event_listener_with_callback(event, cb.as_ref().unchecked_ref());
-    listeners.push(ListenerGuard {
-        target: el.clone(),
-        event,
-        cb,
+    let target = el.clone();
+    scope.on_cleanup(move || {
+        let _ = target.remove_event_listener_with_callback(event, cb.as_ref().unchecked_ref());
+        drop(cb);
     });
 }
 
 #[cfg(target_arch = "wasm32")]
 pub fn mount(view: &View, container: &web_sys::Element) -> Mount {
     let doc = web_sys::window().unwrap().document().unwrap();
-    let mut effects = Vec::new();
-    let mut listeners = Vec::new();
-    let nodes = build(view, &doc, &mut effects, &mut listeners);
+    let backend = WebDom {
+        doc,
+        post_mounts: Rc::new(RefCell::new(Vec::new())),
+    };
+    let scope = Scope::new();
+    let nodes = scope.run(|| build_web(view, &backend, scope));
     for n in nodes {
         let _ = container.append_child(&n);
     }
-    Mount {
-        _effects: effects,
-        _listeners: listeners,
-    }
+    backend.flush_mounts();
+    Mount { scope }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn mount(view: &View, _container: &str) -> Mount {
+pub fn mount(view: &View, _container_selector: &str) -> Mount {
     // Native fallback: render to string (SSR/tests). The string is
     // discarded here; callers needing it use `render_to_string`.
     let _ = render_to_string(view);
     Mount {
-        _effects: Vec::new(),
+        scope: Scope::new(),
+    }
+}
+
+/// Hydrate existing SSR DOM inside `container`, attaching fine-grained effects,
+/// listeners, `NodeRef`s, and `on_mount` hooks without recreating matching nodes.
+#[cfg(target_arch = "wasm32")]
+pub fn hydrate(view: &View, container: &web_sys::Element) -> Mount {
+    let doc = web_sys::window().unwrap().document().unwrap();
+    let backend = WebDom {
+        doc,
+        post_mounts: Rc::new(RefCell::new(Vec::new())),
+    };
+    let scope = Scope::new();
+    let parent: web_sys::Node = container.clone().into();
+    let mut cursor = parent.first_child();
+    scope.run(|| {
+        let _ = hydrate_view(&backend, view, &parent, &mut cursor, scope);
+    });
+    backend.flush_mounts();
+    Mount { scope }
+}
+
+/// Native fallback for [`hydrate`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn hydrate(view: &View, _container_selector: &str) -> Mount {
+    let _ = render_to_string(view);
+    Mount {
+        scope: Scope::new(),
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn build(
-    view: &View,
-    doc: &web_sys::Document,
-    effects: &mut Vec<Effect>,
-    listeners: &mut Vec<ListenerGuard>,
-) -> Vec<web_sys::Node> {
+fn read_target_value(ev: &web_sys::Event) -> Option<String> {
+    let target = ev.target()?;
+    if let Some(input) = target.dyn_ref::<web_sys::HtmlInputElement>() {
+        Some(input.value())
+    } else if let Some(area) = target.dyn_ref::<web_sys::HtmlTextAreaElement>() {
+        Some(area.value())
+    } else {
+        target
+            .dyn_ref::<web_sys::HtmlSelectElement>()
+            .map(web_sys::HtmlSelectElement::value)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn wire_element_bindings(
+    backend: &WebDom,
+    el: &web_sys::Element,
+    e: &Element,
+    scope: Scope,
+    set_static_attrs: bool,
+) {
+    let mut is_spa_link = el.has_attribute("data-lumen-link");
+    for (name, value) in &e.attrs {
+        if name == "data-lumen-link" {
+            is_spa_link = true;
+        }
+        match value {
+            AttrValue::Static(s) => {
+                if set_static_attrs {
+                    let _ = el.set_attribute(name, s);
+                }
+            }
+            AttrValue::StaticStr(s) => {
+                if set_static_attrs {
+                    let _ = el.set_attribute(name, s);
+                }
+            }
+            AttrValue::BoundBool(sig) => {
+                let sig = *sig;
+                if e.tag == "dialog" && name == "open" {
+                    let el2 = el.clone();
+                    let _ = Effect::new_in(scope, move || {
+                        let is_open = sig.get();
+                        if let Some(dlg) = el2.dyn_ref::<web_sys::HtmlDialogElement>() {
+                            if is_open {
+                                if !dlg.open() {
+                                    let _ = dlg.show_modal();
+                                }
+                            } else if dlg.open() {
+                                dlg.close();
+                            }
+                        }
+                    });
+                } else {
+                    let el2 = el.clone();
+                    let name = name.clone();
+                    let _ = Effect::new_in(scope, move || {
+                        if sig.get() {
+                            let _ = el2.set_attribute(&name, "");
+                        } else {
+                            let _ = el2.remove_attribute(&name);
+                        }
+                    });
+                }
+            }
+            AttrValue::Bound(sig) => {
+                let sig = *sig;
+                let el2 = el.clone();
+                let name = name.clone();
+                let _ = Effect::new_in(scope, move || {
+                    sig.with(|v| {
+                        let _ = el2.set_attribute(&name, v);
+                        if name.as_str() == "value" {
+                            if let Some(input) = el2.dyn_ref::<web_sys::HtmlInputElement>() {
+                                if input.value() != *v {
+                                    input.set_value(v);
+                                }
+                            } else if let Some(area) = el2.dyn_ref::<web_sys::HtmlTextAreaElement>()
+                            {
+                                if area.value() != *v {
+                                    area.set_value(v);
+                                }
+                            } else if let Some(sel) = el2.dyn_ref::<web_sys::HtmlSelectElement>() {
+                                if sel.value() != *v {
+                                    sel.set_value(v);
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+        }
+    }
+
+    for (cls, cond) in &e.dyn_classes {
+        let cls = cls.clone();
+        let cond = cond.clone();
+        let class_list = el.class_list();
+        let _ = Effect::new_in(scope, move || {
+            let active = cond();
+            let _ = class_list.toggle_with_force(&cls, active);
+        });
+    }
+
+    if !e.dyn_styles.is_empty() {
+        if let Some(html_el) = el.dyn_ref::<web_sys::HtmlElement>() {
+            let style = html_el.style();
+            for (prop, val_fn) in &e.dyn_styles {
+                let prop = prop.clone();
+                let val_fn = val_fn.clone();
+                let st = style.clone();
+                let _ = Effect::new_in(scope, move || {
+                    let v = val_fn();
+                    if v.is_empty() {
+                        let _ = st.remove_property(&prop);
+                    } else {
+                        let _ = st.set_property(&prop, &v);
+                    }
+                });
+            }
+        }
+    }
+
+    if let Some(nr) = &e.node_ref {
+        nr.set_raw(Rc::new(el.clone()));
+        let nr_drop = nr.clone();
+        scope.on_cleanup(move || nr_drop.clear());
+    }
+    if let Some(cb) = &e.on_mount {
+        backend.queue_mount(cb.clone());
+    }
+
+    if let Some(handler) = &e.on_click {
+        let h = handler.clone();
+        let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
+            if is_spa_link {
+                ev.prevent_default();
+            }
+            h();
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        add_listener(scope, el, "click", cb);
+    }
+    if let Some(handler) = &e.on_input {
+        let h = handler.clone();
+        let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
+            if let Some(val) = read_target_value(&ev) {
+                h(val);
+            }
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        add_listener(scope, el, "input", cb);
+    }
+    if let Some(handler) = &e.on_submit {
+        let h = handler.clone();
+        let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
+            ev.prevent_default();
+            h();
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        add_listener(scope, el, "submit", cb);
+    }
+    if let Some(handler) = &e.on_change {
+        let h = handler.clone();
+        let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
+            if let Some(val) = read_target_value(&ev) {
+                h(val);
+            }
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        add_listener(scope, el, "change", cb);
+    }
+    if let Some(handler) = &e.on_keydown {
+        let h = handler.clone();
+        let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
+            if let Some(ke) = ev.dyn_ref::<web_sys::KeyboardEvent>() {
+                h(ke.key());
+            }
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        add_listener(scope, el, "keydown", cb);
+    }
+    if let Some(handler) = &e.on_blur {
+        let h = handler.clone();
+        let cb = wasm_bindgen::closure::Closure::wrap(
+            Box::new(move |_ev: web_sys::Event| h()) as Box<dyn FnMut(web_sys::Event)>
+        );
+        add_listener(scope, el, "blur", cb);
+    }
+    if let Some(handler) = &e.on_focus {
+        let h = handler.clone();
+        let cb = wasm_bindgen::closure::Closure::wrap(
+            Box::new(move |_ev: web_sys::Event| h()) as Box<dyn FnMut(web_sys::Event)>
+        );
+        add_listener(scope, el, "focus", cb);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<web_sys::Node> {
+    let doc = &backend.doc;
     match view {
         View::Empty => vec![],
         View::Text(s) => vec![doc.create_text_node(s).into()],
+        View::StaticText(s) => vec![doc.create_text_node(s).into()],
         View::Dynamic(sig) => {
-            let node = doc.create_text_node(&sig.get_untracked());
+            let sig = *sig;
+            let node = doc.create_text_node("");
             let text = node.clone();
-            effects.push(Effect::new({
-                let sig = sig.clone();
-                move || {
-                    text.set_data(&sig.get());
-                }
-            }));
+            let _ = Effect::new_in(scope, move || {
+                sig.with(|s| text.set_data(s));
+            });
             vec![node.into()]
+        }
+        View::DynamicText(dt) => {
+            let dt = dt.clone();
+            let node = doc.create_text_node("");
+            let text = node.clone();
+            let mut buf = String::new();
+            let _ = Effect::new_in(scope, move || {
+                buf.clear();
+                dt.fmt_tracked(&mut buf);
+                text.set_data(&buf);
+            });
+            vec![node.into()]
+        }
+        View::DynamicView(dv) => mount_dynamic_view(backend, dv, scope),
+        View::Show(sv) => mount_show(backend, sv, scope),
+        View::KeyedList(kl) => mount_keyed_list(backend, kl, scope),
+        View::Portal { target, child } => {
+            backend.mount_portal(target, child, scope);
+            vec![]
         }
         View::Fragment(children) => {
             let mut nodes = Vec::new();
             for c in children {
-                nodes.extend(build(c, doc, effects, listeners));
+                nodes.extend(build_web(c, backend, scope));
             }
             nodes
         }
         View::Element(e) => {
             let el = doc.create_element(&e.tag).unwrap();
-            for (name, value) in &e.attrs {
-                match value {
-                    AttrValue::Static(s) => {
-                        let _ = el.set_attribute(name, s);
-                    }
-                    AttrValue::BoundBool(sig) => {
-                        if e.tag == "dialog" && name == "open" {
-                            // Modal sync only: never set/remove the
-                            // `open` attribute — that would show a
-                            // non-modal dialog (docs/dialog.md §5.1).
-                            // Effect runs immediately at mount.
-                            let el2 = el.clone();
-                            effects.push(Effect::new({
-                                let sig = sig.clone();
-                                move || {
-                                    let is_open = sig.get();
-                                    if let Some(dlg) = el2.dyn_ref::<web_sys::HtmlDialogElement>() {
-                                        if is_open {
-                                            if !dlg.open() {
-                                                let _ = dlg.show_modal();
-                                            }
-                                        } else if dlg.open() {
-                                            dlg.close();
-                                        }
-                                    }
-                                }
-                            }));
-                        } else {
-                            if sig.get_untracked() {
-                                let _ = el.set_attribute(name, "");
-                            } else {
-                                let _ = el.remove_attribute(name);
-                            }
-                            let el2 = el.clone();
-                            let name = name.clone();
-                            effects.push(Effect::new({
-                                let sig = sig.clone();
-                                move || {
-                                    if sig.get() {
-                                        let _ = el2.set_attribute(&name, "");
-                                    } else {
-                                        let _ = el2.remove_attribute(&name);
-                                    }
-                                }
-                            }));
-                        }
-                    }
-                    AttrValue::Bound(sig) => {
-                        let _ = el.set_attribute(name, &sig.get_untracked());
-                        let el2 = el.clone();
-                        let name = name.clone();
-                        effects.push(Effect::new({
-                            let sig = sig.clone();
-                            move || {
-                                let v = sig.get();
-                                let _ = el2.set_attribute(&name, &v);
-                                // Also sync the value *property* (the
-                                // attribute alone is only the default
-                                // once dirty), guarded so an identical
-                                // echo never moves the caret.
-                                if name.as_str() == "value" {
-                                    if let Some(input) = el2.dyn_ref::<web_sys::HtmlInputElement>()
-                                    {
-                                        if input.value() != v {
-                                            input.set_value(&v);
-                                        }
-                                    } else if let Some(area) =
-                                        el2.dyn_ref::<web_sys::HtmlTextAreaElement>()
-                                    {
-                                        if area.value() != v {
-                                            area.set_value(&v);
-                                        }
-                                    }
-                                }
-                            }
-                        }));
-                    }
-                }
-            }
-            if let Some(handler) = &e.on_click {
-                let h: Rc<dyn Fn()> = handler.clone();
-                let cb = wasm_bindgen::closure::Closure::wrap(Box::new(
-                    move |_ev: web_sys::Event| h(),
-                )
-                    as Box<dyn FnMut(web_sys::Event)>);
-                add_listener(&el, "click", cb, listeners);
-            }
-            if let Some(handler) = &e.on_input {
-                let h: Rc<dyn Fn(String)> = handler.clone();
-                let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
-                    // Read the target's value property (not
-                    // InputEvent.data: misses deletions/paste).
-                    if let Some(target) = ev.target() {
-                        if let Some(input) = target.dyn_ref::<web_sys::HtmlInputElement>() {
-                            h(input.value());
-                        } else if let Some(area) = target.dyn_ref::<web_sys::HtmlTextAreaElement>()
-                        {
-                            h(area.value());
-                        }
-                    }
-                })
-                    as Box<dyn FnMut(web_sys::Event)>);
-                add_listener(&el, "input", cb, listeners);
-            }
-            if let Some(handler) = &e.on_submit {
-                let h: Rc<dyn Fn()> = handler.clone();
-                let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
-                    ev.prevent_default();
-                    h();
-                })
-                    as Box<dyn FnMut(web_sys::Event)>);
-                add_listener(&el, "submit", cb, listeners);
-            }
+            wire_element_bindings(backend, &el, e, scope, true);
             for child in &e.children {
-                for n in build(child, doc, effects, listeners) {
+                for n in build_web(child, backend, scope) {
                     let _ = el.append_child(&n);
                 }
             }
@@ -250,11 +1211,753 @@ fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lumen_view::el;
+    use lumen_core::signal;
+    use lumen_view::{dyn_view, el, for_each, keyed_list, portal, show, show_or, view, NodeRef};
+    use std::cell::Cell;
+
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    struct MockNode(usize);
+
+    struct MockNodeData {
+        is_text: bool,
+        tag_or_text: String,
+        classes: Vec<String>,
+        styles: Vec<(String, String)>,
+        parent: Option<usize>,
+        children: Vec<usize>,
+        clicks: usize,
+        on_click: Option<Rc<dyn Fn()>>,
+    }
+
+    #[derive(Default)]
+    struct MockDomState {
+        nodes: Vec<MockNodeData>,
+        elements_created: usize,
+        insert_moves: usize,
+        removals: usize,
+        portals: HashMap<String, usize>,
+        mount_events: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    #[derive(Clone)]
+    struct MockDom {
+        state: Rc<RefCell<MockDomState>>,
+        post_mounts: Rc<RefCell<Vec<Rc<dyn Fn()>>>>,
+    }
+
+    impl MockDom {
+        fn new() -> (Self, MockNode) {
+            let mut st = MockDomState::default();
+            st.nodes.push(MockNodeData {
+                is_text: false,
+                tag_or_text: "root".into(),
+                classes: Vec::new(),
+                styles: Vec::new(),
+                parent: None,
+                children: Vec::new(),
+                clicks: 0,
+                on_click: None,
+            });
+            (
+                Self {
+                    state: Rc::new(RefCell::new(st)),
+                    post_mounts: Rc::new(RefCell::new(Vec::new())),
+                },
+                MockNode(0),
+            )
+        }
+
+        fn add_portal_target(&self, selector: &str) -> MockNode {
+            let mut st = self.state.borrow_mut();
+            let id = st.nodes.len();
+            st.nodes.push(MockNodeData {
+                is_text: false,
+                tag_or_text: "div".into(),
+                classes: Vec::new(),
+                styles: Vec::new(),
+                parent: None,
+                children: Vec::new(),
+                clicks: 0,
+                on_click: None,
+            });
+            st.portals.insert(selector.to_string(), id);
+            MockNode(id)
+        }
+
+        fn alloc_el(&self, tag: String) -> MockNode {
+            let mut st = self.state.borrow_mut();
+            let id = st.nodes.len();
+            st.elements_created += 1;
+            st.nodes.push(MockNodeData {
+                is_text: false,
+                tag_or_text: tag,
+                classes: Vec::new(),
+                styles: Vec::new(),
+                parent: None,
+                children: Vec::new(),
+                clicks: 0,
+                on_click: None,
+            });
+            MockNode(id)
+        }
+
+        fn alloc_text(&self, text: String) -> MockNode {
+            let mut st = self.state.borrow_mut();
+            let id = st.nodes.len();
+            st.nodes.push(MockNodeData {
+                is_text: true,
+                tag_or_text: text,
+                classes: Vec::new(),
+                styles: Vec::new(),
+                parent: None,
+                children: Vec::new(),
+                clicks: 0,
+                on_click: None,
+            });
+            MockNode(id)
+        }
+
+        fn append_to_root(&self, root: &MockNode, children: Vec<MockNode>) {
+            for c in children {
+                self.detach(c.0);
+                let mut st = self.state.borrow_mut();
+                st.nodes[c.0].parent = Some(root.0);
+                st.nodes[root.0].children.push(c.0);
+            }
+            self.flush_mounts();
+        }
+
+        fn detach(&self, id: usize) {
+            let mut st = self.state.borrow_mut();
+            if let Some(old_p) = st.nodes[id].parent.take() {
+                st.nodes[old_p].children.retain(|&x| x != id);
+            }
+        }
+
+        fn child_ids(&self, parent: &MockNode) -> Vec<usize> {
+            self.state.borrow().nodes[parent.0]
+                .children
+                .iter()
+                .copied()
+                .filter(|&id| !self.state.borrow().nodes[id].tag_or_text.is_empty())
+                .collect()
+        }
+
+        fn wire_mock_element(&self, node: &MockNode, e: &Element, scope: Scope) {
+            for (cls, cond) in &e.dyn_classes {
+                let cls = cls.clone();
+                let cond = cond.clone();
+                let st = self.state.clone();
+                let id = node.0;
+                let _ = Effect::new_in(scope, move || {
+                    let active = cond();
+                    let mut guard = st.borrow_mut();
+                    let list = &mut guard.nodes[id].classes;
+                    if active {
+                        if !list.contains(&cls) {
+                            list.push(cls.clone());
+                        }
+                    } else {
+                        list.retain(|c| c != &cls);
+                    }
+                });
+            }
+            for (prop, val_fn) in &e.dyn_styles {
+                let prop = prop.clone();
+                let val_fn = val_fn.clone();
+                let st = self.state.clone();
+                let id = node.0;
+                let _ = Effect::new_in(scope, move || {
+                    let v = val_fn();
+                    let mut guard = st.borrow_mut();
+                    let styles = &mut guard.nodes[id].styles;
+                    styles.retain(|(p, _)| p != &prop);
+                    if !v.is_empty() {
+                        styles.push((prop.clone(), v));
+                    }
+                });
+            }
+            if let Some(nr) = &e.node_ref {
+                nr.set_raw(Rc::new(node.0));
+                let nr_drop = nr.clone();
+                scope.on_cleanup(move || nr_drop.clear());
+            }
+            if let Some(cb) = &e.on_mount {
+                self.queue_mount(cb.clone());
+            }
+            if let Some(h) = &e.on_click {
+                self.state.borrow_mut().nodes[node.0].on_click = Some(h.clone());
+                let st = self.state.clone();
+                let id = node.0;
+                scope.on_cleanup(move || {
+                    st.borrow_mut().nodes[id].on_click = None;
+                });
+            }
+        }
+
+        fn click(&self, node: &MockNode) {
+            let cb = {
+                let mut st = self.state.borrow_mut();
+                st.nodes[node.0].clicks += 1;
+                st.nodes[node.0].on_click.clone()
+            };
+            if let Some(f) = cb {
+                f();
+            }
+        }
+
+        fn render_mock(&self, node: &MockNode) -> String {
+            let st = self.state.borrow();
+            let data = &st.nodes[node.0];
+            if data.is_text {
+                return data.tag_or_text.clone();
+            }
+            let mut out = String::new();
+            if node.0 != 0 {
+                out.push('<');
+                out.push_str(&data.tag_or_text);
+                if !data.classes.is_empty() {
+                    out.push_str(" class=\"");
+                    out.push_str(&data.classes.join(" "));
+                    out.push('"');
+                }
+                if !data.styles.is_empty() {
+                    out.push_str(" style=\"");
+                    for (i, (k, v)) in data.styles.iter().enumerate() {
+                        if i > 0 {
+                            out.push(';');
+                        }
+                        out.push_str(k);
+                        out.push(':');
+                        out.push_str(v);
+                    }
+                    out.push('"');
+                }
+                out.push('>');
+            }
+            for &ch in &data.children {
+                out.push_str(&self.render_mock(&MockNode(ch)));
+            }
+            if node.0 != 0 {
+                out.push_str("</");
+                out.push_str(&data.tag_or_text);
+                out.push('>');
+            }
+            out
+        }
+    }
+
+    impl DomBackend for MockDom {
+        type Node = MockNode;
+
+        fn create_text(&self, text: &str) -> Self::Node {
+            self.alloc_text(text.to_string())
+        }
+
+        fn has_parent(&self, node: &Self::Node) -> bool {
+            self.state.borrow().nodes[node.0].parent.is_some()
+        }
+
+        fn next_sibling_is(&self, node: &Self::Node, expected: &Self::Node) -> bool {
+            let st = self.state.borrow();
+            let Some(p) = st.nodes[node.0].parent else {
+                return false;
+            };
+            let ch = &st.nodes[p].children;
+            ch.iter()
+                .position(|&id| id == node.0)
+                .and_then(|idx| ch.get(idx + 1))
+                == Some(&expected.0)
+        }
+
+        fn insert_before_anchor(
+            &self,
+            anchor: &Self::Node,
+            node: &Self::Node,
+            ref_node: &Self::Node,
+        ) {
+            let parent = self.state.borrow().nodes[anchor.0].parent;
+            let Some(p) = parent else { return };
+            self.detach(node.0);
+            let mut st = self.state.borrow_mut();
+            st.insert_moves += 1;
+            st.nodes[node.0].parent = Some(p);
+            let pos = st.nodes[p]
+                .children
+                .iter()
+                .position(|&id| id == ref_node.0)
+                .unwrap_or(st.nodes[p].children.len());
+            st.nodes[p].children.insert(pos, node.0);
+        }
+
+        fn remove_node(&self, node: &Self::Node) {
+            let mut st = self.state.borrow_mut();
+            if let Some(p) = st.nodes[node.0].parent.take() {
+                st.nodes[p].children.retain(|&id| id != node.0);
+                st.removals += 1;
+            }
+        }
+
+        fn mount_portal(&self, target: &str, child: &View, scope: Scope) {
+            let Some(&target_id) = self.state.borrow().portals.get(target) else {
+                return;
+            };
+            let portal_scope = scope.child();
+            let nodes = portal_scope.run(|| self.build_view(child, portal_scope));
+            self.append_to_root(&MockNode(target_id), nodes.clone());
+            let me = self.clone();
+            scope.on_cleanup(move || {
+                portal_scope.dispose();
+                for n in nodes {
+                    me.remove_node(&n);
+                }
+            });
+        }
+
+        fn queue_mount(&self, cb: Rc<dyn Fn()>) {
+            self.post_mounts.borrow_mut().push(cb);
+        }
+
+        fn flush_mounts(&self) {
+            let cbs = std::mem::take(&mut *self.post_mounts.borrow_mut());
+            for cb in cbs {
+                cb();
+            }
+        }
+
+        fn first_child(&self, node: &Self::Node) -> Option<Self::Node> {
+            self.state.borrow().nodes[node.0]
+                .children
+                .first()
+                .copied()
+                .map(MockNode)
+        }
+
+        fn next_sibling(&self, node: &Self::Node) -> Option<Self::Node> {
+            let st = self.state.borrow();
+            let p = st.nodes[node.0].parent?;
+            let ch = &st.nodes[p].children;
+            let idx = ch.iter().position(|&id| id == node.0)?;
+            ch.get(idx + 1).copied().map(MockNode)
+        }
+
+        fn is_element_tag(&self, node: &Self::Node, tag: &str) -> bool {
+            let st = self.state.borrow();
+            let d = &st.nodes[node.0];
+            !d.is_text && d.tag_or_text.eq_ignore_ascii_case(tag)
+        }
+
+        fn is_text_node(&self, node: &Self::Node) -> bool {
+            self.state.borrow().nodes[node.0].is_text
+        }
+
+        fn split_text_if_prefix(&self, node: &Self::Node, prefix: &str) -> bool {
+            let rest_opt = {
+                let mut st = self.state.borrow_mut();
+                let d = &mut st.nodes[node.0];
+                if d.is_text
+                    && d.tag_or_text.len() > prefix.len()
+                    && d.tag_or_text.starts_with(prefix)
+                {
+                    let rest = d.tag_or_text[prefix.len()..].to_string();
+                    d.tag_or_text = prefix.to_string();
+                    d.parent.map(|p| (p, rest))
+                } else {
+                    None
+                }
+            };
+            if let Some((parent_id, rest)) = rest_opt {
+                let next_node = self.alloc_text(rest);
+                let mut st = self.state.borrow_mut();
+                st.nodes[next_node.0].parent = Some(parent_id);
+                let ch = &mut st.nodes[parent_id].children;
+                let pos = ch.iter().position(|&id| id == node.0).unwrap_or(ch.len());
+                ch.insert(pos + 1, next_node.0);
+                return true;
+            }
+            false
+        }
+
+        fn insert_before_in_parent(
+            &self,
+            parent: &Self::Node,
+            new_node: &Self::Node,
+            ref_node: Option<&Self::Node>,
+        ) {
+            self.detach(new_node.0);
+            let mut st = self.state.borrow_mut();
+            st.nodes[new_node.0].parent = Some(parent.0);
+            let ch = &mut st.nodes[parent.0].children;
+            if let Some(r) = ref_node {
+                let pos = ch.iter().position(|&id| id == r.0).unwrap_or(ch.len());
+                ch.insert(pos, new_node.0);
+            } else {
+                ch.push(new_node.0);
+            }
+        }
+
+        fn bind_existing_text_dyn(&self, node: &Self::Node, sig: Signal<String>, scope: Scope) {
+            let st = self.state.clone();
+            let id = node.0;
+            let _ = Effect::new_in(scope, move || {
+                sig.with(|txt| st.borrow_mut().nodes[id].tag_or_text = txt.clone());
+            });
+        }
+
+        fn bind_existing_text_dt(&self, node: &Self::Node, dt: &DynamicText, scope: Scope) {
+            let dt = dt.clone();
+            let st = self.state.clone();
+            let id = node.0;
+            let mut buf = String::new();
+            let _ = Effect::new_in(scope, move || {
+                buf.clear();
+                dt.fmt_tracked(&mut buf);
+                st.borrow_mut().nodes[id].tag_or_text = buf.clone();
+            });
+        }
+
+        fn hydrate_existing_element(&self, node: &Self::Node, e: &Element, scope: Scope) {
+            self.wire_mock_element(node, e, scope);
+        }
+
+        fn build_view(&self, view: &View, scope: Scope) -> Vec<Self::Node> {
+            match view {
+                View::Empty => vec![],
+                View::Text(s) => vec![self.alloc_text(s.clone())],
+                View::StaticText(s) => vec![self.alloc_text((*s).to_string())],
+                View::Dynamic(sig) => {
+                    let sig = *sig;
+                    let n = self.alloc_text(String::new());
+                    self.bind_existing_text_dyn(&n, sig, scope);
+                    vec![n]
+                }
+                View::DynamicText(dt) => {
+                    let n = self.alloc_text(String::new());
+                    self.bind_existing_text_dt(&n, dt, scope);
+                    vec![n]
+                }
+                View::DynamicView(dv) => mount_dynamic_view(self, dv, scope),
+                View::Show(sv) => mount_show(self, sv, scope),
+                View::KeyedList(kl) => mount_keyed_list(self, kl, scope),
+                View::Portal { target, child } => {
+                    self.mount_portal(target, child, scope);
+                    vec![]
+                }
+                View::Fragment(cs) => cs.iter().flat_map(|c| self.build_view(c, scope)).collect(),
+                View::Element(e) => {
+                    let node = self.alloc_el(e.tag.clone());
+                    self.wire_mock_element(&node, e, scope);
+                    for c in &e.children {
+                        for ch in self.build_view(c, scope) {
+                            let mut st = self.state.borrow_mut();
+                            st.nodes[ch.0].parent = Some(node.0);
+                            st.nodes[node.0].children.push(ch.0);
+                        }
+                    }
+                    vec![node]
+                }
+            }
+        }
+    }
 
     #[test]
-    fn native_mount_is_harmless() {
+    fn native_mount_and_hydrate_are_harmless() {
         let v = el("p").child("hi").build();
         let _m = mount(&v, "#app");
+        let _h = hydrate(&v, "#app");
+    }
+
+    #[test]
+    fn show_reconciler_disposes_old_branch_and_memoizes() {
+        let flag = signal(false);
+        let a_sig = signal("A0".to_string());
+        let b_sig = signal("B0".to_string());
+        let a_builds = Rc::new(Cell::new(0usize));
+        let b_builds = Rc::new(Cell::new(0usize));
+
+        let view = show_or(
+            move || flag.get(),
+            {
+                let ab = a_builds.clone();
+                move || {
+                    ab.set(ab.get() + 1);
+                    view! { <span>{a_sig}</span> }
+                }
+            },
+            {
+                let bb = b_builds.clone();
+                move || {
+                    bb.set(bb.get() + 1);
+                    view! { <p>{b_sig}</p> }
+                }
+            },
+        );
+
+        let (dom, root) = MockDom::new();
+        let scope = Scope::new();
+        let mounted = scope.run(|| dom.build_view(&view, scope));
+        dom.append_to_root(&root, mounted);
+
+        assert_eq!(dom.render_mock(&root), "<p>B0</p>");
+        assert_eq!(b_builds.get(), 1);
+        b_sig.set("B1".into());
+        assert_eq!(dom.render_mock(&root), "<p>B1</p>");
+        assert_eq!(b_builds.get(), 1);
+
+        flag.set(true);
+        assert_eq!(dom.render_mock(&root), "<span>A0</span>");
+        assert_eq!(a_builds.get(), 1);
+        b_sig.set("B2".into());
+        assert_eq!(dom.render_mock(&root), "<span>A0</span>");
+        assert_eq!(b_builds.get(), 1);
+
+        let vis = signal(true);
+        let v2 = show(move || vis.get(), || view! { <b>"hi"</b> });
+        let (dom2, root2) = MockDom::new();
+        let m2 = scope.run(|| dom2.build_view(&v2, scope));
+        dom2.append_to_root(&root2, m2);
+        assert_eq!(dom2.render_mock(&root2), "<b>hi</b>");
+        vis.set(false);
+        assert_eq!(dom2.render_mock(&root2), "");
+
+        scope.dispose();
+    }
+
+    #[test]
+    fn keyed_list_preserves_node_identity_on_insert_remove_reorder_and_rename() {
+        struct Row {
+            id: u64,
+            title: lumen_core::Signal<String>,
+        }
+        let r1 = signal(Row {
+            id: 1,
+            title: signal("Alpha".into()),
+        });
+        let r2 = signal(Row {
+            id: 2,
+            title: signal("Beta".into()),
+        });
+        let r3 = signal(Row {
+            id: 3,
+            title: signal("Gamma".into()),
+        });
+        let rows = signal(vec![r1, r2, r3]);
+
+        let list_builds = Rc::new(Cell::new(0usize));
+        let lb = list_builds.clone();
+        let v = keyed_list(
+            rows,
+            |r| r.id,
+            move |row_sig| {
+                lb.set(lb.get() + 1);
+                let title = row_sig.with_untracked(|r| r.title);
+                view! { <li>{title}</li> }
+            },
+        );
+
+        let (dom, root) = MockDom::new();
+        let scope = Scope::new();
+        let mounted = scope.run(|| dom.build_view(&v, scope));
+        dom.append_to_root(&root, mounted);
+
+        assert_eq!(
+            dom.render_mock(&root),
+            "<li>Alpha</li><li>Beta</li><li>Gamma</li>"
+        );
+        assert_eq!(list_builds.get(), 3);
+        let ids_initial = dom.child_ids(&root);
+        assert_eq!(ids_initial.len(), 3);
+
+        let moves_before = dom.state.borrow().insert_moves;
+        r2.with_untracked(|r| r.title.set("Beta v2".into()));
+        assert_eq!(list_builds.get(), 3);
+        assert_eq!(dom.state.borrow().insert_moves, moves_before);
+        assert_eq!(dom.child_ids(&root), ids_initial);
+        assert_eq!(
+            dom.render_mock(&root),
+            "<li>Alpha</li><li>Beta v2</li><li>Gamma</li>"
+        );
+
+        rows.update(|vec| vec.reverse());
+        assert_eq!(list_builds.get(), 3);
+        assert_eq!(dom.state.borrow().removals, 0);
+        assert_eq!(
+            dom.child_ids(&root),
+            vec![ids_initial[2], ids_initial[1], ids_initial[0]]
+        );
+        assert_eq!(
+            dom.render_mock(&root),
+            "<li>Gamma</li><li>Beta v2</li><li>Alpha</li>"
+        );
+
+        let r4 = signal(Row {
+            id: 4,
+            title: signal("Zero".into()),
+        });
+        rows.update(|vec| vec.insert(0, r4));
+        assert_eq!(list_builds.get(), 4);
+        assert_eq!(
+            dom.render_mock(&root),
+            "<li>Zero</li><li>Gamma</li><li>Beta v2</li><li>Alpha</li>"
+        );
+
+        rows.update(|vec| {
+            vec.remove(2);
+        });
+        assert_eq!(
+            dom.render_mock(&root),
+            "<li>Zero</li><li>Gamma</li><li>Alpha</li>"
+        );
+        let r2_node_id = ids_initial[1];
+        r2.with_untracked(|r| r.title.set("SHOULD NOT UPDATE".into()));
+        let child_text = dom.state.borrow().nodes[r2_node_id].children[0];
+        assert_eq!(dom.state.borrow().nodes[child_text].tag_or_text, "Beta v2");
+
+        scope.dispose();
+    }
+
+    #[test]
+    fn for_each_supports_multi_root_and_empty() {
+        let items = signal(vec![1u64, 2]);
+        let v = for_each(
+            items,
+            |&x| x,
+            |x| view! { <span>{x.to_string()}</span><b>"!"</b> },
+        );
+
+        let (dom, root) = MockDom::new();
+        let scope = Scope::new();
+        let mounted = scope.run(|| dom.build_view(&v, scope));
+        dom.append_to_root(&root, mounted);
+        assert_eq!(
+            dom.render_mock(&root),
+            "<span>1</span><b>!</b><span>2</span><b>!</b>"
+        );
+
+        items.update(|vec| vec.clear());
+        assert_eq!(dom.render_mock(&root), "");
+
+        items.update(|vec| vec.push(9));
+        assert_eq!(dom.render_mock(&root), "<span>9</span><b>!</b>");
+
+        scope.dispose();
+    }
+
+    #[test]
+    fn dynamic_view_portal_node_ref_and_on_mount_work() {
+        let page = signal(1u32);
+        let nr = NodeRef::new();
+        let (dom, root) = MockDom::new();
+        let modal_target = dom.add_portal_target("#modal-root");
+        let events = dom.state.borrow().mount_events.clone();
+
+        let scope = Scope::new();
+        let nr_c = nr.clone();
+        let ev_c = events.clone();
+        let tree = dyn_view(move || {
+            let p = page.get();
+            if p == 1 {
+                let ev = ev_c.clone();
+                view! {
+                    <div ref={nr_c.clone()} on:mount={move || ev.borrow_mut().push("mounted-1")}>
+                        "Page 1"
+                        {portal("#modal-root", view! { <span>"Dialog"</span> })}
+                    </div>
+                }
+            } else {
+                view! { <p>"Page 2"</p> }
+            }
+        });
+
+        let nodes = scope.run(|| dom.build_view(&tree, scope));
+        dom.append_to_root(&root, nodes);
+
+        assert_eq!(dom.render_mock(&root), "<div>Page 1</div>");
+        assert_eq!(
+            dom.render_mock(&modal_target),
+            "<div><span>Dialog</span></div>"
+        );
+        assert!(nr.is_loaded());
+        assert_eq!(*events.borrow(), vec!["mounted-1"]);
+
+        // Switching DynamicView disposes old child scope: portal removed, NodeRef cleared!
+        page.set(2);
+        assert_eq!(dom.render_mock(&root), "<p>Page 2</p>");
+        assert_eq!(dom.render_mock(&modal_target), "<div></div>");
+        assert!(!nr.is_loaded());
+
+        scope.dispose();
+    }
+
+    #[test]
+    fn hydrate_reuses_existing_ssr_dom_without_recreating_elements() {
+        let count = signal(5i32);
+        let active = signal(false);
+        let shown = signal(true);
+        let clicks = signal(0u32);
+        let nr = NodeRef::new();
+
+        let (dom, root) = MockDom::new();
+        // Pre-populate MockDom simulating parsed SSR HTML:
+        // <div>prefix: 5<button>Go</button><p>visible</p></div>
+        let ssr_div = dom.alloc_el("div".into());
+        let ssr_merged_text = dom.alloc_text("prefix: 5".into());
+        let ssr_btn = dom.alloc_el("button".into());
+        let ssr_btn_text = dom.alloc_text("Go".into());
+        let ssr_p = dom.alloc_el("p".into());
+        let ssr_p_text = dom.alloc_text("visible".into());
+
+        dom.append_to_root(&ssr_btn, vec![ssr_btn_text]);
+        dom.append_to_root(&ssr_p, vec![ssr_p_text]);
+        dom.append_to_root(
+            &ssr_div,
+            vec![ssr_merged_text, ssr_btn.clone(), ssr_p.clone()],
+        );
+        dom.append_to_root(&root, vec![ssr_div.clone()]);
+
+        let elements_before = dom.state.borrow().elements_created;
+
+        let tree = view! {
+            <div ref={nr.clone()} class:active={active} style:opacity="1">
+                "prefix: " {count}
+                <button on:click={move || clicks.update(|n| *n += 1)}>"Go"</button>
+                {show(move || shown.get(), || view! { <p>"visible"</p> })}
+            </div>
+        };
+
+        let scope = Scope::new();
+        let mut cursor = dom.first_child(&root);
+        scope.run(|| {
+            let _ = hydrate_view(&dom, &tree, &root, &mut cursor, scope);
+        });
+        dom.flush_mounts();
+
+        // Zero new element nodes created during hydration!
+        assert_eq!(dom.state.borrow().elements_created, elements_before);
+        assert!(nr.is_loaded());
+        assert_eq!(
+            dom.render_mock(&root),
+            r#"<div style="opacity:1">prefix: 5<button>Go</button><p>visible</p></div>"#
+        );
+
+        // Existing nodes react to signals and clicks!
+        count.set(99);
+        active.set(true);
+        dom.click(&ssr_btn);
+        assert_eq!(clicks.get_untracked(), 1);
+        assert_eq!(
+            dom.render_mock(&root),
+            r#"<div class="active" style="opacity:1">prefix: 99<button>Go</button><p>visible</p></div>"#
+        );
+
+        // Existing <p> inside Show is removed when toggled false.
+        shown.set(false);
+        assert_eq!(
+            dom.render_mock(&root),
+            r#"<div class="active" style="opacity:1">prefix: 99<button>Go</button></div>"#
+        );
+
+        scope.dispose();
+        assert!(!nr.is_loaded());
     }
 }
