@@ -5,6 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "WASM DOM renderer: mounts a View with fine-grained updates."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+authors.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]

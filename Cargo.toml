@@ -6,6 +6,7 @@ members = [
     "crates/lumen-view",
     "crates/lumen-router",
     "crates/lumen-web",
+    "crates/lumen-i18n",
     "crates/lumen",
     "examples/demo",
 ]
@@ -15,6 +16,12 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.74"
+repository = "https://github.com/Nino4you/lumen"
+homepage = "https://github.com/Nino4you/lumen"
+documentation = "https://docs.rs/lumen"
+authors = ["Nino4you"]
+keywords = ["web", "frontend", "wasm", "signals", "ssr"]
+categories = ["web-programming"]
 
 [workspace.lints.clippy]
 all = "warn"

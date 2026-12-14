@@ -54,6 +54,7 @@ name = "lumen"
 version = "0.1.0"
 dependencies = [
  "lumen-core",
+ "lumen-i18n",
  "lumen-router",
  "lumen-view",
  "lumen-web",
@@ -70,6 +71,13 @@ dependencies = [
  "lumen",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "lumen-i18n"
+version = "0.1.0"
+dependencies = [
+ "lumen-core",
 ]
 
 [[package]]

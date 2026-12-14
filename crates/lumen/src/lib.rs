@@ -16,6 +16,7 @@ pub use lumen_core::{
     use_context, with_ssr_scope, Computed, Effect, Resource, ResourceSetter, ResourceState, Scope,
     Signal,
 };
+pub use lumen_i18n as i18n;
 pub use lumen_router as router;
 pub use lumen_view::{
     bound_text, dyn_computed, dyn_text, dyn_view, each, el, error_boundary,
