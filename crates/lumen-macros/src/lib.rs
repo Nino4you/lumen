@@ -133,6 +133,40 @@ fn parse_name(c: &mut Cursor) -> Result<(String, Span), TokenStream> {
     Ok((name, span))
 }
 
+// Same list as lumen_view::is_void_tag.
+fn is_void_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn check_seen(
+    seen: &mut Vec<String>,
+    key: String,
+    span: Span,
+    msg: String,
+) -> Result<(), TokenStream> {
+    if seen.contains(&key) {
+        Err(compile_error(span, &msg))
+    } else {
+        seen.push(key);
+        Ok(())
+    }
+}
+
 fn is_string_literal(lit: &Literal) -> bool {
     let s = lit.to_string();
     s.starts_with('"') || s.starts_with("r\"") || s.starts_with("r#")
@@ -399,6 +433,7 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
     let mut on_keydown: Option<TokenStream> = None;
     let mut on_blur: Option<TokenStream> = None;
     let mut on_focus: Option<TokenStream> = None;
+    let mut seen: Vec<String> = Vec::new();
 
     // Parse attributes until '>' or '/>'
     let self_closing = loop {
@@ -439,6 +474,12 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                     return Err(compile_error(span, "expected `{cond}` after `=`"));
                 }
             };
+            check_seen(
+                &mut seen,
+                format!("class:{cls_name}"),
+                cls_span,
+                format!("duplicate `class:{cls_name}` on `<{tag}>`"),
+            )?;
             dyn_classes.push((cls_name, expr));
             continue;
         }
@@ -472,6 +513,12 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                     ));
                 }
             };
+            check_seen(
+                &mut seen,
+                format!("style:{prop_name}"),
+                prop_span,
+                format!("duplicate `style:{prop_name}` on `<{tag}>`"),
+            )?;
             dyn_styles.push((prop_name, expr));
             continue;
         }
@@ -560,6 +607,12 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                     if attr_name == "class" {
                         class_lits.push(lit);
                     } else {
+                        check_seen(
+                            &mut seen,
+                            attr_name.clone(),
+                            attr_span,
+                            format!("duplicate attribute `{attr_name}` on `<{tag}>`"),
+                        )?;
                         attrs.push(AttrItem {
                             name: attr_name,
                             value: AttrKind::StaticLit(lit),
@@ -569,6 +622,14 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                 Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
                     if g.stream().is_empty() {
                         return Err(compile_error(g.span(), "empty `{}` attribute expression"));
+                    }
+                    if attr_name != "class" {
+                        check_seen(
+                            &mut seen,
+                            attr_name.clone(),
+                            attr_span,
+                            format!("duplicate attribute `{attr_name}` on `<{tag}>`"),
+                        )?;
                     }
                     attrs.push(AttrItem {
                         name: attr_name,
@@ -585,12 +646,49 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
             }
         } else {
             // Bare boolean attribute (e.g. `disabled`, `open`, `hidden`).
+            if attr_name != "class" {
+                check_seen(
+                    &mut seen,
+                    attr_name.clone(),
+                    attr_span,
+                    format!("duplicate attribute `{attr_name}` on `<{tag}>`"),
+                )?;
+            }
             attrs.push(AttrItem {
                 name: attr_name,
                 value: AttrKind::StaticEmpty,
             });
         }
     };
+
+    if !self_closing && is_void_tag(&tag) {
+        let empty_close = c.peek_punct('<')
+            && c.peek_punct_at(1, '/')
+            && matches!(c.peek_at(2), Some(TokenTree::Ident(id)) if id.to_string() == tag)
+            && c.peek_punct_at(3, '>');
+        if !empty_close {
+            let has_children = match parse_nodes(c, true) {
+                Ok(_) => {
+                    c.peek_punct('<')
+                        && c.peek_punct_at(1, '/')
+                        && matches!(c.peek_at(2), Some(TokenTree::Ident(id)) if id.to_string() == tag)
+                }
+                Err(_) => false,
+            };
+            if has_children {
+                return Err(compile_error(
+                    tag_span,
+                    &format!(
+                        "void element `<{tag}>` cannot have children: write `<{tag} />` and move the content outside"
+                    ),
+                ));
+            }
+            return Err(compile_error(
+                tag_span,
+                &format!("void element `<{tag}>` must be self-closed: end the tag with `/>`"),
+            ));
+        }
+    }
 
     let children = if self_closing {
         Vec::new()
