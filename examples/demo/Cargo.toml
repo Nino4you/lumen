@@ -1,0 +1,21 @@
+[package]
+name = "lumen-demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Counter demo app for the Lumen framework"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+lumen = { path = "../../crates/lumen", version = "0.1.0" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { version = "0.3", features = ["Window", "Document", "Element"] }
+wasm-bindgen = "0.2"

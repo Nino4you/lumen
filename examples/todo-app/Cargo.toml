@@ -1,0 +1,24 @@
+[package]
+name = "lumen-todo-app"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT"
+publish = false
+description = "Todo demo app for the Lumen framework"
+
+# Standalone crate: detach from the parent workspace in ../../Cargo.toml
+# (not a workspace member; build with --manifest-path pointing here).
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+lumen = { path = "../../crates/lumen" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# HtmlDialogElement: needed by lumen-web's renderer (feature unification
+# enables it for the whole graph; the demo's feature list misses it).
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlDialogElement"] }
+wasm-bindgen = "0.2"
