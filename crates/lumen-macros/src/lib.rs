@@ -181,6 +181,7 @@ enum AttrKind {
     StaticLit(Literal),
     StaticEmpty,
     Expr(TokenStream),
+    ClassExpr(TokenStream),
 }
 
 enum Node {
@@ -623,18 +624,34 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                     if g.stream().is_empty() {
                         return Err(compile_error(g.span(), "empty `{}` attribute expression"));
                     }
-                    if attr_name != "class" {
+                    if attr_name == "class" {
+                        if attrs
+                            .iter()
+                            .any(|a| matches!(a.value, AttrKind::ClassExpr(_)))
+                        {
+                            return Err(compile_error(
+                                attr_span,
+                                &format!(
+                                    "duplicate `class={{..}}` on `<{tag}>`: use one expression, or `class:name={{cond}}` per toggled class"
+                                ),
+                            ));
+                        }
+                        attrs.push(AttrItem {
+                            name: attr_name,
+                            value: AttrKind::ClassExpr(g.stream()),
+                        });
+                    } else {
                         check_seen(
                             &mut seen,
                             attr_name.clone(),
                             attr_span,
                             format!("duplicate attribute `{attr_name}` on `<{tag}>`"),
                         )?;
+                        attrs.push(AttrItem {
+                            name: attr_name,
+                            value: AttrKind::Expr(g.stream()),
+                        });
                     }
-                    attrs.push(AttrItem {
-                        name: attr_name,
-                        value: AttrKind::Expr(g.stream()),
-                    });
                 }
                 other => {
                     let span = other.map_or(attr_span, |t| t.span());
@@ -766,13 +783,6 @@ fn bracket(ts: TokenStream) -> TokenTree {
     TokenTree::Group(Group::new(Delimiter::Bracket, ts))
 }
 
-fn call_with(path_fn: impl FnOnce(&mut Vec<TokenTree>), arg: TokenStream) -> TokenStream {
-    let mut out = Vec::new();
-    path_fn(&mut out);
-    out.push(paren(arg));
-    out.into_iter().collect()
-}
-
 fn emit_vec(krate_empty_opt: bool, items: Vec<TokenStream>) -> TokenStream {
     let _ = krate_empty_opt;
     if items.is_empty() {
@@ -835,7 +845,11 @@ fn emit_autoref_wrap(
     ref_count: usize,
     expr: TokenStream,
 ) -> TokenStream {
-    let s = Span::call_site();
+    let s = expr
+        .clone()
+        .into_iter()
+        .next()
+        .map_or_else(Span::call_site, |t| t.span());
     let mut block = Vec::new();
     block.push(TokenTree::Ident(Ident::new("use", s)));
     push_path(&mut block, krate, "__view_convert");
@@ -962,7 +976,7 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
             attrs,
             dyn_classes,
             dyn_styles,
-            class_lits,
+            mut class_lits,
             node_ref,
             on_mount,
             on_click,
@@ -974,9 +988,18 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
             on_focus,
             children,
         } => {
+            let has_class_expr = attrs
+                .iter()
+                .any(|a| matches!(a.value, AttrKind::ClassExpr(_)));
+            let merge_with_lits = has_class_expr && !class_lits.is_empty();
+            let mut merged_lits = if merge_with_lits {
+                Some(std::mem::take(&mut class_lits))
+            } else {
+                None
+            };
             let mut attr_exprs =
                 Vec::with_capacity(attrs.len() + usize::from(!class_lits.is_empty()));
-            if !class_lits.is_empty() {
+            if !class_lits.is_empty() && !merge_with_lits {
                 let mut pair = Vec::new();
                 pair.extend(emit_string_from_str("class"));
                 pair.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
@@ -1011,15 +1034,34 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
                         ))));
                     }
                     AttrKind::Expr(expr) => {
-                        pair.extend(call_with(
-                            |v| {
-                                push_path(v, krate, "AttrValue");
-                                v.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
-                                v.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
-                                v.push(TokenTree::Ident(Ident::new("from", s)));
-                            },
+                        pair.extend(emit_autoref_wrap(
+                            krate,
+                            "__AttrWrap",
+                            "__lumen_into_attr",
+                            4,
                             expr,
                         ));
+                    }
+                    AttrKind::ClassExpr(expr) => {
+                        let wrap =
+                            emit_autoref_wrap(krate, "__AttrWrap", "__lumen_into_attr", 4, expr);
+                        if merge_with_lits {
+                            let mut mc = Vec::new();
+                            push_path(&mut mc, krate, "__view_convert");
+                            mc.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+                            mc.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+                            mc.push(TokenTree::Ident(Ident::new("merge_class", s)));
+                            let mut args = Vec::new();
+                            args.extend(emit_merged_class_static_str(
+                                merged_lits.take().expect("merged class literals"),
+                            ));
+                            args.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+                            args.extend(wrap);
+                            mc.push(paren(args.into_iter().collect()));
+                            pair.extend(mc);
+                        } else {
+                            pair.extend(wrap);
+                        }
                     }
                 }
                 attr_exprs.push(TokenStream::from(paren(pair.into_iter().collect())));

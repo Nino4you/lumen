@@ -51,6 +51,16 @@ const CASES: &[(&str, &str, &str)] = &[
         r##"view! { <div><p></div> }"##,
         "mismatched closing tag `</div>`, expected `</p>`",
     ),
+    (
+        "dup_class_expr",
+        r##"view! { <p class={String::new()} class={String::new()}></p> }"##,
+        "duplicate `class={..}` on `<p>`: use one expression, or `class:name={cond}` per toggled class",
+    ),
+    (
+        "attr_unsupported_type",
+        r##"view! { <p title={vec![1u8]}></p> }"##,
+        "__lumen_into_attr",
+    ),
 ];
 
 #[test]

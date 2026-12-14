@@ -106,6 +106,25 @@ where
     }
 }
 
+struct PrefixedSource(&'static str, DynamicText);
+
+impl DynTextSource for PrefixedSource {
+    fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        write!(w, "{} ", self.0)?;
+        self.1.fmt_untracked(w)
+    }
+
+    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+        write!(buf, "{} ", self.0)?;
+        self.1.fmt_tracked(buf);
+        Ok(())
+    }
+
+    fn est_len(&self) -> usize {
+        self.0.len() + 1 + self.1.est_len()
+    }
+}
+
 /// Bind a `Signal<String>` as a reactive text node (alias for [`View::Dynamic`]).
 #[inline]
 pub fn bound_text(signal: Signal<String>) -> View {
@@ -848,6 +867,9 @@ impl From<Computed<&'static str>> for AttrValue {
 }
 
 #[doc(hidden)]
+pub struct __AttrWrap<T>(pub std::cell::Cell<Option<T>>);
+
+#[doc(hidden)]
 pub struct __ViewWrap<T>(pub std::cell::Cell<Option<T>>);
 
 #[doc(hidden)]
@@ -859,8 +881,9 @@ pub struct __StyleWrap<T>(pub std::cell::Cell<Option<T>>);
 #[doc(hidden)]
 pub mod __view_convert {
     use super::{
-        __CondWrap, __StyleWrap, __ViewWrap, dyn_computed, dyn_text, reactive, Computed, Signal,
-        View,
+        __AttrWrap, __CondWrap, __StyleWrap, __ViewWrap, dyn_computed, dyn_text, reactive,
+        AttrValue, Computed, DynamicText, PrefixedSource, ReactiveFnSource, Signal,
+        SignalDisplaySource, View,
     };
     use std::fmt;
     use std::rc::Rc;
@@ -908,6 +931,72 @@ pub mod __view_convert {
         #[inline]
         fn __lumen_into_view(&self) -> View {
             reactive(self.0.take().expect("view! expr taken once"))
+        }
+    }
+
+    pub trait IntoAttrKind {
+        fn __lumen_into_attr(&self) -> AttrValue;
+    }
+    impl<T: Into<AttrValue>> IntoAttrKind for &&&__AttrWrap<T> {
+        #[inline]
+        fn __lumen_into_attr(&self) -> AttrValue {
+            self.0.take().expect("view! expr taken once").into()
+        }
+    }
+
+    pub trait SignalDisplayAttrKind {
+        fn __lumen_into_attr(&self) -> AttrValue;
+    }
+    impl<T: fmt::Display + 'static> SignalDisplayAttrKind for &&__AttrWrap<Signal<T>> {
+        #[inline]
+        fn __lumen_into_attr(&self) -> AttrValue {
+            let s = self.0.take().expect("view! expr taken once");
+            AttrValue::Dynamic(DynamicText(Rc::new(SignalDisplaySource(s))))
+        }
+    }
+
+    pub trait ComputedDisplayAttrKind {
+        fn __lumen_into_attr(&self) -> AttrValue;
+    }
+    impl<T: fmt::Display + Clone + PartialEq + 'static> ComputedDisplayAttrKind
+        for &__AttrWrap<Computed<T>>
+    {
+        #[inline]
+        fn __lumen_into_attr(&self) -> AttrValue {
+            let c = self.0.take().expect("view! expr taken once");
+            AttrValue::Dynamic(DynamicText(Rc::new(SignalDisplaySource(c.as_signal()))))
+        }
+    }
+
+    pub trait FnDisplayAttrKind {
+        fn __lumen_into_attr(&self) -> AttrValue;
+    }
+    impl<F, R> FnDisplayAttrKind for __AttrWrap<F>
+    where
+        F: Fn() -> R + 'static,
+        R: fmt::Display,
+    {
+        #[inline]
+        fn __lumen_into_attr(&self) -> AttrValue {
+            let f = self.0.take().expect("view! expr taken once");
+            AttrValue::Dynamic(DynamicText(Rc::new(ReactiveFnSource(f))))
+        }
+    }
+
+    pub fn merge_class(prefix: &'static str, v: AttrValue) -> AttrValue {
+        match v {
+            AttrValue::Static(s) => AttrValue::Static(format!("{prefix} {s}")),
+            AttrValue::StaticStr(s) => AttrValue::Static(format!("{prefix} {s}")),
+            AttrValue::Bound(sig) => AttrValue::Dynamic(DynamicText(Rc::new(PrefixedSource(
+                prefix,
+                DynamicText(Rc::new(SignalDisplaySource(sig))),
+            )))),
+            AttrValue::Dynamic(dt) => {
+                AttrValue::Dynamic(DynamicText(Rc::new(PrefixedSource(prefix, dt))))
+            }
+            AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_) => {
+                AttrValue::StaticStr(prefix)
+            }
         }
     }
 
