@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lumen DOM Benchmark</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a}
+.container{max-width:60rem;margin:0 auto;padding:1.25rem}
+.jumbotron,.bench-panel{background:#fff;border:1px solid #e2e8f0;border-radius:.75rem;padding:1rem 1.25rem;margin-bottom:1rem}
+.controls{display:flex;flex-wrap:wrap;gap:.5rem;margin:.75rem 0}
+button{font:inherit;padding:.45rem .85rem;border-radius:.45rem;border:1px solid #cbd5e1;background:#fff;color:#0f172a;cursor:pointer}
+button.primary{background:#2563eb;color:#fff;border-color:transparent}
+.table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e2e8f0}
+.table td{padding:.35rem .6rem;border-bottom:1px solid #f1f5f9}
+.col-id{width:5rem;color:#64748b}
+.col-del{width:3rem;text-align:right}
+button.lbl{background:transparent;border:none;padding:0;text-align:left;width:100%}
+button.del{padding:.15rem .5rem}
+tr.selected{background:#dbeafe;font-weight:600}
+#bench-results{width:100%;border-collapse:collapse;margin-top:.75rem}
+#bench-results th,#bench-results td{padding:.35rem .6rem;border-bottom:1px solid #e2e8f0;text-align:left}
+</style>
+</head>
+<body>
+<div class="container">
+  <section class="bench-panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap">
+      <div>
+        <strong>Automated DOM Benchmark Harness</strong>
+        <span id="bench-status" style="margin-left:.75rem;color:#475569">Loading WASM...</span>
+      </div>
+      <button id="run-suite" type="button" class="primary" disabled>Run Benchmark Suite</button>
+    </div>
+    <table id="bench-results">
+      <thead><tr><th>Operation</th><th>Sync Median (ms)</th><th>Paint Median (ms)</th></tr></thead>
+      <tbody id="bench-results-body"></tbody>
+    </table>
+  </section>
+</div>
+<div id="app"></div>
+<script type="module">
+import init from "./lumen_dom_bench.js";
+
+const statusEl = document.getElementById("bench-status");
+const runBtn = document.getElementById("run-suite");
+const resultsBody = document.getElementById("bench-results-body");
+
+const nextPaint = () => new Promise(resolve => {
+  requestAnimationFrame(() => setTimeout(resolve, 0));
+});
+
+const median = arr => {
+  const s = [...arr].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)];
+};
+
+async function measureClick(getBtn, setupFn) {
+  const syncRuns = [];
+  const paintRuns = [];
+  for (let i = 0; i < 3; i++) {
+    if (setupFn) {
+      await setupFn(i);
+      await nextPaint();
+    }
+    const btn = getBtn(i);
+    const t0 = performance.now();
+    btn.click();
+    const t1 = performance.now();
+    await nextPaint();
+    const t2 = performance.now();
+    syncRuns.push(t1 - t0);
+    paintRuns.push(t2 - t0);
+  }
+  return {
+    sync_ms: Number(median(syncRuns).toFixed(3)),
+    paint_ms: Number(median(paintRuns).toFixed(3)),
+  };
+}
+
+async function runSuite() {
+  runBtn.disabled = true;
+  statusEl.textContent = "Running...";
+  resultsBody.innerHTML = "";
+
+  const btn = id => document.getElementById(id);
+
+  // Warmup
+  btn("run").click();
+  await nextPaint();
+  btn("clear").click();
+  await nextPaint();
+
+  const cases = [
+    ["create_1k", () => btn("run"), async () => { btn("clear").click(); }],
+    ["update_every_10th", () => btn("update"), async () => {
+      if (document.querySelectorAll("#tbody tr").length !== 1000) {
+        btn("clear").click();
+        btn("run").click();
+      }
+    }],
+    ["select_row", (i) => document.querySelectorAll("#tbody button.lbl")[5 + i], async () => {
+      if (document.querySelectorAll("#tbody tr").length !== 1000) {
+        btn("clear").click();
+        btn("run").click();
+      }
+    }],
+    ["swap_rows", () => btn("swaprows"), async () => {
+      if (document.querySelectorAll("#tbody tr").length !== 1000) {
+        btn("clear").click();
+        btn("run").click();
+      }
+    }],
+    ["remove_row", () => document.querySelectorAll("#tbody button.del")[5], async () => {
+      if (document.querySelectorAll("#tbody tr").length !== 1000) {
+        btn("clear").click();
+        btn("run").click();
+      }
+    }],
+    ["append_1k", () => btn("add"), async () => {
+      btn("clear").click();
+      btn("run").click();
+    }],
+    ["clear_2k", () => btn("clear"), async () => {
+      btn("clear").click();
+      btn("run").click();
+      btn("add").click();
+    }],
+    ["create_10k", () => btn("runlots"), async () => { btn("clear").click(); }],
+  ];
+
+  const report = {};
+  for (const [name, getEl, setup] of cases) {
+    statusEl.textContent = "Running " + name + "...";
+    const res = await measureClick(getEl, setup);
+    report[name] = res;
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${name}</td><td>${res.sync_ms}</td><td>${res.paint_ms}</td>`;
+    resultsBody.appendChild(tr);
+  }
+
+  btn("clear").click();
+  await nextPaint();
+
+  window.__lumenBenchResults = report;
+  statusEl.textContent = "Done";
+  runBtn.disabled = false;
+}
+
+await init();
+window.__lumenReady = true;
+statusEl.textContent = "Ready";
+runBtn.disabled = false;
+runBtn.addEventListener("click", runSuite);
+</script>
+</body>
+</html>
