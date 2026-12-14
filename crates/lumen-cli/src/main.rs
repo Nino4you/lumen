@@ -458,6 +458,9 @@ fn has_wasm_release_profile(manifest: &Path) -> bool {
             if txt.contains("[profile.wasm-release]") {
                 return true;
             }
+            if txt.contains("[workspace]") {
+                return false;
+            }
         }
         dir = d.parent();
     }
@@ -897,6 +900,23 @@ mod tests {
         let next = bus.bump();
         assert_eq!(next, 2);
         assert_eq!(handle.join().unwrap(), Some(2));
+    }
+
+    #[test]
+    fn standalone_workspace_stops_wasm_release_lookup() {
+        let base = env::temp_dir().join(format!("lumen_cli_ws_{}", std::process::id()));
+        let child = base.join("examples").join("sub");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&child).unwrap();
+        fs::write(
+            base.join("Cargo.toml"),
+            "[workspace]\n[profile.wasm-release]\nopt-level = \"z\"\n",
+        )
+        .unwrap();
+        let child_manifest = child.join("Cargo.toml");
+        fs::write(&child_manifest, "[package]\nname = \"sub\"\n[workspace]\n").unwrap();
+        assert!(!has_wasm_release_profile(&child_manifest));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
