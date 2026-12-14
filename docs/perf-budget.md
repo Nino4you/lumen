@@ -27,6 +27,23 @@ Latest measured release results (Windows x86_64):
 
 *Tip:* For minimal production bundles, use `--profile wasm-release` + `wasm-bindgen` (and optionally `wasm-opt -Oz`, integrated into `lumen build` / `scripts/dev_server.py --release`) and serve with gzip/brotli compression.
 
+## Live Browser DOM Benchmark (`examples/dom-bench`)
+
+Measured in Chromium on `lumen-dom-bench` (`wasm32-unknown-unknown`, `opt-level = 3`, `lto = "thin"`, `for_each` + `batch` + LIS keyed list reconciliation, median of 3 runs after warmup):
+
+| Operation | Sync Median (ms) | Notes |
+|---|---:|---|
+| `create_1k` (1,000 rows) | **21.0** | Initial DOM row creation & signal/event wiring |
+| `update_every_10th` (100 of 1,000 rows) | **0.3** | Batched text-node updates, 0 list reconciliation |
+| `select_row` (1,000 rows) | **0.1** | O(1) per-row `Signal<bool>` class toggle (2 DOM nodes) |
+| `swap_rows` (index 1 ↔ 998 of 1,000 rows) | **0.5** | Patience-sorting LIS reconciliation (**2 DOM moves** verified in `lumen-web`) |
+| `remove_row` (from 1,000 rows) | **0.5** | Scope disposal + single-row DOM removal |
+| `append_1k` (1,000 → 2,000 rows) | **21.4** | Appends 1,000 keyed rows while preserving existing 1,000 |
+| `clear_2k` (2,000 → 0 rows) | **16.0** | Disposes scopes and removes nodes |
+| `create_10k` (10,000 rows) | **206.9** | Full 10,000-row reactive table creation |
+
+Run locally via `cargo run -p lumen-cli -- dev --example dom-bench --release --port 8092` and click **Run Benchmark Suite**.
+
 ## Regression Gate
 
 1. Hard invariants (`ssr_alloc_count <= 1`, `zero_alloc_miss == 0`, diamond/batch run counts) are enforced deterministically by `cargo test --workspace`.

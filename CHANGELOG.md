@@ -11,25 +11,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `lumen-core`: arena-backed `Copy` `Signal<T>` & `Computed<T>`, hierarchical
   `Scope` ownership (`provide_context` / `use_context`, `with_ssr_scope`),
-  and stale-guarded `create_resource` / `Resource<T, E>`.
+  stale-guarded `create_resource` / `create_resource_with_initial` /
+  `create_hydrated_resource`, and zero-dep XSS-safe JSON `SsrData` transfer.
 - `lumen-macros` & `lumen-view`: zero-dependency `view!` proc-macro (including
   `class:name={cond}`, `style:prop={val}`, `ref={node_ref}`, `on:mount={..}`,
   PascalCase `<Component>` syntax, zero-alloc `View::StaticText`/`AttrValue::StaticStr`),
   `show` / `show_or`, `for_each` / `keyed_list`, `dyn_view`, `suspense` /
   `suspense_resource`, `error_boundary` / `try_view`, and `portal`.
-- `lumen-web`: `Scope`-owned `Mount`, keyed DOM reconciliation, `Portal`,
-  `NodeRef` / post-attach `on_mount`, dynamic `class:`/`style:` DOM effects,
-  and cursor-based `hydrate()` over existing SSR HTML.
+- `lumen-web`: `Scope`-owned `Mount`, LIS-based minimal-move keyed DOM
+  reconciliation, `Portal`, `NodeRef` / post-attach `on_mount`, dynamic
+  `class:`/`style:` DOM effects, cursor-based `hydrate()` over existing SSR HTML,
+  and `read_ssr_data()`.
 - `lumen-router`: zero-allocation route miss matching, navigation guards
   (`add_guard`, `add_route_guard`, `try_navigate` with redirect loop
   detection), and SPA UI helpers (`link`, `nav_link`, `router_view`,
   `attach_popstate`).
-- `lumen-cli`: zero-dependency Rust CLI (`lumen new`, `lumen dev`, `lumen build`).
+- `lumen-cli`: zero-dependency Rust CLI (`lumen new`, `lumen dev` with SSE
+  live-reload `/__lumen_events`, `lumen build` with `--release` / `--no-opt`
+  and `wasm-opt -Oz` byte-savings reporting).
 - `[profile.wasm-release]` in root `Cargo.toml` (`opt-level = "z"`, `lto = true`,
   `strip = true`), reducing `lumen_demo_bg.wasm` to ~85 KiB raw / ~32 KiB gzip.
 - `examples/fullstack-app`: fullstack SSR HTTP server + WASM cursor `hydrate()`
-  showcase combining `Scope` context, auth route guard, `Resource` + `suspense`,
-  `for_each`, `Portal` modal, `NodeRef`, and DE/EN `lumen-i18n`.
+  showcase combining `Scope` context, `SsrData` transfer, auth route guard,
+  `create_hydrated_resource` + `suspense`, `for_each`, `Portal` modal, `NodeRef`,
+  and DE/EN `lumen-i18n`.
+- `examples/dom-bench`: `js-framework-benchmark` style browser DOM benchmark
+  harness verifying live Chromium execution with zero console errors.
 - `scripts/dev_server.py`, `scripts/dev.ps1`, `scripts/dev.sh`: WASM dev
   server with auto-rebuild, live reload, and optional `wasm-opt -Oz`.
 - `lumen-i18n` added to the root workspace and re-exported as `lumen::i18n`,

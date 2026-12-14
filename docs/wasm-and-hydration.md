@@ -10,8 +10,15 @@
   - Walks existing SSR child nodes inside `container` using a sibling cursor (`first_child` / `next_sibling`):
     - Matching `Element` tags are reused in place (attaching dynamic bindings, `class:`, `style:`, listeners, `NodeRef`, and `on_mount`).
     - Merged SSR text nodes (e.g. `"prefix: 5"` rendered for `"prefix: " {count}`) are split with `Text::split_text` so the dynamic suffix binds cleanly without recreating nodes.
-    - `Show`, `DynamicView`, and `KeyedList` hydrate their initial SSR branch/rows from the cursor, insert a thin text anchor, and attach their reconcilers pre-seeded with the hydrated state.
+    - `Show`, `DynamicView`, and `KeyedList` hydrate their initial SSR branch/rows from the cursor, insert a thin text anchor, and attach their reconcilers pre-seeded with the hydrated state. Subsequent keyed list updates use longest-increasing-subsequence (LIS) reconciliation for minimal DOM moves (e.g. `swap(1, 998)` across 1,000 rows performs only 2 `insertBefore` calls).
     - Any mismatched subtree falls back to fresh DOM creation at the cursor.
+
+## SSR Data Transfer (`SsrData` + Hydrated Resources)
+
+Skip duplicate initial client fetches after SSR by serializing preloaded payloads into HTML (`examples/fullstack-app` demonstrates the full flow):
+
+- **Server**: populate `SsrData::new()` (`insert(key, value)`), provide it inside `with_ssr_scope(|| { provide_ssr_data(ssr.clone()); ... })`, and embed `ssr.to_script_tag()` (`<script id="__lumen_ssr_data__" type="application/json">...</script>` with `<`/`>`/`&` JSON-escaped against `</script>` breakout).
+- **Client**: read with `lumen::read_ssr_data()`, call `provide_ssr_data(ssr)` in the hydration `Scope`, and create resources via `create_hydrated_resource(key, source, decode, fetcher)` (or `create_resource_with_initial`). The first read consumes the entry and skips `fetcher`, while subsequent `source` changes or `.refetch()` fetch normally.
 
 ## DOM Features
 
@@ -43,6 +50,6 @@ cargo run -p lumen-cli -- build --example fullstack-app --release
 cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 ```
 
-Passing `--release` uses `[profile.wasm-release]` (`opt-level = "z"`, `lto = true`, `strip = true`, `panic = "abort"` — shrinking `lumen_demo_bg.wasm` to **87,341 bytes raw / 32,482 bytes gzip**) and automatically runs `wasm-opt -Oz` when installed on `PATH`.
+Passing `--release` uses `[profile.wasm-release]` (`opt-level = "z"`, `lto = true`, `strip = true`, `panic = "abort"` — shrinking `lumen_demo_bg.wasm` to **87,341 bytes raw / 32,482 bytes gzip**) and automatically runs `wasm-opt -Oz` with before/after byte savings when installed on `PATH` (pass `--no-opt` to skip). `lumen dev` uses Server-Sent Events (`/__lumen_events` with `/__lumen_version` polling fallback) for instant browser reload after rebuilds.
 
 The standalone Python wrapper (`scripts/dev_server.py`, `scripts/dev.ps1`, `scripts/dev.sh`) remains available with the same `--example`, `--port`, and `--release` flags.

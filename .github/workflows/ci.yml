@@ -30,17 +30,45 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Tests
         run: cargo test --workspace
 
-      - name: WASM build (lumen-demo)
-        run: cargo build -p lumen-demo --target wasm32-unknown-unknown --release
+      - name: Standalone examples (clippy + tests)
+        run: |
+          cargo clippy --manifest-path examples/fullstack-app/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path examples/fullstack-app/Cargo.toml
+          cargo clippy --manifest-path examples/dom-bench/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path examples/dom-bench/Cargo.toml
+
+      - name: WASM target checks (examples)
+        run: |
+          cargo check --manifest-path examples/todo-app/Cargo.toml --target wasm32-unknown-unknown
+          cargo check --manifest-path examples/fullstack-app/Cargo.toml --target wasm32-unknown-unknown
+          cargo check --manifest-path examples/dom-bench/Cargo.toml --target wasm32-unknown-unknown
+
+      - name: WASM size-optimized build (lumen-demo)
+        run: |
+          cargo build -p lumen-demo --target wasm32-unknown-unknown --profile wasm-release
+          WASM=target/wasm32-unknown-unknown/wasm-release/lumen_demo.wasm
+          SIZE=$(wc -c < "$WASM")
+          GZIP_SIZE=$(gzip -9 -c "$WASM" | wc -c)
+          echo "lumen_demo.wasm (wasm-release): ${SIZE} bytes raw / ${GZIP_SIZE} bytes gzip"
+          if [ "$SIZE" -gt 250000 ]; then
+            echo "WASM bundle exceeds 250000 byte budget ($SIZE)"
+            exit 1
+          fi
+
+      - name: Package check (all publishable crates)
+        run: |
+          for p in lumen-core lumen-macros lumen-i18n lumen-view lumen-router lumen-web lumen-cli lumen; do
+            cargo package -p "$p" --no-verify
+          done
 
       - name: Upload WASM artifact
         uses: actions/upload-artifact@v4
         with:
           name: lumen_demo-wasm
-          path: target/wasm32-unknown-unknown/release/lumen_demo.wasm
+          path: target/wasm32-unknown-unknown/wasm-release/lumen_demo.wasm
           if-no-files-found: error
