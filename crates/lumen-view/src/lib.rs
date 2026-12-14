@@ -830,6 +830,11 @@ impl From<String> for AttrValue {
         Self::Static(s)
     }
 }
+impl From<&String> for AttrValue {
+    fn from(s: &String) -> Self {
+        Self::Static(s.clone())
+    }
+}
 impl From<Signal<String>> for AttrValue {
     fn from(s: Signal<String>) -> Self {
         Self::Bound(s)
@@ -1245,6 +1250,87 @@ pub mod __view_convert {
         }
     }
 
+    // `class={..}` tiers. The macro emits one extra `&` for class
+    // expressions, freeing the closest autoref slot for the bool catcher:
+    // a bool carries no class text, so `class={..}` with a bool value is a
+    // compile error (toggle one class with `class:name={cond}` instead).
+    // The catcher's method requires this hint trait, which is implemented
+    // for nothing, so the failure names it at the user expression and does
+    // not fall through to the text tiers below.
+    #[doc(hidden)]
+    pub trait __ClassExprMustProduceTextUseClassNameCondToToggle {}
+
+    #[doc(hidden)]
+    pub trait __BoolClassValue {}
+    impl __BoolClassValue for bool {}
+    impl __BoolClassValue for Signal<bool> {}
+    impl __BoolClassValue for Computed<bool> {}
+    impl<F> __BoolClassValue for F where F: Fn() -> bool + 'static {}
+    impl<A: __BoolClassValue> __BoolClassValue for Option<A> {}
+
+    pub trait BoolClassExprKind {
+        fn __lumen_into_class_attr(&self) -> AttrValue
+        where
+            Self: __ClassExprMustProduceTextUseClassNameCondToToggle;
+    }
+    impl<T: __BoolClassValue> BoolClassExprKind for &&&&__AttrWrap<T> {
+        fn __lumen_into_class_attr(&self) -> AttrValue
+        where
+            Self: __ClassExprMustProduceTextUseClassNameCondToToggle,
+        {
+            unreachable!("bool-valued `class={{..}}` is rejected at compile time")
+        }
+    }
+
+    pub trait IntoClassAttrKind {
+        fn __lumen_into_class_attr(&self) -> AttrValue;
+    }
+    impl<T: Into<AttrValue>> IntoClassAttrKind for &&&__AttrWrap<T> {
+        #[inline]
+        fn __lumen_into_class_attr(&self) -> AttrValue {
+            self.0.take().expect("view! expr taken once").into()
+        }
+    }
+
+    pub trait SignalDisplayClassAttrKind {
+        fn __lumen_into_class_attr(&self) -> AttrValue;
+    }
+    impl<T: fmt::Display + 'static> SignalDisplayClassAttrKind for &&__AttrWrap<Signal<T>> {
+        #[inline]
+        fn __lumen_into_class_attr(&self) -> AttrValue {
+            let s = self.0.take().expect("view! expr taken once");
+            AttrValue::Dynamic(DynamicText(Rc::new(SignalDisplaySource(s))))
+        }
+    }
+
+    pub trait ComputedDisplayClassAttrKind {
+        fn __lumen_into_class_attr(&self) -> AttrValue;
+    }
+    impl<T: fmt::Display + Clone + PartialEq + 'static> ComputedDisplayClassAttrKind
+        for &__AttrWrap<Computed<T>>
+    {
+        #[inline]
+        fn __lumen_into_class_attr(&self) -> AttrValue {
+            let c = self.0.take().expect("view! expr taken once");
+            AttrValue::Dynamic(DynamicText(Rc::new(SignalDisplaySource(c.as_signal()))))
+        }
+    }
+
+    pub trait FnDisplayClassAttrKind {
+        fn __lumen_into_class_attr(&self) -> AttrValue;
+    }
+    impl<F, R> FnDisplayClassAttrKind for __AttrWrap<F>
+    where
+        F: Fn() -> R + 'static,
+        R: fmt::Display,
+    {
+        #[inline]
+        fn __lumen_into_class_attr(&self) -> AttrValue {
+            let f = self.0.take().expect("view! expr taken once");
+            AttrValue::Dynamic(DynamicText(Rc::new(ReactiveFnSource(f))))
+        }
+    }
+
     pub fn merge_class(prefix: &'static str, v: AttrValue) -> AttrValue {
         match v {
             AttrValue::Static(s) => AttrValue::Static(format!("{prefix} {s}")),
@@ -1459,6 +1545,15 @@ pub fn fragment(children: impl IntoIterator<Item = View>) -> View {
 }
 
 impl ElementBuilder {
+    /// Set attribute `name` to `value` (merged into a single attribute
+    /// when `name` is `"class"` and called twice).
+    ///
+    /// Note for `"class"`: a bool-valued `value` (`bool`, `Signal<bool>`,
+    /// `Computed<bool>`, or a closure returning `bool`) contributes no
+    /// class text when merged — the text class already set wins and the
+    /// condition is not consulted. This differs from `view!`, where a
+    /// bool-valued `class={..}` is a compile error; toggle a single class
+    /// here with [`class_toggle`](Self::class_toggle).
     pub fn attr(mut self, name: &str, value: impl Into<AttrValue>) -> Self {
         let value = value.into();
         // Keep a single class attribute whatever the call order.

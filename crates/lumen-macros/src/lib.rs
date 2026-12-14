@@ -254,6 +254,73 @@ fn is_string_literal(lit: &Literal) -> bool {
     s.starts_with('"') || s.starts_with("r\"") || s.starts_with("r#")
 }
 
+/// Unquoted value of a string-literal token's text, for the `bind:checked`
+/// `type` comparison. Handles plain (`"..."`, also `b"..."`/`c"..."`) and
+/// raw (`r"..."`, `r#"..."#`, ...) literals. Escape sequences in plain
+/// literals are decoded for the common ASCII escapes (`\"`, `\\`, `\'`,
+/// `\n`, `\r`, `\t`, `\0`, `\xHH`, `\u{...}`); anything more exotic is kept
+/// verbatim, so it simply will not match `"checkbox"`.
+fn literal_string_value(text: &str) -> String {
+    let text = text
+        .strip_prefix('b')
+        .or_else(|| text.strip_prefix('c'))
+        .unwrap_or(text);
+    if let Some(rest) = text.strip_prefix('r') {
+        let hashes = rest.bytes().take_while(|b| *b == b'#').count();
+        if let Some(content) = rest[hashes..].strip_prefix('"') {
+            let suffix = format!("\"{}", "#".repeat(hashes));
+            return content.strip_suffix(&suffix).unwrap_or(content).to_string();
+        }
+        return text.to_string();
+    }
+    let Some(content) = text.strip_prefix('"').and_then(|c| c.strip_suffix('"')) else {
+        return text.to_string();
+    };
+    let mut out = String::with_capacity(content.len());
+    let mut chars = content.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('0') => out.push('\0'),
+            Some(c @ ('\\' | '"' | '\'')) => out.push(c),
+            Some('x') => {
+                let hex: String = chars.by_ref().take(2).collect();
+                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    Some(c) => out.push(c),
+                    None => {
+                        out.push_str("\\x");
+                        out.push_str(&hex);
+                    }
+                }
+            }
+            Some('u') if chars.peek() == Some(&'{') => {
+                let _ = chars.next();
+                let hex: String = chars.by_ref().take_while(|c| *c != '}').collect();
+                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    Some(c) => out.push(c),
+                    None => {
+                        out.push_str("\\u{");
+                        out.push_str(&hex);
+                        out.push('}');
+                    }
+                }
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
 struct AttrItem {
     name: String,
     value: AttrKind,
@@ -976,11 +1043,7 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
 
     if bind_checked.is_some() {
         if let Some(ty) = &literal_type {
-            let ty_value = ty
-                .trim_start_matches('r')
-                .trim_start_matches('#')
-                .trim_matches('"');
-            if ty_value != "checkbox" {
+            if literal_string_value(ty) != "checkbox" {
                 return Err(compile_error(
                     tag_span,
                     "`bind:checked` is only supported on `<input type=\"checkbox\">`",
@@ -1407,8 +1470,15 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
                         ))));
                     }
                     AttrKind::ClassExpr(expr) => {
-                        let wrap =
-                            emit_autoref_wrap(krate, "__AttrWrap", "__lumen_into_attr", 4, expr);
+                        // 5 refs: the extra slot is the bool catcher tier
+                        // (a bool `class={..}` is a compile error).
+                        let wrap = emit_autoref_wrap(
+                            krate,
+                            "__AttrWrap",
+                            "__lumen_into_class_attr",
+                            5,
+                            expr,
+                        );
                         if merge_with_lits {
                             let mut mc = Vec::new();
                             push_path(&mut mc, krate, "__view_convert");
