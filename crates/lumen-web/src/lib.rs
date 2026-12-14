@@ -1370,6 +1370,58 @@ fn read_target_value(ev: &web_sys::Event) -> Option<String> {
 }
 
 #[cfg(target_arch = "wasm32")]
+fn sync_value_prop(el: &web_sys::Element, v: &str) {
+    if let Some(input) = el.dyn_ref::<web_sys::HtmlInputElement>() {
+        if input.value() != v {
+            input.set_value(v);
+        }
+    } else if let Some(area) = el.dyn_ref::<web_sys::HtmlTextAreaElement>() {
+        if area.value() != v {
+            area.set_value(v);
+        }
+    } else if let Some(sel) = el.dyn_ref::<web_sys::HtmlSelectElement>() {
+        if sel.value() != v {
+            sel.set_value(v);
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn bind_bool_attr(
+    el: &web_sys::Element,
+    tag: &str,
+    name: &str,
+    scope: Scope,
+    read: impl Fn() -> bool + 'static,
+) {
+    if tag == "dialog" && name == "open" {
+        let el2 = el.clone();
+        let _ = Effect::new_in(scope, move || {
+            let is_open = read();
+            if let Some(dlg) = el2.dyn_ref::<web_sys::HtmlDialogElement>() {
+                if is_open {
+                    if !dlg.open() {
+                        let _ = dlg.show_modal();
+                    }
+                } else if dlg.open() {
+                    dlg.close();
+                }
+            }
+        });
+    } else {
+        let el2 = el.clone();
+        let name = name.to_string();
+        let _ = Effect::new_in(scope, move || {
+            if read() {
+                let _ = el2.set_attribute(&name, "");
+            } else {
+                let _ = el2.remove_attribute(&name);
+            }
+        });
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn wire_element_bindings(
     backend: &WebDom,
     el: &web_sys::Element,
@@ -1399,57 +1451,45 @@ fn wire_element_bindings(
             }
             AttrValue::BoundBool(sig) => {
                 let sig = *sig;
-                if e.tag == "dialog" && name == "open" {
-                    let el2 = el.clone();
-                    let _ = Effect::new_in(scope, move || {
-                        let is_open = sig.get();
-                        if let Some(dlg) = el2.dyn_ref::<web_sys::HtmlDialogElement>() {
-                            if is_open {
-                                if !dlg.open() {
-                                    let _ = dlg.show_modal();
-                                }
-                            } else if dlg.open() {
-                                dlg.close();
-                            }
-                        }
-                    });
-                } else {
-                    let el2 = el.clone();
-                    let name = name.clone();
-                    let _ = Effect::new_in(scope, move || {
-                        if sig.get() {
-                            let _ = el2.set_attribute(&name, "");
-                        } else {
-                            let _ = el2.remove_attribute(&name);
-                        }
-                    });
-                }
+                bind_bool_attr(el, &e.tag, name, scope, move || sig.get());
+            }
+            AttrValue::DynamicBool(f) => {
+                let f = f.clone();
+                bind_bool_attr(el, &e.tag, name, scope, move || f());
             }
             AttrValue::Bound(sig) => {
                 let sig = *sig;
                 let el2 = el.clone();
                 let name = name.clone();
+                let is_value = name == "value";
                 let _ = Effect::new_in(scope, move || {
                     sig.with(|v| {
                         let _ = el2.set_attribute(&name, v);
-                        if name.as_str() == "value" {
-                            if let Some(input) = el2.dyn_ref::<web_sys::HtmlInputElement>() {
-                                if input.value() != *v {
-                                    input.set_value(v);
-                                }
-                            } else if let Some(area) = el2.dyn_ref::<web_sys::HtmlTextAreaElement>()
-                            {
-                                if area.value() != *v {
-                                    area.set_value(v);
-                                }
-                            } else if let Some(sel) = el2.dyn_ref::<web_sys::HtmlSelectElement>() {
-                                if sel.value() != *v {
-                                    sel.set_value(v);
-                                }
-                            }
+                        if is_value {
+                            sync_value_prop(&el2, v);
                         }
                     });
                 });
+            }
+            AttrValue::Dynamic(dt) => {
+                let dt = dt.clone();
+                let el2 = el.clone();
+                let name = name.clone();
+                let is_value = name == "value";
+                let mut buf = String::new();
+                let _ = Effect::new_in(scope, move || {
+                    buf.clear();
+                    dt.fmt_tracked(&mut buf);
+                    let _ = el2.set_attribute(&name, &buf);
+                    if is_value {
+                        sync_value_prop(&el2, &buf);
+                    }
+                });
+            }
+            AttrValue::StaticBool(b) => {
+                if set_static_attrs && *b {
+                    let _ = el.set_attribute(name, "");
+                }
             }
         }
     }
