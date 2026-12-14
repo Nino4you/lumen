@@ -2,7 +2,7 @@
 //! validation that updates as you type.
 
 use crate::islands::app;
-use lumen::{computed, signal, view, View};
+use lumivy::{computed, signal, view, View};
 
 fn name_problem(name: &str) -> Option<&'static str> {
     if name.trim().is_empty() {

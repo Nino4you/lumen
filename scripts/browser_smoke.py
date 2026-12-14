@@ -1,0 +1,277 @@
+"""Build the real apps and exercise them in headless Chromium on loopback."""
+
+import argparse
+import contextlib
+import functools
+import http.server
+import json
+import os
+import re
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+from urllib.parse import urljoin, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+EXE = ".exe" if os.name == "nt" else ""
+
+
+def cargo(*args):
+    return subprocess.check_output(["cargo", *args], cwd=ROOT, encoding="utf-8")
+
+
+def target(manifest):
+    metadata = cargo("metadata", "--format-version=1", "--no-deps", "--manifest-path", manifest)
+    return Path(json.loads(metadata)["target_directory"])
+
+
+def cli(binary, *args, cwd=ROOT, success=True):
+    env = os.environ.copy()
+    env.pop("LUMIVY_PATH", None)
+    if cwd != ROOT:
+        env["CARGO_TARGET_DIR"] = str(cwd.parent / "starter-target")
+    result = subprocess.run([binary, *args, "--json"], cwd=cwd, env=env, stdout=subprocess.PIPE,
+                            encoding="utf-8", check=False)
+    report = json.loads(result.stdout)
+    assert report["schema"] == 1 and report["ok"] is success, report
+    assert (result.returncode == 0) is success, report
+    return report
+
+
+@contextlib.contextmanager
+def serve(directory):
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=directory)
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@contextlib.contextmanager
+def fullstack(dist):
+    manifest = "examples/fullstack-app/Cargo.toml"
+    cargo("build", "--locked", "--manifest-path", manifest, "--bin", "lumivy-fullstack-app")
+    exe = target(manifest) / "debug" / ("lumivy-fullstack-app" + EXE)
+    with subprocess.Popen([exe, "--dist", dist, "--port", "0"], cwd=ROOT,
+                          stdout=subprocess.PIPE, encoding="utf-8") as server:
+        try:
+            url = server.stdout.readline().strip().split()[-1]
+            assert url.startswith("http://127.0.0.1:"), url
+            yield url
+        finally:
+            server.terminate()
+
+
+def starter(page, binary, root):
+    app = root / "Büro Apps" / "new-app"
+    cli(binary, "new", app, "--lumivy-path", "crates/lumivy")
+    assert (app / "AGENTS.md").is_file()
+    # Check that a bad edit yields usable diagnostics and can be repaired.
+    source = app / "src/lib.rs"
+    original = source.read_text(encoding="utf-8")
+    source.write_text(original.replace("on:click", "on:clik"), encoding="utf-8")
+    bad = cli(binary, "check", cwd=app, success=False)
+    error = bad["checks"][0]["diagnostics"][0]
+    assert error["file"].endswith("lib.rs") and error["line"] > 0, error
+    assert "unknown event" in error["message"] and "on:click" in error["message"], error
+    source.write_text(original.replace("*n += 1", "*n += 2"), encoding="utf-8")
+    broken = cli(binary, "check", cwd=app, success=False)
+    failure = broken["checks"][0]["diagnostics"][0]
+    assert failure["test"] == "increments_the_counter" and failure["file"].endswith("app.rs"), failure
+    assert broken["tests"]["failed"] == 1
+    source.write_text(original, encoding="utf-8")
+    cargo("fmt", "--manifest-path", app / "Cargo.toml", "--check")
+    cli(binary, "check", "--wasm", cwd=app)
+    (app / "style.css").write_text("body { color: black }", encoding="utf-8")
+    bundle = cli(binary, "build", "--release", "--no-opt", cwd=app)
+    assert (Path(bundle["out_dir"]) / "style.css").is_file()
+    for asset in ("wasm", "js"):
+        assert Path(bundle[asset]).stat().st_size == bundle[asset + "_bytes"] > 0
+    for path in [".", "public/dist"]:
+        result = cli(binary, "build", "--out-dir", path, cwd=app, success=False)
+        assert "--out-dir" in result["error"], result
+    with serve(bundle["out_dir"]) as url:
+        page.goto(url)
+        expect(page.locator("main p")).to_have_text("Count: 0")
+        button = page.get_by_role("button", name="Increment")
+        button.click()
+        button.click()
+        expect(page.locator("main p")).to_have_text("Count: 2")
+    # Share compiled dependencies while testing each generated standalone workspace.
+    recipes = cli(binary, "templates")["templates"]
+    assert recipes == ["counter", "form", "store", "theme-toggle", "todo"]
+    for recipe in recipes[1:]:
+        project = app.parent / recipe
+        cli(binary, "new", project, "--template", recipe)
+        cargo("fmt", "--manifest-path", project / "Cargo.toml", "--check")
+        cli(binary, "check", "--wasm", cwd=project)
+        bundle = cli(binary, "build", cwd=project)
+        with serve(bundle["out_dir"]) as url:
+            page.goto(url)
+            if recipe == "form":
+                page.get_by_role("button", name="Save").click()
+                expect(page.get_by_role("alert")).to_have_count(2)
+                expect(page.get_by_label("Name")).to_have_attribute("aria-invalid", "true")
+                page.get_by_label("Name").fill("Ada")
+                expect(page.get_by_label("Name")).to_have_attribute("aria-invalid", "false")
+                expect(page.get_by_label("Email")).to_have_attribute("aria-invalid", "true")
+                page.get_by_label("Email").fill("ada@example.org")
+                page.get_by_role("button", name="Save").click()
+                expect(page.get_by_role("status")).to_have_text("Saved Ada <ada@example.org>")
+                expect(page.get_by_role("alert")).to_have_count(0)
+                expect(page.get_by_label("Email")).to_have_value("")
+            elif recipe == "store":
+                page.get_by_role("button", name="Increment").click()
+                page.get_by_role("button", name="Toggle theme").click()
+                expect(page.locator("main p")).to_have_text("Clicks: 1 (dark mode)")
+                page.get_by_role("button", name="Reset").click()
+                expect(page.locator("main p")).to_have_text("Clicks: 0 (dark mode)")
+            elif recipe == "theme-toggle":
+                toggle = page.get_by_role("button", name="Dark mode")
+                toggle.click()
+                expect(toggle).to_have_attribute("aria-pressed", "true")
+                expect(page.locator("main")).to_have_class("dark")
+                expect(page.locator("main")).to_have_css("background-color", "rgb(23, 23, 23)")
+                toggle.click()
+                expect(toggle).to_have_attribute("aria-pressed", "false")
+                expect(page.locator("main.dark")).to_have_count(0)
+            elif recipe == "todo":
+                draft = page.get_by_label("New task")
+                for task in ["Read", "Write & publish"]:
+                    draft.fill(task)
+                    draft.press("Enter")
+                    expect(draft).to_have_value("")
+                page.get_by_role("button", name="Remove Read").click()
+                expect(page.get_by_role("listitem")).to_have_count(1)
+                page.get_by_role("button", name="Remove Write & publish").click()
+                expect(page.get_by_text("No tasks yet.")).to_be_visible()
+    # A generated directory inside the app must not cause a rebuild loop.
+    with subprocess.Popen([binary, "dev", "--port", "0", "--out-dir", "dev-bundle"],
+                          env={**os.environ, "CARGO_TARGET_DIR": str(app.parent / "starter-target")},
+                          cwd=app, stdout=subprocess.PIPE, encoding="utf-8") as dev:
+        try:
+            url = dev.stdout.readline().strip().split()[-1]
+            assert url.startswith("http://127.0.0.1:") and not url.endswith(":0")
+            page.goto(url)
+            expect(page.locator("main p")).to_have_text("Count: 0")
+            source.write_text(original.replace("Hello Lumivy", "Updated"), encoding="utf-8")
+            expect(page.locator("main h1")).to_have_text("Updated", timeout=30000)
+            page.goto("about:blank")
+        finally:
+            dev.terminate()
+    print("ok: all five starters, diagnostics, recovery, WASM, interactions and live reload")
+
+
+def todo(page, dist):
+    with serve(dist) as url:
+        page.goto(url)
+        expect(page.locator(".todo-row")).to_have_count(2)
+        for _ in range(2):
+            page.get_by_role("button", name="Löschen").first.click()
+        expect(page.locator(".empty")).to_be_visible()
+        draft = page.get_by_role("textbox")
+        draft.fill("Rust & <HTML>")
+        draft.press("Enter")
+        expect(draft).to_have_value("")
+        expect(page.locator(".todo-row span")).to_have_text("Rust & <HTML>")
+        expect(page.locator(".count")).to_have_text("Aufgaben: 1")
+    print("ok: keyed list, conditional branch and bound form")
+
+
+def hydrate(page, dist):
+    with fullstack(dist) as url:
+        # Hold the WASM request until the server-rendered node is recorded.
+        def record_root(route):
+            page.evaluate("window.ssrRoot = document.querySelector('#app > .shell')")
+            route.continue_()
+
+        page.route("**/*.wasm", record_root, times=1)
+        page.goto(url)
+        page.wait_for_function("document.body.innerText.includes('DOM gemounted')")
+        assert page.evaluate("window.ssrRoot && window.ssrRoot === document.querySelector('#app > .shell')")
+        expect(page.get_by_text("Client-Fetches: 0", exact=True)).to_be_visible()
+        page.get_by_role("button", name="+1", exact=True).click()
+        expect(page.get_by_text("Klicks: 1", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Info").click()
+        expect(page.locator("#modal-root [role=dialog]")).to_be_visible()
+        page.get_by_role("button", name="Schließen").click()
+        expect(page.locator("#modal-root [role=dialog]")).to_have_count(0)
+        page.locator('a[href="/notes"]').click()
+        page.get_by_role("textbox").fill("Browser test")
+        page.get_by_role("button", name="Speichern").click()
+        expect(page.get_by_text("Browser test", exact=True)).to_be_visible()
+        page.go_back()
+        expect(page.get_by_text("Klicks: 1", exact=True)).to_be_visible()
+        page.locator('a[href="/admin"]').click()
+        expect(page).to_have_url(url + "/login")
+    print("ok: SSR reuse, data transfer, portal, navigation, form and guard")
+
+
+def website(page, root):
+    # Use a non-root base to catch broken project-site links.
+    base = "/test-site/"
+    out = root / "test-site"
+    cargo("run", "--locked", "--manifest-path", "website/Cargo.toml",
+          "--", "build", "--base", base, "--out", out)
+    index = (out / "llms.txt").read_text(encoding="utf-8")
+    full = (out / "llms-full.txt").read_text(encoding="utf-8")
+    links = re.findall(r"\]\(([^)]+)\)", index)
+    assert base + "docs/agents.md" in links and base + "llms-full.txt" in links
+    for link in links:
+        assert link.startswith(base), link
+        doc = (root / link.lstrip("/")).read_text(encoding="utf-8")
+        assert doc.strip() in full, link
+        for href in re.findall(r"\]\(([^)]+)\)", doc):
+            dest = urlsplit(urljoin(link, href))
+            if not dest.scheme and not dest.netloc and dest.path:
+                assert dest.path.startswith(base) and (root / dest.path.lstrip("/")).is_file(), (link, href)
+    with serve(root) as host:
+        page.goto(host + base)
+        page.wait_for_selector("html.hydrated")
+        expect(page.locator("header .brand")).to_have_text("Lumivy")
+        page.locator(".cart-actions button").last.click()
+        expect(page.locator(".cart b").first).to_have_text("3")
+        page.locator(".search-btn").click()
+        page.locator("input").first.fill("Coding agents")
+        page.keyboard.press("Enter")
+        expect(page).to_have_url(host + base + "docs/agents/")
+        expect(page.locator("main h1")).to_contain_text("coding agents")
+        expect(page.locator("footer a", has_text="llms.txt")).to_have_attribute("href", base + "llms.txt")
+    print("ok: site hydration, cart, search and Markdown exports")
+
+
+def main():
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("--channel", help="Use an installed browser, e.g. chrome or msedge")
+    options = args.parse_args()
+    cargo("build", "--locked", "-p", "lumivy-cli")
+    output = target("Cargo.toml")
+    binary = output / "debug" / ("lumivy" + EXE)
+    cli(binary, "doctor", "--wasm")
+    with sync_playwright() as pw, tempfile.TemporaryDirectory(dir=output) as tmp:
+        browser = pw.chromium.launch(channel=options.channel)
+        page = browser.new_page()
+        page.set_default_timeout(10000)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        try:
+            starter(page, binary, Path(tmp))
+            todo(page, cli(binary, "build", "--example", "todo-app")["out_dir"])
+            hydrate(page, cli(binary, "build", "--example", "fullstack-app")["out_dir"])
+            website(page, Path(tmp))
+            assert not errors, errors
+        finally:
+            if errors:
+                print("Browser errors:", errors)
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()

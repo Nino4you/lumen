@@ -1,0 +1,26 @@
+# Lumivy
+
+> Rust web UI with fine-grained signals, a shared SSR and WASM view tree, and no virtual DOM. Use the `lumivy` facade.
+
+## Build an app
+
+- [Offline recipes](crates/lumivy-cli/guide.md) for views, signals, forms, lists, routing, native interaction tests and hydration
+- [Agent workflow](docs/agents.md) for setup, JSON commands and failure recovery
+- [Syntax reference](docs/syntax.md) for `view!` grammar, handler types and compiler diagnostics
+
+## Reference
+
+- [Signals, scopes and resources](docs/reactivity.md)
+- [Views and server rendering](docs/views.md)
+- [Routing and navigation](docs/routing.md)
+- [WASM and hydration](docs/wasm-and-hydration.md)
+- [Internationalization](docs/i18n.md)
+- [Performance budgets and benchmarks](docs/perf-budget.md)
+
+## Local commands
+
+Find recipes mentioning an API with `lumivy guide --search for_each --json`.
+From a checkout run `cargo run -p lumivy-cli -- guide` or `cargo run -p lumivy-cli -- new my-app`.
+List starter projects with `lumivy templates --json`. Select a starter with `lumivy new my-app --template form`.
+In the generated app edit `src/lib.rs` and run `cargo test` followed by `cargo run --quiet`.
+With the CLI installed, `lumivy check --wasm --json` runs tests and checks the browser library.

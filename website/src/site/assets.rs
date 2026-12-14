@@ -88,7 +88,7 @@ pub fn build(crate_dir: &Path, out: &Path) -> Result<Assets, String> {
             .arg(&target),
         "cargo build (wasm)",
     )?;
-    let wasm_in = target.join("wasm32-unknown-unknown/wasm-release/lumen_website.wasm");
+    let wasm_in = target.join("wasm32-unknown-unknown/wasm-release/lumivy_website.wasm");
     let pkg = target.join("site-pkg");
     let _ = fs::remove_dir_all(&pkg);
     run(
@@ -105,7 +105,7 @@ pub fn build(crate_dir: &Path, out: &Path) -> Result<Assets, String> {
             .arg(&wasm_in),
         "wasm-bindgen (install with `cargo install wasm-bindgen-cli --version 0.2.130`)",
     )?;
-    let bg = pkg.join("lumen_website_bg.wasm");
+    let bg = pkg.join("lumivy_website_bg.wasm");
     if has("wasm-opt") {
         run(
             Command::new("wasm-opt")
@@ -129,7 +129,7 @@ pub fn build(crate_dir: &Path, out: &Path) -> Result<Assets, String> {
     };
 
     let wasm = fs::read(&bg).map_err(|e| format!("read {}: {e}", bg.display()))?;
-    let js = fs::read(pkg.join("lumen_website.js")).map_err(|e| e.to_string())?;
+    let js = fs::read(pkg.join("lumivy_website.js")).map_err(|e| e.to_string())?;
     let css = fs::read(crate_dir.join("assets/site.css")).map_err(|e| e.to_string())?;
     let wasm_file = write("app", "wasm", &wasm)?;
     let js_file = write("app", "js", &js)?;

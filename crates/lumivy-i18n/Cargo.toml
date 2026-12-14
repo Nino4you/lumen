@@ -1,0 +1,19 @@
+[package]
+name = "lumivy-i18n"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Locale signal, lookup with fallback, and {name} interpolation for Lumivy."
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lumivy-core = { path = "../lumivy-core", version = "0.1.0" }

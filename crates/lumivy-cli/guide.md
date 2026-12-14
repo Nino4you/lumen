@@ -1,0 +1,367 @@
+# Lumivy for coding agents
+
+Run `lumivy guide <topic>` for one offline recipe. Add `--json` for a single
+machine-readable result. The examples use the public `lumivy` crate.
+Find related topics with `lumivy guide --search for_each`.
+
+## start
+
+Create, inspect and verify a standalone app.
+
+From a framework checkout, run these commands at the repository root.
+
+```sh
+cargo install --path crates/lumivy-cli --locked
+lumivy new my-app --lumivy-path crates/lumivy
+cd my-app
+cargo run --quiet
+lumivy check
+```
+
+Use `lumivy templates --json` to list starting points. For a validated
+form run `lumivy new contact --template form`. Other choices include
+`store`, `theme-toggle`, `todo` and the default `counter`.
+
+Edit `app()` in `src/lib.rs` and update `tests/app.rs`. The native binary
+prints the same view that the WASM entry mounts. Start with a native test,
+then run `lumivy check --wasm --json`. Use `lumivy doctor --wasm` to check
+for the target and bundler. `lumivy dev` serves the app until you stop it.
+
+## views
+
+Write components, props and reactive attributes.
+
+```rust
+use lumivy::{render_to_string, signal, view, View};
+
+#[allow(non_snake_case)]
+fn Card(title: &str, body: View) -> View {
+    view! { <section><h2>{title}</h2>{body}</section> }
+}
+
+let active = signal(false);
+let ui = view! {
+    <Card title="Profile">
+        <button type="button" class:active={active}
+            aria-pressed={move || active.get().to_string()}
+            on:click={move || active.update(|v| *v = !*v)}>"Follow"</button>
+    </Card>
+};
+active.set(true);
+assert!(render_to_string(&ui).contains("aria-pressed=\"true\""));
+```
+
+Props are positional in function signature order. Nested children become
+the last `View` argument. Quote literal text, wrap Rust expressions in
+braces and close void tags with `/>`. For ARIA booleans use strings.
+HTML boolean attributes such as `disabled` use actual booleans.
+
+## signals
+
+Derive values and batch updates without a second source of truth.
+
+```rust
+use lumivy::{batch, computed, render_to_string, signal, view, with_ssr_scope};
+
+with_ssr_scope(|| {
+    let n = signal(1);
+    let price = signal(12);
+    let total = computed(move || n.get() * price.get());
+    let ui = view! { <p>{n} " items, total " {total}</p> };
+    batch(|| { n.set(3); price.set(10); });
+    assert_eq!(render_to_string(&ui), "<p>3 items, total 30</p>");
+});
+```
+
+Signals and computeds are `Copy` handles. `{n.get()}` takes a snapshot.
+Use `{n}` for live text or `{move || n.get() + 1}` for a derived expression.
+Use `.with(|v| ...)` to borrow large values. End the borrow before writing.
+
+## branches
+
+Switch between reactive branches while keeping state across transitions.
+
+```rust
+use lumivy::{show_or, signal, testing, view, with_ssr_scope};
+
+with_ssr_scope(|| {
+    let open = signal(false);
+    let panel = view! {
+        <section>
+            <button id="toggle" on:click={move || open.update(|b| *b = !*b)}>"Toggle"</button>
+            <div id="status">
+                {show_or(move || open.get(),
+                    || view! { <p>"Open"</p> },
+                    || view! { <p>"Closed"</p> },
+                )}
+            </div>
+        </section>
+    };
+    assert_eq!(testing::text(&panel, "status").unwrap(), "Closed");
+    testing::click(&panel, "toggle").unwrap();
+    assert_eq!(testing::text(&panel, "status").unwrap(), "Open");
+});
+```
+
+Use `show` for a single optional branch. Use `when` for a one-time choice.
+A changing condition replaces the branch and disposes its browser scope.
+Create any state that must survive this replacement in the parent.
+
+## forms
+
+Bind text and checkbox inputs and submit a form.
+
+```rust
+use lumivy::{render_to_string, signal, testing, view};
+
+let name = signal(String::new());
+let ready = signal(false);
+let saved = signal(String::new());
+let ui = view! {
+    <form id="profile" on:submit={move || {
+        if ready.get() { saved.set(name.get()); }
+    }}>
+        <label>"Name" <input id="name" bind:value={name} /></label>
+        <label><input id="ok" type="checkbox" bind:checked={ready} /> "Ready"</label>
+        <button type="submit" disabled={move || !ready.get()}>"Save"</button>
+        <output>{saved}</output>
+    </form>
+};
+testing::input(&ui, "name", "Ada").unwrap();
+testing::set_checked(&ui, "ok", true).unwrap();
+testing::submit(&ui, "profile").unwrap();
+assert!(render_to_string(&ui).contains("<output>Ada</output>"));
+```
+
+`bind:value` takes `Signal<String>` for input, select and textarea.
+`bind:checked` takes `Signal<bool>` for a checkbox. Bindings update the
+signal before the corresponding user handler. Native tests send `input`
+for `bind:value`, including select. The browser prevents default form submission.
+
+## lists
+
+Show a branch and render rows with stable keys.
+
+```rust
+use lumivy::{for_each, render_to_string, show, signal, view};
+
+let rows = signal(vec![(7u64, "Read")]);
+let ui = view! {
+    {show(move || rows.with(Vec::is_empty), || view! { <p>"Empty"</p> })}
+    <ul>{for_each(rows, |row| row.0, |(_, label)| view! { <li>{label}</li> })}</ul>
+};
+assert_eq!(render_to_string(&ui), "<ul><li>Read</li></ul>");
+rows.update(Vec::clear);
+assert_eq!(render_to_string(&ui), "<p>Empty</p><ul></ul>");
+```
+
+Keys must be unique and stable across reorders. The DOM keeps rows with
+unchanged keys. Put editable row fields in signals. `show_or` takes two
+branch builders. `when` chooses once when building the view.
+
+## events
+
+Choose the right handler signature and inspect an event.
+
+```rust
+use lumivy::{signal, testing, view};
+
+let sent = signal(false);
+let ui = view! {
+    <input id="search" on:keydown={move |key| {
+        if key == "Enter" { sent.set(true); }
+    }} />
+};
+testing::keydown(&ui, "search", "Enter").unwrap();
+assert!(sent.get());
+```
+
+- `move || ...` handles `click`, `submit`, `blur`, `focus` and `mount`.
+- `move |s| ...` receives a `String` for `input`, `change` and `keydown`.
+- `move |ev| ...` receives `&Event` for other DOM events like `keyup` or
+  `dragstart` and hyphenated custom events. Use `current_event()` to read
+  modifiers inside a fixed-signature handler.
+
+## routing
+
+Resolve path parameters and render a reactive route outlet.
+
+```rust
+use lumivy::router::{router_view, Router};
+use lumivy::{render_to_string, view};
+
+let router = Router::with_path(&["/", "/users/:id"], "/");
+let page = router_view(&router, |matched| match matched {
+    Some((route, params)) if route == "/users/:id" => {
+        let id = params["id"].clone();
+        view! { <p>{id}</p> }
+    }
+    Some(_) => view! { <p>"Home"</p> },
+    None => view! { <p>"Missing"</p> },
+});
+router.navigate("/users/7");
+assert_eq!(render_to_string(&page), "<p>7</p>");
+```
+
+In the browser use `lumivy::router::link` and `router.attach_popstate(scope)`
+for history. On the server initialize the router with the requested path.
+
+## testing
+
+Exercise handlers by HTML id in a native Rust test.
+
+```rust
+use lumivy::{render_to_string, signal, testing, view, with_ssr_scope};
+
+with_ssr_scope(|| {
+    let n = signal(0);
+    let ui = view! {
+        <button id="add" on:click={move || n.update(|x| *x += 1)}>{n}</button>
+    };
+    testing::click(&ui, "add").unwrap();
+    assert_eq!(testing::text(&ui, "add").unwrap(), "1");
+    assert_eq!(render_to_string(&ui), r#"<button id="add">1</button>"#);
+});
+```
+
+`testing` is available on native targets. Pass the id without `#`. A missing
+handler or a missing or duplicate id returns an error. Use `testing::text`
+for unescaped text inside one element and `render_to_string` for attributes
+and HTML escaping. Dynamic branches
+are rebuilt during lookup. Keep state outside those branches. For browser
+defaults, disabled controls, focus, bubbling and hydration use a browser test.
+
+## context
+
+Share typed state with children in the current app scope.
+
+```rust
+use lumivy::{provide_context, render_app, use_context, view, View};
+
+#[derive(Clone)]
+struct User(&'static str);
+
+fn greeting() -> View {
+    let user = use_context::<User>().expect("User provided by app");
+    view! { <p>"Hello " {user.0}</p> }
+}
+
+let html = render_app(|| {
+    provide_context(User("Ada"));
+    greeting()
+});
+assert_eq!(html, "<p>Hello Ada</p>");
+```
+
+`provide_context` needs an active scope. The app entry helpers create one.
+For shared mutable state put a `Signal<T>` inside the context. Read context
+while building the view and capture the handle in handlers.
+
+## cleanup
+
+Release external resources when a component or request scope ends.
+
+```rust
+use lumivy::{current_scope, render_app, view};
+use std::cell::Cell;
+use std::rc::Rc;
+
+let stopped = Rc::new(Cell::new(false));
+let html = render_app(|| {
+    let flag = Rc::clone(&stopped);
+    current_scope().unwrap().on_cleanup(move || flag.set(true));
+    view! { <p>"Ready"</p> }
+});
+assert_eq!(html, "<p>Ready</p>");
+assert!(stopped.get());
+```
+
+Register `on_cleanup` inside a scoped builder. A browser cleanup can cancel
+a timer or subscription. Dropping a `Mount` stops bindings and listeners.
+`Scope::dispose` leaves signal handles readable. `Scope::dispose_all` also
+frees the signals it owns. Avoid returning those handles from `with_ssr_scope`.
+
+## resources
+
+Connect a changing source to loading, success and error views.
+
+```rust
+use lumivy::{create_resource, render_to_string, signal, suspense_resource, view, Resource};
+
+let id = signal(1);
+let user: Resource<String, String> = create_resource(
+    move || id.get(),
+    |n, setter| {
+        if n == 1 { setter.resolve("Ada".to_owned()); }
+        else { setter.reject("Missing".to_owned()); }
+    },
+);
+let panel = suspense_resource(user,
+    || view! { <p>"Loading"</p> },
+    |err| view! { <p role="alert">{err}</p> },
+    |name| view! { <h2>{name}</h2> },
+);
+assert_eq!(render_to_string(&panel), "<h2>Ada</h2>");
+id.set(2);
+assert!(render_to_string(&panel).contains("Missing"));
+```
+
+For deferred work, complete the same setter later on the UI thread.
+Late completions from a superseded request are ignored. Use
+`create_hydrated_resource` to reuse an initial SSR value.
+
+## i18n
+
+Switch language without rebuilding the view.
+
+```rust
+use lumivy::i18n::{I18n, Locale};
+use lumivy::{render_to_string, view};
+
+let messages = I18n::with_entries(Locale::En, Locale::En, &[
+    (Locale::En, "save", "Save"), (Locale::De, "save", "Speichern"),
+]);
+let locale = messages.locale;
+let label = view! { <span>{move || messages.t_tracked("save")}</span> };
+locale.set(Locale::De);
+assert_eq!(render_to_string(&label), "<span>Speichern</span>");
+```
+
+Use `t_tracked` inside bindings and `t` when you need a snapshot.
+The dictionary falls back to the configured locale and then to the key.
+
+## hydration
+
+Share a view between the HTML response and the browser.
+
+```rust
+use lumivy::{render_app, view, View};
+
+fn app() -> View { view! { <main>"Ready"</main> } }
+let html = render_app(app);
+assert_eq!(html, "<main>Ready</main>");
+```
+
+`render_app` runs the builder and renderer in a fresh SSR scope per call.
+Insert the HTML into `<div id="app">`. In the WASM entry call
+`lumivy::hydrate_app("app", app)` with the same initial state, or
+`lumivy::mount_app("app", app)` for an empty root. Both take a builder
+and return `Result<Mount, String>`. Keep the handle for temporary views.
+For the page root, use `.unwrap_or_else(|e| panic!("{e}")).forget()`. See
+`examples/fullstack-app` for data transfer with `SsrData`.
+
+## errors
+
+Diagnose common compile errors and stale UI.
+
+- Start with the first file and line in `lumivy check --json`. Use
+  `cargo test` for the full compiler explanation.
+- `__lumivy_into_attr` means the expression has an unsupported attribute
+  type. Convert complex values to text. For an optional attribute use
+  a static `Option` or choose a branch with `show_or`.
+- If the message mentions `ClassExprMustProduceText`, use
+  `class:active={enabled}` for a boolean toggle.
+- If a click does nothing, check the `Mount` lifetime and confirm the
+  displayed expression reads its signal inside a binding.
+- If bundling reports a schema mismatch, match `wasm-bindgen-cli` to the
+  `wasm-bindgen` version in the application's `Cargo.lock`.

@@ -6,9 +6,9 @@ mod form;
 mod list;
 mod routing;
 
-use lumen::{render_to_string, Scope};
+use lumivy::{render_to_string, Scope};
 
-fn ssr(f: impl FnOnce() -> lumen::View) -> String {
+fn ssr(f: impl FnOnce() -> lumivy::View) -> String {
     let scope = Scope::new();
     let html = scope.run(|| render_to_string(&f()));
     scope.dispose();

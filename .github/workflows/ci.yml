@@ -15,6 +15,16 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.81.0
+        with:
+          targets: wasm32-unknown-unknown
+      - run: cargo check --workspace --locked --all-targets
+      - run: cargo check --workspace --locked --lib --target wasm32-unknown-unknown
+
   ci:
     runs-on: ubuntu-latest
     steps:
@@ -27,16 +37,23 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Format check
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
+
+      - name: Public documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --workspace --no-deps
 
       - name: Standalone examples (clippy + tests)
         run: |
+          cargo clippy --manifest-path examples/todo-app/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path examples/todo-app/Cargo.toml
           cargo clippy --manifest-path examples/fullstack-app/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path examples/fullstack-app/Cargo.toml
           cargo clippy --manifest-path examples/dom-bench/Cargo.toml --all-targets -- -D warnings
@@ -48,6 +65,19 @@ jobs:
           cargo check --manifest-path examples/fullstack-app/Cargo.toml --target wasm32-unknown-unknown
           cargo check --manifest-path examples/dom-bench/Cargo.toml --target wasm32-unknown-unknown
 
+      - name: Install wasm-bindgen for browser tests
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+
+      - name: Browser tests (scaffold, forms, SSR and hydration)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lumivy-browser"
+          source "$RUNNER_TEMP/lumivy-browser/bin/activate"
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps chromium
+          python scripts/browser_smoke.py
+
       - name: Website (fmt, clippy, tests, wasm clippy)
         run: |
           cargo fmt --manifest-path website/Cargo.toml --check
@@ -55,27 +85,37 @@ jobs:
           cargo test --manifest-path website/Cargo.toml
           cargo clippy --manifest-path website/Cargo.toml --lib --target wasm32-unknown-unknown -- -D warnings
 
-      - name: WASM size-optimized build (lumen-demo)
+      - name: WASM size-optimized build (lumivy-demo)
         run: |
-          cargo build -p lumen-demo --target wasm32-unknown-unknown --profile wasm-release
-          WASM=target/wasm32-unknown-unknown/wasm-release/lumen_demo.wasm
+          # Compare the same stripped intermediate as previous builds.
+          CARGO_PROFILE_WASM_RELEASE_STRIP=true cargo build --locked -p lumivy-demo --lib --target wasm32-unknown-unknown --profile wasm-release
+          WASM=target/wasm32-unknown-unknown/wasm-release/lumivy_demo.wasm
           SIZE=$(wc -c < "$WASM")
           GZIP_SIZE=$(gzip -9 -c "$WASM" | wc -c)
-          echo "lumen_demo.wasm (wasm-release, pre-wasm-bindgen): ${SIZE} bytes raw / ${GZIP_SIZE} bytes gzip"
+          echo "lumivy_demo.wasm (wasm-release, pre-wasm-bindgen): ${SIZE} bytes raw / ${GZIP_SIZE} bytes gzip"
           if [ "$SIZE" -gt 950000 ]; then
             echo "WASM pre-bindgen binary exceeds 950000 byte budget ($SIZE)"
             exit 1
           fi
 
-      - name: Package check (self-contained leaf crates)
+      - name: Check the browser bundle after wasm-bindgen
         run: |
-          for p in lumen-core lumen-macros lumen-cli; do
-            cargo package -p "$p"
-          done
+          cargo run --locked -q -p lumivy-cli -- build --example demo --out-dir target/browser-demo --release --no-opt
+          WASM=target/browser-demo/lumivy_demo_bg.wasm
+          SIZE=$(wc -c < "$WASM")
+          GZIP_SIZE=$(gzip -9n -c "$WASM" | wc -c)
+          echo "Browser WASM is $SIZE bytes raw / $GZIP_SIZE bytes gzip"
+          if [ "$SIZE" -gt 140000 ] || [ "$GZIP_SIZE" -gt 52000 ]; then
+            echo "Browser WASM exceeds 140000 bytes raw or 52000 bytes gzip"
+            exit 1
+          fi
+
+      - name: Verify all publishable packages together
+        run: cargo package --workspace --exclude lumivy-demo --locked
 
       - name: Upload WASM artifact
         uses: actions/upload-artifact@v4
         with:
-          name: lumen_demo-wasm
-          path: target/wasm32-unknown-unknown/wasm-release/lumen_demo.wasm
+          name: lumivy_demo-wasm
+          path: target/browser-demo/
           if-no-files-found: error

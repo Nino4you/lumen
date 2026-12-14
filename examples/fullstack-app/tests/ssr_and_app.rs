@@ -1,13 +1,13 @@
-use lumen::i18n::Locale;
-use lumen::{provide_ssr_data, render_to_string, Scope, SsrData, SSR_DATA_SCRIPT_ID};
-use lumen_fullstack_app::app::{build_app, mount_in_scope, Note};
+use lumivy::i18n::Locale;
+use lumivy::{provide_ssr_data, render_to_string, Scope, SsrData, SSR_DATA_SCRIPT_ID};
+use lumivy_fullstack_app::app::{build_app, mount_in_scope, Note};
 
 #[test]
 fn ssr_renders_routes_and_auth_guard_redirects_admin_to_login() {
     let scope = Scope::new();
     let (home, _, _) = mount_in_scope(scope, "/");
     let home_html = render_to_string(&home);
-    assert!(home_html.contains("Lumen Fullstack SSR + Hydration"));
+    assert!(home_html.contains("Lumivy Fullstack SSR + Hydration"));
     assert!(home_html.contains("Klicks: 0"));
     assert!(home_html.contains("API neu geladen"));
     assert!(home_html.contains("Client-Fetches: 1"));
@@ -34,7 +34,7 @@ fn ssr_data_skips_client_fetch_until_refetch() {
     server.insert("api_status", "Preloaded via SSR");
     let tag = server.to_script_tag();
     assert!(tag.contains(SSR_DATA_SCRIPT_ID));
-    let json = &tag["<script id=\"__lumen_ssr_data__\" type=\"application/json\">".len()
+    let json = &tag["<script id=\"__lumivy_ssr_data__\" type=\"application/json\">".len()
         ..tag.len() - "</script>".len()];
 
     let scope = Scope::new();

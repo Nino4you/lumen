@@ -1,6 +1,6 @@
 # Tutorial
 
-This guide walks through Lumen's main building blocks one step at a time:
+This guide walks through Lumivy's main building blocks one step at a time:
 `view!`, `Copy` signals, components, lists (`for_each`), context and async (`Resource`),
 SPA routing and the WASM dev server.
 
@@ -10,7 +10,7 @@ SPA routing and the WASM dev server.
 A reactive expression in `{ ... }` binds to exactly one text node:
 
 ```rust
-use lumen::{render_to_string, signal, view, View};
+use lumivy::{render_to_string, signal, view, View};
 
 pub fn counter() -> View {
     let count = signal(0i64);
@@ -36,7 +36,7 @@ Components are plain Rust functions (`fn(...) -> View`). Call them in
 `view!` as `<Component>`:
 
 ```rust
-use lumen::{view, View};
+use lumivy::{view, View};
 
 #[allow(non_snake_case)]
 fn Card(title: &str, children: View) -> View {
@@ -60,7 +60,7 @@ pub fn page() -> View {
 ## 3. Dynamic classes, styles, `show_or` and `for_each`
 
 ```rust
-use lumen::{for_each, show_or, signal, view, View};
+use lumivy::{for_each, show_or, signal, view, View};
 
 #[derive(Clone)]
 struct Item {
@@ -104,7 +104,7 @@ pub fn list_view() -> View {
 ## 4. Context and async resources (`Scope`, `provide_context`, `create_resource`)
 
 ```rust
-use lumen::{create_resource, provide_context, signal, suspense_resource, use_context, view, Scope, View};
+use lumivy::{create_resource, provide_context, signal, suspense_resource, use_context, view, Scope, View};
 
 #[derive(Clone)]
 struct ApiBase(&'static str);
@@ -115,7 +115,7 @@ pub fn profile_panel(scope: Scope) -> View {
         let user_id = signal(1u32);
         let api = use_context::<ApiBase>().unwrap();
 
-        let user = create_resource(
+        let user: lumivy::Resource<String, String> = create_resource(
             move || user_id.get(),
             move |id, setter| {
                 // In a WASM app this would run async, e.g. via spawn_local. Here it resolves at once:
@@ -136,8 +136,8 @@ pub fn profile_panel(scope: Scope) -> View {
 ## 5. SPA routing with `Router`, `nav_link` and `router_view`
 
 ```rust
-use lumen::router::{nav_link, router_view, GuardDecision, Router};
-use lumen::{view, View};
+use lumivy::router::{nav_link, router_view, GuardDecision, Router};
+use lumivy::{view, View};
 
 pub fn app_shell() -> View {
     let router = Router::new(&["/", "/users/:id"]);
@@ -169,12 +169,11 @@ pub fn app_shell() -> View {
 ## 6. Run it in the browser
 
 ```sh
-# Linux / macOS
-./scripts/dev.sh --example todo-app --port 8080
-
-# Windows PowerShell
-.\scripts\dev.ps1 -Example todo-app -Port 8080
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+cargo run -p lumivy-cli -- doctor --wasm --json
+cargo run -p lumivy-cli -- dev --example todo-app --port 8080
 ```
 
 The dev server rebuilds the WASM target when a file changes and reloads the tab.
-With `--release` / `-Release` it builds optimized (and compresses with `wasm-opt` if it is installed).
+Pass `--release` for an optimized build. If installed, `wasm-opt` runs automatically.

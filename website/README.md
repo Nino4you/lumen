@@ -1,6 +1,6 @@
-# Lumen website
+# Lumivy website
 
-The website for Lumen, built with Lumen. Every page is rendered to static
+The website for Lumivy, built with Lumivy. Every page is rendered to static
 HTML at build time; the interactive parts (header, search, the live cart
 demo, the code tour, the playground demos and the benchmark) are "islands"
 that hydrate in the browser from one WebAssembly bundle.
@@ -34,7 +34,10 @@ In Git Bash, `--base /lumen/` is rewritten into a Windows path; write
 
 The output is plain files: `index.html` per page, fingerprinted assets in
 `assets/`, `404.html`, `robots.txt` and, with `--site-url`, `sitemap.xml`.
-Any static host works.
+The site also serves `llms.txt` and `llms-full.txt`. The first is a short
+index with links to individual Markdown files. The second combines the
+listed sources. Edit `../llms.txt` to change their order or selection.
+The builder reads the same recipes embedded in `lumivy guide`.
 
 ## Deployment
 

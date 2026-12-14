@@ -2,7 +2,7 @@
 //! each change writes a single `d` attribute.
 
 use crate::platform;
-use lumen::{computed, signal, view, Computed, Signal, View};
+use lumivy::{computed, signal, view, Computed, Signal, View};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 const W: f64 = 600.0;

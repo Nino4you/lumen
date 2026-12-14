@@ -10,3 +10,4 @@ if ($Release) {
     $argsList += "--release"
 }
 python @argsList
+exit $LASTEXITCODE

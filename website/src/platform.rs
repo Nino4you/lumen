@@ -1,5 +1,5 @@
 //! Browser calls used by islands. On native targets (prerendering) they
-//! do nothing, so islands stay plain Lumen code.
+//! do nothing, so islands stay plain Lumivy code.
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -55,12 +55,12 @@ mod web {
         };
         let _ = r.set_attribute("data-theme", next);
         if let Some(s) = window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = s.set_item("lumen-theme", next);
+            let _ = s.set_item("lumivy-theme", next);
         }
     }
 
-    pub fn focus(nr: &lumen::NodeRef) {
-        let _ = lumen::node_ref_focus(nr);
+    pub fn focus(nr: &lumivy::NodeRef) {
+        let _ = lumivy::node_ref_focus(nr);
     }
 
     pub fn focus_id(id: &str) {
@@ -108,7 +108,7 @@ mod native {
     pub fn navigate(_url: &str) {}
     pub fn root_class(_name: &str, _on: bool) {}
     pub fn toggle_theme() {}
-    pub fn focus(_nr: &lumen::NodeRef) {}
+    pub fn focus(_nr: &lumivy::NodeRef) {}
     pub fn focus_id(_id: &str) {}
     pub fn scroll_into_view(_id: &str) {}
     pub fn reduced_motion() -> bool {

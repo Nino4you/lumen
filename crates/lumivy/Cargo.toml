@@ -1,0 +1,23 @@
+[package]
+name = "lumivy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Lumivy: a performance-first Rust web frontend framework."
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lumivy-core = { path = "../lumivy-core", version = "0.1.0" }
+lumivy-view = { path = "../lumivy-view", version = "0.1.0" }
+lumivy-router = { path = "../lumivy-router", version = "0.1.0" }
+lumivy-web = { path = "../lumivy-web", version = "0.1.0" }
+lumivy-i18n = { path = "../lumivy-i18n", version = "0.1.0" }

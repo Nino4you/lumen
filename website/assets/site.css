@@ -1,5 +1,5 @@
-/* Lumen website.
-   One accent: the lumen green-yellow (near 555 nm, where the eye is most
+/* Lumivy website.
+   One accent: the lumivy green-yellow (near 555 nm, where the eye is most
    sensitive). It marks only what is live or just changed. Everything else
    is ink on paper. */
 
@@ -12,10 +12,10 @@
   --ink-3: #636a8a;
   --rule: #dde0e8;
   --rule-strong: #c3c8d6;
-  --lumen: #c6f135;
-  --lumen-strong: #86b300;
-  --lumen-soft: rgba(198, 241, 53, 0.34);
-  --lumen-text: #3b5200;
+  --lumivy: #c6f135;
+  --lumivy-strong: #86b300;
+  --lumivy-soft: rgba(198, 241, 53, 0.34);
+  --lumivy-text: #3b5200;
   --danger: #b42318;
   --code-bg: #121731;
   --code-ink: #dfe3f4;
@@ -50,9 +50,9 @@
   --ink-3: #8a90b0;
   --rule: #242b49;
   --rule-strong: #353d62;
-  --lumen-strong: #c6f135;
-  --lumen-soft: rgba(198, 241, 53, 0.2);
-  --lumen-text: #d6f76b;
+  --lumivy-strong: #c6f135;
+  --lumivy-soft: rgba(198, 241, 53, 0.2);
+  --lumivy-text: #d6f76b;
   --danger: #ff8f80;
   --code-bg: #0a0e1d;
   --code-rule: #1f2644;
@@ -70,9 +70,9 @@
     --ink-3: #8a90b0;
     --rule: #242b49;
     --rule-strong: #353d62;
-    --lumen-strong: #c6f135;
-    --lumen-soft: rgba(198, 241, 53, 0.2);
-    --lumen-text: #d6f76b;
+    --lumivy-strong: #c6f135;
+    --lumivy-soft: rgba(198, 241, 53, 0.2);
+    --lumivy-text: #d6f76b;
     --danger: #ff8f80;
     --code-bg: #0a0e1d;
     --code-rule: #1f2644;
@@ -109,7 +109,7 @@ body {
 }
 
 ::selection {
-  background: var(--lumen);
+  background: var(--lumivy);
   color: #151a35;
 }
 
@@ -156,7 +156,7 @@ textarea {
 :focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
-  box-shadow: 0 0 0 5px var(--lumen);
+  box-shadow: 0 0 0 5px var(--lumivy);
   border-radius: 4px;
 }
 
@@ -268,7 +268,7 @@ textarea {
 }
 
 .text-link:hover {
-  text-decoration-color: var(--lumen-strong);
+  text-decoration-color: var(--lumivy-strong);
 }
 
 .kbd {
@@ -332,7 +332,7 @@ textarea {
 }
 
 .mark-lit {
-  fill: var(--lumen);
+  fill: var(--lumivy);
   stroke: var(--ink);
   stroke-width: 1.3;
 }
@@ -600,7 +600,7 @@ textarea {
   bottom: 10px;
   width: 3px;
   border-radius: 2px;
-  background: var(--lumen-strong);
+  background: var(--lumivy-strong);
 }
 
 .hit.active .hit-title {
@@ -664,7 +664,7 @@ textarea {
   height: 7px;
   margin-right: 9px;
   border-radius: 50%;
-  background: var(--lumen);
+  background: var(--lumivy);
   vertical-align: 1px;
 }
 
@@ -944,7 +944,7 @@ main {
 .cart-stats dd.live {
   color: var(--ink);
   text-decoration: underline;
-  text-decoration-color: var(--lumen);
+  text-decoration-color: var(--lumivy);
   text-decoration-thickness: 6px;
   text-underline-offset: -1px;
   text-decoration-skip-ink: none;
@@ -1045,7 +1045,7 @@ main {
 
 .chip.signal .chip-bg.flash-a,
 .chip.signal .chip-bg.flash-b {
-  stroke: var(--lumen-strong);
+  stroke: var(--lumivy-strong);
 }
 
 .wire.pulse-a {
@@ -1058,19 +1058,19 @@ main {
 
 @keyframes lit-a {
   from {
-    fill: var(--lumen);
+    fill: var(--lumivy);
   }
 }
 
 @keyframes lit-b {
   from {
-    fill: var(--lumen);
+    fill: var(--lumivy);
   }
 }
 
 @keyframes pulse-a {
   from {
-    stroke: var(--lumen-strong);
+    stroke: var(--lumivy-strong);
     stroke-width: 3;
     stroke-dasharray: 6 6;
     stroke-dashoffset: 24;
@@ -1079,7 +1079,7 @@ main {
 
 @keyframes pulse-b {
   from {
-    stroke: var(--lumen-strong);
+    stroke: var(--lumivy-strong);
     stroke-width: 3;
     stroke-dasharray: 6 6;
     stroke-dashoffset: 24;
@@ -1170,8 +1170,8 @@ main {
   height: 8px;
   margin-right: 10px;
   border-radius: 50%;
-  background: var(--lumen);
-  box-shadow: 0 0 0 3px var(--lumen-soft);
+  background: var(--lumivy);
+  box-shadow: 0 0 0 3px var(--lumivy-soft);
   vertical-align: 1px;
 }
 
@@ -1396,8 +1396,8 @@ main {
 }
 
 .task.over {
-  border-color: var(--lumen-strong);
-  box-shadow: inset 0 3px 0 var(--lumen);
+  border-color: var(--lumivy-strong);
+  box-shadow: inset 0 3px 0 var(--lumivy);
 }
 
 .task-pos {
@@ -1508,8 +1508,8 @@ output {
   height: 7px;
   margin-right: 8px;
   border-radius: 50%;
-  background: var(--lumen);
-  box-shadow: 0 0 0 3px var(--lumen-soft);
+  background: var(--lumivy);
+  box-shadow: 0 0 0 3px var(--lumivy-soft);
   vertical-align: 1px;
 }
 
@@ -1552,7 +1552,7 @@ output {
 }
 
 .wave-dot {
-  fill: var(--lumen);
+  fill: var(--lumivy);
   stroke: var(--ink);
   stroke-width: 2;
 }
@@ -1671,7 +1671,7 @@ output {
 }
 
 .bench-rows tr.selected td {
-  background: var(--lumen-soft);
+  background: var(--lumivy-soft);
 }
 
 .bench-rows:empty::after,
@@ -1780,7 +1780,7 @@ output {
 
 .toc a[aria-current="location"] {
   color: var(--ink);
-  border-left-color: var(--lumen-strong);
+  border-left-color: var(--lumivy-strong);
 }
 
 .edit {
@@ -1887,7 +1887,7 @@ output {
 }
 
 .prose a:not(.anchor):hover {
-  text-decoration-color: var(--lumen-strong);
+  text-decoration-color: var(--lumivy-strong);
 }
 
 .prose ul,
@@ -2167,6 +2167,6 @@ output {
   .wire.pulse-a,
   .wire.pulse-b {
     animation-name: none;
-    stroke: var(--lumen-strong);
+    stroke: var(--lumivy-strong);
   }
 }

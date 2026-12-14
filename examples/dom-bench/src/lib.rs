@@ -1,9 +1,9 @@
 //! Browser DOM performance benchmark (`js-framework-benchmark` operations)
-//! built on top of `lumen::for_each`, `lumen::batch`, and LIS keyed list reconciliation.
+//! built on top of `lumivy::for_each`, `lumivy::batch`, and LIS keyed list reconciliation.
 
 #[cfg(any(target_arch = "wasm32", test))]
-use lumen::Scope;
-use lumen::{for_each, signal, view, Signal, View};
+use lumivy::Scope;
+use lumivy::{for_each, signal, view, Signal, View};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -115,7 +115,7 @@ impl BenchController {
 
     pub fn update_every_10th(&self) {
         self.rows.with_untracked(|list| {
-            lumen::batch(|| {
+            lumivy::batch(|| {
                 for row in list.iter().step_by(10) {
                     row.label.update(|s| s.push_str(" !!!"));
                 }
@@ -185,7 +185,7 @@ pub fn build_bench_app() -> (View, BenchController) {
     let view = view! {
         <main class="container">
             <header class="jumbotron">
-                <h1>"Lumen DOM Benchmark"</h1>
+                <h1>"Lumivy DOM Benchmark"</h1>
                 <div class="controls">
                     <button id="run" type="button" on:click={move || c_run.run(1000)}>"Create 1,000 rows"</button>
                     <button id="runlots" type="button" on:click={move || c_lots.run(10000)}>"Create 10,000 rows"</button>
@@ -240,14 +240,14 @@ pub fn start() {
     };
     let scope = Scope::new();
     let (view, _) = scope.run(build_bench_app);
-    let mount = scope.run(|| lumen::mount(&view, &app));
-    std::mem::forget(mount);
+    let mount = scope.run(|| lumivy::mount(&view, &app));
+    mount.forget();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lumen::render_to_string;
+    use lumivy::render_to_string;
 
     #[test]
     fn bench_controller_operations_preserve_invariants() {

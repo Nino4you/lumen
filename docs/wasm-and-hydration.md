@@ -1,6 +1,20 @@
-# WASM, Hydration, `lumen-cli` & Size Optimization (`lumen-web`)
+# WASM, Hydration, `lumivy-cli` & Size Optimization (`lumivy-web`)
 
-`lumen-web` mounts or hydrates a `View` once inside an owned `Scope`, binding one `Effect` per reactive node or attribute. Dropping the returned `Mount` disposes the root `Scope` and removes all effects, DOM event listeners, portals, and `NodeRef` handles.
+`lumivy-web` mounts or hydrates a `View` once inside an owned `Scope`, binding one `Effect` per reactive node or attribute. Dropping the returned `Mount` disposes the root `Scope` and removes all effects, DOM event listeners, portals, and `NodeRef` handles.
+
+## App entry points
+
+Write `fn app() -> View` once. For SSR, `lumivy::render_app(app)` builds
+and renders the view inside a fresh `with_ssr_scope`. Insert that owned
+HTML into the root. On WASM use `lumivy::hydrate_app("app", app)` for
+pre-rendered HTML or `lumivy::mount_app("app", app)` for an empty root.
+
+The browser helpers look up the HTML id without `#` and run the builder
+inside the new scope, so context and effects work from the first line
+of `app()`. They return `Result<Mount, String>`. Dropping the handle
+disposes listeners and effects. A page root can use
+`.expect("mount #app").forget()` to stay live until page unload. For
+removable widgets keep the handle and drop it on teardown.
 
 ## Mounting vs. Hydrating
 
@@ -17,8 +31,8 @@
 
 Skip duplicate initial client fetches after SSR by serializing preloaded payloads into HTML (`examples/fullstack-app` demonstrates the full flow):
 
-- **Server**: populate `SsrData::new()` (`insert(key, value)`), provide it inside `with_ssr_scope(|| { provide_ssr_data(ssr.clone()); ... })`, and embed `ssr.to_script_tag()` (`<script id="__lumen_ssr_data__" type="application/json">...</script>` with `<`/`>`/`&` JSON-escaped against `</script>` breakout).
-- **Client**: read with `lumen::read_ssr_data()`, call `provide_ssr_data(ssr)` in the hydration `Scope`, and create resources via `create_hydrated_resource(key, source, decode, fetcher)` (or `create_resource_with_initial`). The first read consumes the entry and skips `fetcher`, while subsequent `source` changes or `.refetch()` fetch normally.
+- **Server**: populate `SsrData::new()` (`insert(key, value)`), provide it inside `with_ssr_scope(|| { provide_ssr_data(ssr.clone()); ... })`, and embed `ssr.to_script_tag()` (`<script id="__lumivy_ssr_data__" type="application/json">...</script>` with `<`/`>`/`&` JSON-escaped against `</script>` breakout).
+- **Client**: read with `lumivy::read_ssr_data()`, call `provide_ssr_data(ssr)` in the hydration `Scope`, and create resources via `create_hydrated_resource(key, source, decode, fetcher)` (or `create_resource_with_initial`). The first read consumes the entry and skips `fetcher`, while subsequent `source` changes or `.refetch()` fetch normally.
 
 ## DOM Features
 
@@ -29,30 +43,36 @@ Skip duplicate initial client fetches after SSR by serializing preloaded payload
 - **Portals**: `portal("#modal-root", child)` mounts `child` into the matching selector (or `body`), flushes its `on_mount` hooks, and removes portaled nodes when the owning `Scope` disposes.
 - **Controlled Elements**:
   - `<input>`, `<textarea>`, `<select>` support `value` two-way sync via a bound `value` attribute plus `on:input` / `on:change` handlers, or `bind:value={sig}` (`<input>`/`<textarea>`/`<select>`, `Signal<String>` only), which writes the signal on each input event and syncs the `value` property on updates.
-  - `<input type="checkbox">` supports `bind:checked={sig}` (`Signal<bool>` only): the signal drives the `checked` attribute and the `checked` property, and each `change` event toggles the signal. A bound `checked` attribute (`checked={sig}`) also syncs the `checked` property on every update, so programmatic changes apply after user interaction and after `form.reset()`.
+  - `<input type="checkbox">` supports `bind:checked={sig}` (`Signal<bool>` only): the signal drives the `checked` attribute and the `checked` property, and each `change` event reads the target's checked state. A bound `checked` attribute (`checked={sig}`) also syncs the `checked` property on every update, so programmatic changes apply after user interaction and after `form.reset()`.
   - `<dialog>` with `BoundBool` `"open"` syncs via `showModal()` / `close()`.
-  - `<a data-lumen-link>` (from `lumen::router::link` / `nav_link`) automatically calls `prevent_default()` on click.
+  - `<a data-lumivy-link>` (from `lumivy::router::link` / `nav_link`) automatically calls `prevent_default()` on click.
 
-## Rust CLI (`lumen-cli`) & Dev-Server
+## Rust CLI (`lumivy-cli`) & Dev-Server
 
 Requires `wasm32-unknown-unknown` target and `wasm-bindgen-cli`:
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli
+cargo install wasm-bindgen-cli --version 0.2.130
 
 # Built-in zero-dependency Rust CLI (new / dev / build):
-cargo run -p lumen-cli -- new my-app
-cargo run -p lumen-cli -- dev --example todo-app --port 8080
-cargo run -p lumen-cli -- build --example demo --release
+cargo run -p lumivy-cli -- new my-app
+cargo run -p lumivy-cli -- dev --example todo-app --port 8080
+cargo run -p lumivy-cli -- build --example demo --release
 
 # Or run the fullstack SSR + Hydration showcase:
-cargo run -p lumen-cli -- build --example fullstack-app --release
+cargo run -p lumivy-cli -- build --example fullstack-app --release
 cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 ```
 
-Passing `--release` uses `[profile.wasm-release]` (`opt-level = "z"`, `lto = true`, `strip = true`, `panic = "abort"` — shrinking `lumen_demo_bg.wasm` to **87,341 bytes raw / 32,482 bytes gzip**) and automatically runs `wasm-opt -Oz` with before/after byte savings when installed on `PATH` (pass `--no-opt` to skip). `lumen dev` uses Server-Sent Events (`/__lumen_events` with `/__lumen_version` polling fallback) for instant browser reload after rebuilds.
+Passing `--release` selects `[profile.wasm-release]` when available and
+falls back to Cargo's release profile elsewhere. The CLI removes debug names
+and producer metadata at the wasm-bindgen step. With `wasm-opt` on `PATH`
+it also runs `wasm-opt -Oz` unless you pass `--no-opt`. See the
+[measured bundle sizes](perf-budget.md).
 
-`lumen build` and `lumen dev` copy static assets into the output folder: files next to `index.html` with an asset extension (`style.css`, images, fonts, `.webmanifest`, `.txt`, `.xml`) and everything in a `public/` folder, keeping its subfolders. Link them as usual, e.g. `<link rel="stylesheet" href="style.css">`; changes to them trigger a live reload.
+`lumivy dev` uses Server-Sent Events (`/__lumivy_events` with `/__lumivy_version` polling fallback) for instant browser reload after rebuilds.
+
+`lumivy build` and `lumivy dev` copy static assets into the output folder: files next to `index.html` with an asset extension (`style.css`, images, fonts, `.webmanifest`, `.txt`, `.xml`) and regular files in `public/`, preserving subfolders and skipping symbolic links. Link them as usual, e.g. `<link rel="stylesheet" href="style.css">`; changes to them trigger a live reload.
 
 The standalone Python wrapper (`scripts/dev_server.py`, `scripts/dev.ps1`, `scripts/dev.sh`) remains available with the same `--example`, `--port`, and `--release` flags.

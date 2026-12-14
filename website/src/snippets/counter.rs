@@ -1,4 +1,4 @@
-use lumen::{signal, view, View};
+use lumivy::{signal, view, View};
 
 pub fn counter() -> View {
     let count = signal(0);

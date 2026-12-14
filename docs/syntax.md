@@ -1,8 +1,8 @@
-# Lumen syntax guide
+# Lumivy syntax guide
 
 `view!` builds a `View` tree. SSR renders it to a string. The browser renderer mounts or hydrates the same tree. Signals are `Copy` — capture by copy, do not clone. A signal read at build time is read once; a read inside a bound expression updates (one effect per reactive node or attribute).
 
-**Contents** — [1 Quick start](#1-quick-start) · [2 What binds where](#2-what-binds-where) · [3 Children](#3-children) · [4 Attributes](#4-attributes) · [5 Events](#5-events) · [6 Forms](#6-forms) · [7 Lists](#7-lists) · [8 Conditionals](#8-conditionals) · [9 Components](#9-components) · [10 `class` and `style`](#10-class-and-style) · [11 Builder and `lumen::html`](#11-builder-and-lumenhtml) · [12 Pitfalls](#12-pitfalls) · [13 Recipes](#13-recipes)
+**Contents** — [1 Quick start](#1-quick-start) · [2 What binds where](#2-what-binds-where) · [3 Children](#3-children) · [4 Attributes](#4-attributes) · [5 Events](#5-events) · [6 Forms](#6-forms) · [7 Lists](#7-lists) · [8 Conditionals](#8-conditionals) · [9 Components](#9-components) · [10 `class` and `style`](#10-class-and-style) · [11 Builder and `lumivy::html`](#11-builder-and-lumivyhtml) · [12 Pitfalls](#12-pitfalls) · [13 Recipes](#13-recipes)
 
 Rust samples are doctests. Samples that must not compile use `compile_fail`.
 
@@ -11,7 +11,7 @@ Rust samples are doctests. Samples that must not compile use `compile_fail`.
 A counter is a signal, a text binding, and a click handler.
 
 ```rust
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let count = signal(0);
 let v = view! {
@@ -87,7 +87,7 @@ A bool-valued `class={..}` (`class={true}`, `class={sig}` for `Signal<bool>`) is
 The builder's `.child(..)` accepts the same value shapes, numbers included (`el("p").child(items.len())` renders `2`).
 
 ```rust
-use lumen::{computed, render_to_string, signal, view, View};
+use lumivy::{computed, render_to_string, signal, view, View};
 
 fn badge(text: &str) -> View {
     view! { <span class="badge">{text}</span> }
@@ -125,7 +125,7 @@ Shapes and rendering: §2. Notes on the underlying variants:
 - `Signal<String>`/`Computed<String>` and `Signal<bool>`/`Computed<bool>` keep the fast paths `AttrValue::Bound` and `AttrValue::BoundBool`; other reactive text uses `AttrValue::Dynamic`, a closure returning `bool` uses `AttrValue::DynamicBool`, and a static `bool` uses `AttrValue::StaticBool`.
 
 ```rust
-use lumen::{render_to_string, view};
+use lumivy::{render_to_string, view};
 
 let who = "hi";
 let owned = "own".to_string();
@@ -138,7 +138,7 @@ assert_eq!(
 ```
 
 ```rust
-use lumen::{render_to_string, view};
+use lumivy::{render_to_string, view};
 
 let n = 3i32;
 let ch = 'x';
@@ -151,7 +151,7 @@ assert_eq!(
 ```
 
 ```rust
-use lumen::{computed, render_to_string, signal, view};
+use lumivy::{computed, render_to_string, signal, view};
 
 let title = signal("hi".to_string());
 let count = signal(2i32);
@@ -175,7 +175,7 @@ assert_eq!(render_to_string(&v), r#"<button type="button" title="hi" tabindex="3
 ```
 
 ```rust
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let off = signal(false);
 let v = view! {
@@ -192,7 +192,7 @@ assert_eq!(render_to_string(&v), "<div hidden data-on>x</div>");
 `tabindex=0`, `data-x=1.5`, and `maxlength=-1` (no braces) are accepted as static text — the same applies after `style:` (`style:opacity=0.5`). Only plain decimal is allowed: hex (`0x10`), octal/binary, and suffixed forms (`1u8`, `1.5f32`) are compile errors, pointed at the literal token:
 
 ```rust
-use lumen::{render_to_string, view};
+use lumivy::{render_to_string, view};
 
 let v = view! { <input tabindex=0 cols=3 maxlength=-1 /> };
 assert_eq!(render_to_string(&v), r#"<input tabindex="0" cols="3" maxlength="-1">"#);
@@ -202,7 +202,7 @@ assert_eq!(render_to_string(&v), r#"<div data-x="1.5" style="opacity:0.5"></div>
 ```
 
 ```rust,compile_fail
-use lumen::{render_to_string, view};
+use lumivy::{render_to_string, view};
 
 let v = view! { <div tabindex=0x10></div> };
 assert_eq!(render_to_string(&v), "");
@@ -215,7 +215,7 @@ numeric attribute literals must be plain decimal (e.g. `0`, `1.5`); use "..." or
 Any other value form after `=` is rejected with `expected "string", number, or {expr} after =`:
 
 ```rust,compile_fail
-use lumen::{render_to_string, view};
+use lumivy::{render_to_string, view};
 
 let v = view! { <div title=foo></div> };
 assert_eq!(render_to_string(&v), "");
@@ -226,7 +226,7 @@ expected "string", number, or {expr} after =
 ```
 
 ```rust
-use lumen::{el, render_to_string, view};
+use lumivy::{el, render_to_string, view};
 
 let name = "Ada".to_string();
 
@@ -243,7 +243,7 @@ assert_eq!(render_to_string(&v), r#"<div title="Ada">x</div>"#);
 Eight events: `on:mount` (after attach, once), `on:click`, `on:input`, `on:submit` (browser renderer calls `preventDefault()` first), `on:change`, `on:keydown`, `on:blur`, `on:focus`. Builder methods drop the colon (`on_mount`, `on_click`/`onclick`, `on_input`/`oninput`, `on_submit`/`onsubmit`, `on_change`, `on_keydown`, `on_blur`, `on_focus`); argument shapes are in §2. Handlers are stored on the `Element`, so a native test can take one from the tree and call it:
 
 ```rust
-use lumen::{render_to_string, signal, view, View};
+use lumivy::{render_to_string, signal, view, View};
 
 let clicks = signal(0);
 let text_in = signal(String::new());
@@ -271,14 +271,14 @@ assert_eq!(clicks.get_untracked(), 2);
 
 ### Other DOM events and the `Event` type
 
-Every other DOM event works as `on:<name>` with a handler that takes `&Event`: drag and drop (`on:dragstart`, `on:dragover`, `on:drop`, ...), `on:contextmenu`, `on:dblclick`, `on:keyup`, `on:pointerdown`, `on:wheel`, `on:paste`, media and animation events, and so on. A name containing `-` (`on:my-event`) is a custom event. Any other unknown name, such as a typo like `on:clik`, is a compile error. The builder form is `.on("dragstart", |ev| ..)`.
+Every other DOM event works as `on:<name>` with a handler that takes `&Event`: drag and drop (`on:dragstart`, `on:dragover`, `on:drop`, ...), `on:contextmenu`, `on:dblclick`, `on:keyup`, `on:pointerdown`, `on:wheel`, `on:paste`, media and animation events, and so on. A name containing `-` (`on:my-event`) is a custom event. Any other unknown name, such as a typo like `on:clik`, is a compile error. The macro suggests common corrections such as `on:click` and shows the handler signature when the closure takes the wrong number of arguments. The builder form is `.on("dragstart", |ev| ..)`.
 
 `Event` reads the browser event on demand: `key()`, `code()`, `ctrl_key()`, `shift_key()`, `alt_key()`, `meta_key()`, `client_x()`, `client_y()`, `button()`, `value()`, `checked()`, `data(format)` / `set_data(format, data)` (drag data), `prevent_default()`, `stop_propagation()` and `event_type()`. For anything else, `raw()` returns the `web_sys::Event` in the browser (`ev.raw().and_then(|r| r.downcast_ref::<web_sys::Event>())`).
 
-The fixed-signature handlers above (`on:click`, `on:keydown`, ...) keep their shapes. Inside them, `current_event()` returns the event being handled, e.g. for modifiers or `prevent_default()`. Outside a handler it is `None`. Calling `stop_propagation()` in an `on:click` also stops outer Lumen click handlers.
+The fixed-signature handlers above (`on:click`, `on:keydown`, ...) keep their shapes. Inside them, `current_event()` returns the event being handled, e.g. for modifiers or `prevent_default()`. Outside a handler it is `None`. Calling `stop_propagation()` in an `on:click` also stops outer Lumivy click handlers.
 
 ```rust
-use lumen::{current_event, render_to_string, signal, view};
+use lumivy::{current_event, render_to_string, signal, view};
 
 let dragged = signal(String::new());
 let saved = signal(false);
@@ -317,7 +317,7 @@ Limits:
 - If the element also has `on:input` (or `on:change` for `bind:checked`), the signal is written first, then your handler runs with the same value.
 
 ```rust
-use lumen::{render_to_string, signal, view, View};
+use lumivy::{render_to_string, signal, view, View};
 
 let name = signal("Ada".to_string());
 let seen = signal(String::new());
@@ -334,7 +334,7 @@ assert_eq!(seen.get_untracked(), "Bob");
 ```
 
 ```rust
-use lumen::{render_to_string, signal, view, View};
+use lumivy::{render_to_string, signal, view, View};
 
 let bio = signal("hi".to_string());
 let agree = signal(true);
@@ -361,7 +361,7 @@ On `<textarea>`, SSR renders the `value` as text content, preceded by one newlin
 On `<select>`, `value` (bound or plain) picks the option: SSR marks the first `<option>` whose `value` (or, without one, its text) matches as `selected`, and the browser keeps the selection in sync when options are added later, e.g. after loading them.
 
 ```rust
-use lumen::{for_each, render_to_string, signal, view};
+use lumivy::{for_each, render_to_string, signal, view};
 
 let choice = signal("b".to_string());
 let options = signal(vec!["a", "b"]);
@@ -378,7 +378,7 @@ assert_eq!(
 ```
 
 ```rust
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let agree = signal(true);
 
@@ -404,7 +404,7 @@ Three list helpers. Pick by where the data lives.
 Keys give a row its identity across renders. A key is never rendered. Keys must be unique within one list.
 
 ```rust
-use lumen::{for_each, render_to_string, signal, view};
+use lumivy::{for_each, render_to_string, signal, view};
 
 let items = signal(vec![1u64, 2]);
 
@@ -418,7 +418,7 @@ assert_eq!(render_to_string(&v), "<ul><li>1</li><li>2</li><li>3</li></ul>");
 ```
 
 ```rust
-use lumen::{keyed_list, render_to_string, signal, view};
+use lumivy::{keyed_list, render_to_string, signal, view};
 
 let rows = signal(vec![signal("First".to_string()), signal("Second".to_string())]);
 
@@ -432,7 +432,7 @@ assert_eq!(render_to_string(&v), "<ul><li>Renamed</li><li>Second</li></ul>");
 ```
 
 ```rust
-use lumen::{each, render_to_string, view};
+use lumivy::{each, render_to_string, view};
 
 let v = view! {
     <ul>{each(["a", "b"], |x| *x, |x| view! { <li>{x}</li> })}</ul>
@@ -449,7 +449,7 @@ assert_eq!(render_to_string(&v), "<ul><li>a</li><li>b</li></ul>");
 | `when(cond, render)` | Plain `bool`, evaluated at build time | Static. Returns `Option<View>`. Use inside `view!` for a one-time choice. |
 
 ```rust
-use lumen::{render_to_string, show, show_or, signal, view, when};
+use lumivy::{render_to_string, show, show_or, signal, view, when};
 
 let logged_in = signal(false);
 
@@ -475,7 +475,7 @@ assert_eq!(render_to_string(&v), "<div><span>Welcome</span><button>Logout</butto
 A component is a function returning a `View`; name it in PascalCase to use it as a tag. Props are positional arguments in signature order — a literal prop passes a Rust value (`label="Neu"` → `&str`), an expression prop passes its value (`title={name}`) — and children become the last argument as a `View` when present (a self-closing tag passes none, so its signature has no `View` parameter). A path works too: `<ui::Box flag>{child}</ui::Box>` calls `ui::Box(flag, child)` and converts the result with `.into()`.
 
 ```rust
-use lumen::{render_to_string, view, View};
+use lumivy::{render_to_string, view, View};
 
 #[allow(non_snake_case)]
 fn Badge(label: &str) -> View {
@@ -498,10 +498,10 @@ assert_eq!(render_to_string(&v), r#"<section class="card"><h2>Hi</h2><span class
 
 ## 10. `class` and `style`
 
-Forms and value shapes: §2. Merge rules: several `class="…"` literals merge (`class="a" class="b"` → `class="a b"`), and at most one `class={expr}` may follow them, its value appended after the literals. In the browser, a dynamic `class={..}` write replaces the whole `class` attribute and a dynamic `style={..}` write replaces the whole `style` attribute, but `lumen-web` re-applies the current `class:` toggles and `style:` props after each such update — the two forms compose (see Pitfalls).
+Forms and value shapes: §2. Merge rules: several `class="…"` literals merge (`class="a" class="b"` → `class="a b"`), and at most one `class={expr}` may follow them, its value appended after the literals. In the browser, a dynamic `class={..}` write replaces the whole `class` attribute and a dynamic `style={..}` write replaces the whole `style` attribute, but `lumivy-web` re-applies the current `class:` toggles and `style:` props after each such update — the two forms compose (see Pitfalls).
 
 ```rust
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let active = signal(true);
 let opacity = signal("0.8".to_string());
@@ -529,7 +529,7 @@ assert_eq!(
 A bool-valued `class={..}` — `class={true}`, `class={sig}` for `Signal<bool>`/`Computed<bool>`, or a closure returning `bool` — is a compile error pointing to `class:name={cond}` for a toggle:
 
 ```rust,compile_fail
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let on = signal(true);
 let v = view! { <div class={on}>"x"</div> };
@@ -543,7 +543,7 @@ error[E0277]: the trait bound `&&&&...: __ClassExprMustProduceTextUseClassNameCo
 In the builder, `.class(..)` and `.attr("class", ..)` merge into one `class` attribute — empty pieces add no spaces — so the builder never emits two.
 
 ```rust
-use lumen::{el, render_to_string, view};
+use lumivy::{el, render_to_string, view};
 
 let v = el("p").class("lit").attr("class", "").class("b").build();
 assert_eq!(render_to_string(&v), r#"<p class="lit b"></p>"#);
@@ -552,14 +552,14 @@ let v = view! { <p style:z-index={3} style:flex-grow={1.5}>"x"</p> };
 assert_eq!(render_to_string(&v), r#"<p style="z-index:3;flex-grow:1.5">x</p>"#);
 ```
 
-## 11. Builder and `lumen::html`
+## 11. Builder and `lumivy::html`
 
 `view!` is the short form. The builder is plain Rust calls. Both build the same `View` tree.
 
-`el("div")` starts a builder for any tag. `lumen::html::{div, span, ...}` has one function per HTML element. Each returns an `ElementBuilder` for that tag.
+`el("div")` starts a builder for any tag. `lumivy::html::{div, span, ...}` has one function per HTML element. Each returns an `ElementBuilder` for that tag.
 
 ```rust
-use lumen::{html, render_to_string, signal, view, View};
+use lumivy::{html, render_to_string, signal, view, View};
 
 let name = signal("Ada".to_string());
 
@@ -577,7 +577,7 @@ let v2 = view! { <div class="wrap" title={name}><p>"Hello"</p></div> };
 assert_eq!(render_to_string(&v2), render_to_string(&v));
 ```
 
-A glob import (`use lumen::html::*;`) works, but put it inside a function body: at module level of a binary, `fn main` shadows `html::main` and names like `link`/`option`/`i` clash with locals.
+A glob import (`use lumivy::html::*;`) works, but put it inside a function body: at module level of a binary, `fn main` shadows `html::main` and names like `link`/`option`/`i` clash with locals.
 
 What `.attr(name, value)` accepts:
 
@@ -596,10 +596,10 @@ What `.attr(name, value)` accepts:
 What `.attr` does not accept:
 
 - `Signal<T>` or `Computed<T>` for an arbitrary user type `T: Display`. The builder has no blanket conversion for it. Use a closure: `.attr("title", move || sig.get().to_string())`, or use `view!`, which accepts it directly.
-- A closure returning a user `Display` type, unless you opt in with `impl AttrOutput for MyType {}`. In `view!` no opt-in is needed. `AttrOutput` is re-exported as `lumen::AttrOutput`:
+- A closure returning a user `Display` type, unless you opt in with `impl AttrOutput for MyType {}`. In `view!` no opt-in is needed. `AttrOutput` is re-exported as `lumivy::AttrOutput`:
 
 ```rust
-use lumen::{html, render_to_string, AttrOutput, View};
+use lumivy::{html, render_to_string, AttrOutput, View};
 
 struct Badge(u8);
 
@@ -616,7 +616,7 @@ assert_eq!(render_to_string(&v), r#"<div data-badge="badge-3">x</div>"#);
 ```
 
 ```rust
-use lumen::{html, render_to_string, signal, View};
+use lumivy::{html, render_to_string, signal, View};
 
 let count = signal(2i32);
 
@@ -636,7 +636,7 @@ assert_eq!(
 The builder equivalents of `bind:value` and `bind:checked` are `bind_value(sig)` and `bind_checked(sig)`.
 
 ```rust
-use lumen::{html, render_to_string, signal, View};
+use lumivy::{html, render_to_string, signal, View};
 
 let name = signal("Ada".to_string());
 
@@ -647,7 +647,7 @@ let field: View = html::input()
 assert_eq!(render_to_string(&field), r#"<input type="text" value="Ada">"#);
 ```
 
-`lumen::html` covers 110 elements: `a`, `abbr`, `address`, `area`, `article`, `aside`, `audio`, `b`, `base`, `bdi`, `bdo`, `blockquote`, `body`, `br`, `button`, `canvas`, `caption`, `cite`, `code`, `col`, `colgroup`, `data`, `datalist`, `dd`, `del`, `details`, `dfn`, `dialog`, `div`, `dl`, `dt`, `em`, `embed`, `fieldset`, `figcaption`, `figure`, `footer`, `form`, `h1` to `h6`, `head`, `header`, `hgroup`, `hr`, `html`, `i`, `iframe`, `img`, `input`, `ins`, `kbd`, `label`, `legend`, `li`, `link`, `main`, `map`, `mark`, `menu`, `meta`, `meter`, `nav`, `noscript`, `object`, `ol`, `optgroup`, `option`, `output`, `p`, `picture`, `pre`, `progress`, `q`, `rp`, `rt`, `ruby`, `s`, `samp`, `search`, `section`, `select`, `slot`, `small`, `source`, `span`, `strong`, `sub`, `summary`, `sup`, `table`, `tbody`, `td`, `template`, `textarea`, `tfoot`, `th`, `thead`, `time`, `title`, `tr`, `track`, `u`, `ul`, `var`, `video`, `wbr`.
+`lumivy::html` covers 110 elements: `a`, `abbr`, `address`, `area`, `article`, `aside`, `audio`, `b`, `base`, `bdi`, `bdo`, `blockquote`, `body`, `br`, `button`, `canvas`, `caption`, `cite`, `code`, `col`, `colgroup`, `data`, `datalist`, `dd`, `del`, `details`, `dfn`, `dialog`, `div`, `dl`, `dt`, `em`, `embed`, `fieldset`, `figcaption`, `figure`, `footer`, `form`, `h1` to `h6`, `head`, `header`, `hgroup`, `hr`, `html`, `i`, `iframe`, `img`, `input`, `ins`, `kbd`, `label`, `legend`, `li`, `link`, `main`, `map`, `mark`, `menu`, `meta`, `meter`, `nav`, `noscript`, `object`, `ol`, `optgroup`, `option`, `output`, `p`, `picture`, `pre`, `progress`, `q`, `rp`, `rt`, `ruby`, `s`, `samp`, `search`, `section`, `select`, `slot`, `small`, `source`, `span`, `strong`, `sub`, `summary`, `sup`, `table`, `tbody`, `td`, `template`, `textarea`, `tfoot`, `th`, `thead`, `time`, `title`, `tr`, `track`, `u`, `ul`, `var`, `video`, `wbr`.
 
 Excluded: `script` and `style`. They are raw-text elements, and SSR escapes text children. `svg` and `math` are not HTML elements. Use `el("script")` or `el("svg")` for those tags. See Pitfalls.
 
@@ -660,7 +660,7 @@ Macro diagnostics point at the offending token — the second `id="b"`, the void
 Void elements are `area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `source`, `track`, `wbr`. Write them self-closed: `<br />`, `<img src="a.png" />`. An empty explicit close (`<br></br>`) also compiles; an **unclosed** void element (`<img src="a.png">` with no `/>` and no closing tag) is a compile error, as is any content inside one:
 
 ```rust,compile_fail
-use lumen::{render_to_string, view};
+use lumivy::{render_to_string, view};
 
 let v = view! { <br>"x"</br> };
 assert_eq!(render_to_string(&v), "");
@@ -671,7 +671,7 @@ void element `<br>` cannot have children: write `<br />` and move the content ou
 ```
 
 ```rust,compile_fail
-use lumen::{render_to_string, view};
+use lumivy::{render_to_string, view};
 
 let v = view! { <div><img src="a.png"></div> };
 assert_eq!(render_to_string(&v), "");
@@ -686,7 +686,7 @@ void element `<img>` must be self-closed: end the tag with `/>`
 An attribute name may appear once per element. `bind:value` counts as `value`, and `bind:checked` counts as `checked`. `class:` and `style:` names count with their prefix. The one exception is `class`: any number of literals plus at most one `class={expr}` merge into one attribute. A bare `class` is neither a mergeable literal nor the one `{expr}` — it occupies the `class={..}` slot alone, so a second bare `class`, or a bare `class` next to a literal/`{expr}`, is the duplicate-`class={..}` error below (a single bare `class` renders `class=""`).
 
 ```rust,compile_fail
-use lumen::{render_to_string, view};
+use lumivy::{render_to_string, view};
 
 let v = view! { <div id="a" id="b">"x"</div> };
 assert_eq!(render_to_string(&v), "");
@@ -697,7 +697,7 @@ duplicate attribute `id` on `<div>`
 ```
 
 ```rust,compile_fail
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let a = signal("a".to_string());
 let b = signal("b".to_string());
@@ -710,7 +710,7 @@ duplicate `class={..}` on `<p>`: use one expression, or `class:name={cond}` per 
 ```
 
 ```rust,compile_fail
-use lumen::{render_to_string, view};
+use lumivy::{render_to_string, view};
 
 let v = view! { <p class class>"x"</p> };
 assert_eq!(render_to_string(&v), "");
@@ -723,7 +723,7 @@ duplicate `class={..}` on `<p>`: use one expression, or `class:name={cond}` per 
 ### `bind:` on the wrong element or with the wrong type
 
 ```rust,compile_fail
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let s = signal("x".to_string());
 let v = view! { <section bind:value={s}>"x"</section> };
@@ -735,7 +735,7 @@ assert_eq!(render_to_string(&v), "");
 ```
 
 ```rust,compile_fail
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let s = signal(false);
 let v = view! { <div bind:checked={s}>"x"</div> };
@@ -747,7 +747,7 @@ assert_eq!(render_to_string(&v), "");
 ```
 
 ```rust,compile_fail
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let s = signal(false);
 let v = view! { <input type="radio" bind:checked={s} /> };
@@ -759,7 +759,7 @@ assert_eq!(render_to_string(&v), "");
 ```
 
 ```rust,compile_fail
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let s = signal(3i32);
 let v = view! { <input bind:value={s} /> };
@@ -775,7 +775,7 @@ error[E0308]: mismatched types: expected `Signal<String>`, found `Signal<i32>`
 Only the shapes in the attribute table convert. Anything else is a type error at the expression.
 
 ```rust,compile_fail
-use lumen::{render_to_string, view};
+use lumivy::{render_to_string, view};
 
 let bytes: Vec<u8> = vec![1, 2];
 let v = view! { <div title={bytes}>"x"</div> };
@@ -783,7 +783,7 @@ assert_eq!(render_to_string(&v), "");
 ```
 
 ```text
-error[E0599]: the method `__lumen_into_attr` exists for reference `&&&&lumen_view::__AttrWrap<Vec<u8>>`, but its trait bounds were not satisfied: method cannot be called on `&&&&lumen_view::__AttrWrap<Vec<u8>>` due to unsatisfied trait bounds
+error[E0599]: the method `__lumivy_into_attr` exists for reference `&&&&lumivy_view::__AttrWrap<Vec<u8>>`, but its trait bounds were not satisfied: method cannot be called on `&&&&lumivy_view::__AttrWrap<Vec<u8>>` due to unsatisfied trait bounds
 ```
 
 ### Reactive `Option` in an attribute
@@ -797,7 +797,7 @@ Workarounds, in order of preference:
 3. Use `show` to add or remove a whole element, when the element itself is optional.
 
 ```rust,compile_fail
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let opt = signal(None::<&'static str>);
 let v = view! { <div title={move || opt.get()}>"x"</div> };
@@ -805,13 +805,13 @@ assert_eq!(render_to_string(&v), "");
 ```
 
 ```text
-error[E0599]: the method `__lumen_into_attr` exists for reference `&&&&lumen_view::__AttrWrap<{closure@...}>`, but its trait bounds were not satisfied
+error[E0599]: the method `__lumivy_into_attr` exists for reference `&&&&lumivy_view::__AttrWrap<{closure@...}>`, but its trait bounds were not satisfied
 ```
 
 The `{closure@...}` span is the closure's source location, so it differs per file. The error code and the method name do not:
 
 ```rust
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let opt = signal(None::<&'static str>);
 
@@ -832,7 +832,7 @@ Boolean attributes use presence semantics, including `aria-*`. `aria-hidden={tru
 Write the string form instead.
 
 ```rust
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let open = signal(true);
 
@@ -848,10 +848,10 @@ assert_eq!(render_to_string(&v), r#"<div aria-hidden="false">x</div>"#);
 
 ### Reactive `class={..}` and `style={..}` preserve `class:` toggles and `style:` props in the browser
 
-SSR merges a reactive `class={..}` value with `class:` toggles into one attribute, and merges a reactive `style={..}` value with `style:` props into one `style` attribute. In the browser, setting a dynamic `class` or `style` attribute replaces the whole attribute, but `lumen-web` tracks the active `class:` toggles and `style:` props (`DynClassState` / `DynStyleState`) and re-applies the current ones after every dynamic attribute update. Both forms therefore compose: the reactive expression supplies the base value and the toggles/props remain applied. The same applies to a dynamic `style={..}` with `style:prop={val}` props; empty toggle/prop values are not re-applied.
+SSR merges a reactive `class={..}` value with `class:` toggles into one attribute, and merges a reactive `style={..}` value with `style:` props into one `style` attribute. In the browser, setting a dynamic `class` or `style` attribute replaces the whole attribute, but `lumivy-web` tracks the active `class:` toggles and `style:` props (`DynClassState` / `DynStyleState`) and re-applies the current ones after every dynamic attribute update. Both forms therefore compose: the reactive expression supplies the base value and the toggles/props remain applied. The same applies to a dynamic `style={..}` with `style:prop={val}` props; empty toggle/prop values are not re-applied.
 
 ```rust
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let extra = signal("dyn".to_string());
 let active = signal(true);
@@ -866,10 +866,10 @@ In the browser, updating `extra` rewrites the base `class` and then re-applies t
 
 ### `<script>` and `<style>` text is escaped
 
-SSR escapes every text child, but `<script>`/`<style>` are raw-text elements (no entity decoding), so escaped code will not run as written — hence no `script`/`style` helper in `lumen::html` (§11), and `el("script")` has the same escaping. Do not put raw JavaScript or CSS in their text children:
+SSR escapes every text child, but `<script>`/`<style>` are raw-text elements (no entity decoding), so escaped code will not run as written — hence no `script`/`style` helper in `lumivy::html` (§11), and `el("script")` has the same escaping. Do not put raw JavaScript or CSS in their text children:
 
 ```rust
-use lumen::{el, render_to_string};
+use lumivy::{el, render_to_string};
 
 let v = el("script").child("if (a < b && c) { x = \"y\"; }").build();
 assert_eq!(
@@ -883,7 +883,7 @@ assert_eq!(
 `{n.get()}` reads once, when the view is built. `{n}` and `{move || n.get()}` bind. The first form is a snapshot. It looks reactive in SSR and goes stale in the browser.
 
 ```rust
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let n = signal(1);
 
@@ -904,7 +904,7 @@ assert_eq!(render_to_string(&bound), "<p>2</p>");
 `bind:value` owns the field. A `Computed` owns the validity. `show_or` renders exactly one branch.
 
 ```rust
-use lumen::{computed, render_to_string, show_or, signal, view};
+use lumivy::{computed, render_to_string, show_or, signal, view};
 
 let name = signal(String::new());
 let valid = computed(move || !name.get().trim().is_empty());
@@ -933,7 +933,7 @@ assert_eq!(render_to_string(&v), r#"<form><label>Name<input type="text" value="A
 The list is one `Signal<Vec<(u64, String)>>`. `for_each` keys rows by id. The add and remove handlers only mutate the signal. Row identity and per-row effects are preserved across changes.
 
 ```rust
-use lumen::{for_each, render_to_string, signal, view};
+use lumivy::{for_each, render_to_string, signal, view};
 
 let draft = signal(String::new());
 let todos = signal(vec![(1u64, "Write docs".to_string())]);
@@ -985,7 +985,7 @@ assert_eq!(
 One signal holds the active tab. Each button toggles its own class with a closure.
 
 ```rust
-use lumen::{render_to_string, signal, view};
+use lumivy::{render_to_string, signal, view};
 
 let tab = signal("Home");
 
@@ -1012,7 +1012,7 @@ assert_eq!(
 `disabled` follows the same validity signal as the validation message. The button cannot be submitted by mouse or keyboard while the field is empty.
 
 ```rust
-use lumen::{computed, render_to_string, signal, view};
+use lumivy::{computed, render_to_string, signal, view};
 
 let name = signal(String::new());
 let empty = computed(move || name.get().trim().is_empty());

@@ -1,4 +1,4 @@
-//! The Lumen website. Pages are rendered to HTML at build time by the
+//! The Lumivy website. Pages are rendered to HTML at build time by the
 //! `site` binary; the interactive parts ("islands") are hydrated in the
 //! browser by this crate compiled to WebAssembly.
 

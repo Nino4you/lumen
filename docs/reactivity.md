@@ -1,6 +1,6 @@
-# Reactivity, Scope, Context & Resource (`lumen-core`)
+# Reactivity, Scope, Context & Resource (`lumivy-core`)
 
-`lumen-core` has zero external dependencies and backs Lumen's thread-local reactive runtime.
+`lumivy-core` has zero external dependencies and backs Lumivy's thread-local reactive runtime.
 
 ## Signals & Derived Values
 
@@ -37,7 +37,7 @@ Scoped dependency injection without prop drilling:
 
 ## Async Data Fetching (`Resource<T, E>`)
 
-Defined in `crates/lumen-core/src/resource.rs` (runtime-agnostic so it works in native tests, SSR, or `wasm-bindgen-futures::spawn_local`):
+Defined in `crates/lumivy-core/src/resource.rs` (runtime-agnostic so it works in native tests, SSR, or `wasm-bindgen-futures::spawn_local`):
 
 - `create_resource(source, fetcher) -> Resource<T, E>`
   - `source: impl Fn() -> S + 'static` runs tracked; whenever dependencies read in `source` change (or `res.refetch()` is called), `state` transitions to `ResourceState::Loading` and `fetcher(src, setter)` runs untracked with a version-stamped `ResourceSetter<T, E>`.

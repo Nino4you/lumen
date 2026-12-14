@@ -1,11 +1,11 @@
 [package]
-name = "lumen-todo-app"
+name = "lumivy-todo-app"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.74"
+rust-version = "1.81"
 license = "MIT"
 publish = false
-description = "Todo demo app for the Lumen framework"
+description = "Todo demo app for the Lumivy framework"
 
 # Standalone crate: detach from the parent workspace in ../../Cargo.toml
 # (not a workspace member; build with --manifest-path pointing here).
@@ -15,10 +15,7 @@ description = "Todo demo app for the Lumen framework"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-lumen = { path = "../../crates/lumen" }
+lumivy = { path = "../../crates/lumivy" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# HtmlDialogElement: needed by lumen-web's renderer (feature unification
-# enables it for the whole graph; the demo's feature list misses it).
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlDialogElement"] }
 wasm-bindgen = "0.2"

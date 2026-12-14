@@ -72,7 +72,7 @@ mod tests {
         assert!(INDEX.iter().any(|e| e.path == "/docs/syntax/#5-events"));
         assert!(INDEX
             .iter()
-            .any(|e| e.path == "/docs/syntax/#11-builder-and-lumenhtml"));
+            .any(|e| e.path == "/docs/syntax/#11-builder-and-lumivyhtml"));
     }
 
     #[test]

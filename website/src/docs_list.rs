@@ -17,6 +17,12 @@ pub const DOCS: &[DocEntry] = &[
         group: "Start here",
     },
     DocEntry {
+        slug: "agents",
+        title: "Coding agents",
+        file: "agents.md",
+        group: "Start here",
+    },
+    DocEntry {
         slug: "tutorial",
         title: "Tutorial",
         file: "tutorial.md",

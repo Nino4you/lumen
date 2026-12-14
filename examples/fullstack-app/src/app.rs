@@ -1,9 +1,9 @@
 //! Shared UI between the native SSR HTTP server (`main.rs`) and the
 //! browser WASM hydrator (`lib.rs`).
 
-use lumen::i18n::{I18n, Locale};
-use lumen::router::{nav_link, router_view, GuardDecision, Router};
-use lumen::{
+use lumivy::i18n::{I18n, Locale};
+use lumivy::router::{nav_link, router_view, GuardDecision, Router};
+use lumivy::{
     create_hydrated_resource, error_boundary_reactive, for_each, portal, provide_context, show,
     show_or, signal, suspense_resource, use_context, view, NodeRef, Resource, ResourceSetter,
     Scope, Signal, View,
@@ -65,8 +65,8 @@ fn build_i18n() -> Rc<I18n> {
             (Locale::En, "nav.notes", "Notes"),
             (Locale::De, "nav.admin", "Admin"),
             (Locale::En, "nav.admin", "Admin"),
-            (Locale::De, "home.title", "Lumen Fullstack SSR + Hydration"),
-            (Locale::En, "home.title", "Lumen Fullstack SSR + Hydration"),
+            (Locale::De, "home.title", "Lumivy Fullstack SSR + Hydration"),
+            (Locale::En, "home.title", "Lumivy Fullstack SSR + Hydration"),
             (
                 Locale::De,
                 "home.subtitle",
@@ -99,9 +99,9 @@ fn NavBar(router: Router) -> View {
     view! {
         <header class="topbar">
             <nav class="nav">
-                {nav_link(&router, "/", "active", lumen::reactive(move || i_home.t_tracked("nav.home")))}
-                {nav_link(&router, "/notes", "active", lumen::reactive(move || i_notes.t_tracked("nav.notes")))}
-                {nav_link(&router, "/admin", "active", lumen::reactive(move || i_admin.t_tracked("nav.admin")))}
+                {nav_link(&router, "/", "active", lumivy::reactive(move || i_home.t_tracked("nav.home")))}
+                {nav_link(&router, "/notes", "active", lumivy::reactive(move || i_notes.t_tracked("nav.notes")))}
+                {nav_link(&router, "/admin", "active", lumivy::reactive(move || i_admin.t_tracked("nav.admin")))}
             </nav>
             <div class="actions">
                 <button
@@ -208,7 +208,6 @@ fn notes_page() -> View {
                     <input
                         type="text"
                         ref={input_ref}
-                        on:mount={move || ctx.mounted_flag.set(true)}
                         placeholder="Neue Notiz..."
                         value={draft}
                         on:input={move |v| draft.set(v)}
@@ -366,7 +365,7 @@ pub fn build_app(initial_path: &str, auto_resolve_resource: bool) -> (View, Rout
                 view! {
                     <div class="modal-backdrop">
                         <div class="modal-card" role="dialog" aria-label="App Info">
-                            <h2>"Über Lumen"</h2>
+                            <h2>"Über Lumivy"</h2>
                             <p>"Design-agnostisches Rust-Framework mit Fine-Grained Signals, SSR & Hydration."</p>
                             <button type="button" class="primary" on:click={move || modal_open.set(false)}>
                                 "Schließen"
@@ -379,7 +378,7 @@ pub fn build_app(initial_path: &str, auto_resolve_resource: bool) -> (View, Rout
     );
 
     let root = view! {
-        <div class="shell" class:dark={dark}>
+        <div class="shell" class:dark={dark} on:mount={move || mounted_flag.set(true)}>
             <NavBar router={router_nav} />
             {router_view(&router_outlet.clone(), move |matched| {
                 let r = router_outlet.clone();

@@ -1,8 +1,8 @@
 //! Small syntax highlighter for the code on the site (Rust, shell, TOML,
-//! HTML). Output is a Lumen `View`, so the same code renders on the server
+//! HTML). Output is a Lumivy `View`, so the same code renders on the server
 //! and hydrates in the browser.
 
-use lumen::{el, View};
+use lumivy::{el, View};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tok {
@@ -465,7 +465,7 @@ mod tests {
             ("sh", "cargo run --release # build\necho 'hi' | grep h"),
             (
                 "toml",
-                "[dependencies]\nlumen = { git = \"x\", default = true }",
+                "[dependencies]\nlumivy = { git = \"x\", default = true }",
             ),
             ("html", "<a href=\"/\">x</a><!-- c -->"),
             ("text", "plain"),
@@ -507,14 +507,14 @@ mod tests {
 
     #[test]
     fn shell_and_toml() {
-        let k = kinds("sh", "cargo test --workspace # all\nlumen dev");
+        let k = kinds("sh", "cargo test --workspace # all\nlumivy dev");
         assert!(k.contains(&(Tok::Func, "cargo".into())));
         assert!(k.contains(&(Tok::Attr, "--workspace".into())));
         assert!(k.contains(&(Tok::Comment, "# all".into())));
-        assert!(k.contains(&(Tok::Func, "lumen".into())));
-        let k = kinds("toml", "[dependencies]\nlumen = { git = \"x\" }");
+        assert!(k.contains(&(Tok::Func, "lumivy".into())));
+        let k = kinds("toml", "[dependencies]\nlumivy = { git = \"x\" }");
         assert!(k.contains(&(Tok::Type, "[dependencies]".into())));
-        assert!(k.contains(&(Tok::Attr, "lumen".into())));
+        assert!(k.contains(&(Tok::Attr, "lumivy".into())));
         assert!(k.contains(&(Tok::Attr, "git".into())));
         assert!(k.contains(&(Tok::Str, "\"x\"".into())));
     }

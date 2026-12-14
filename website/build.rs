@@ -46,7 +46,7 @@ fn main() {
 
     let mut code = String::from("pub static INDEX: &[Entry] = &[\n");
     let pages: &[(&str, &str, &str)] = &[
-        ("Home", "Lumen", "/"),
+        ("Home", "Lumivy", "/"),
         ("Playground", "Live demos", "/playground/"),
         ("Performance", "Benchmarks", "/performance/"),
         ("Changelog", "Release notes", "/changelog/"),

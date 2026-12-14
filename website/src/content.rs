@@ -165,26 +165,16 @@ pub struct Text {
     pub nf_home: &'static str,
 }
 
-const CARGO_DEP: &str = r#"[dependencies]
-lumen = { git = "https://github.com/Nino4you/lumen" }
+const STEP_NEW: &str = r#"cargo install --git https://github.com/Nino4you/lumen lumivy-cli --locked
+lumivy new my-app
+cd my-app"#;
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element"] }"#;
+const STEP_VIEW: &str = include_str!("../../crates/lumivy-cli/templates/counter.rs");
 
-const STEP_VIEW: &str = r#"use lumen::{signal, view, View};
-
-pub fn counter() -> View {
-    let count = signal(0);
-    view! {
-        <button type="button" on:click={move || count.update(|n| *n += 1)}>
-            "Clicked " {count} " times"
-        </button>
-    }
-}"#;
-
-const STEP_RUN: &str = r#"cargo install --git https://github.com/Nino4you/lumen lumen-cli
-lumen dev --port 8080"#;
+const STEP_RUN: &str = r#"lumivy check
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+lumivy dev --port 8080"#;
 
 const IDEA_SIGNALS: &str = r#"let count = signal(0);
 
@@ -194,10 +184,10 @@ view! {
 }"#;
 
 const IDEA_SSR: &str = r#"// Server: HTML for the first response
-let html = lumen::render_to_string(&app());
+let html = lumivy::render_app(app);
 
 // Browser: attach the same view to that HTML
-let mount = lumen::hydrate(&app(), &root);"#;
+let mount = lumivy::hydrate_app("app", app).unwrap();"#;
 
 const IDEA_DESIGN: &str = r#"view! {
     <button class="tab"
@@ -219,21 +209,21 @@ pub static EN: Text = Text {
     search_hint: "Enter opens, arrows move, Esc closes",
     theme: "Switch light or dark theme",
     menu: "Menu",
-    github: "Lumen on GitHub",
+    github: "Lumivy on GitHub",
     other_lang: "Deutsch",
     copy: "Copy",
     copied: "Copied to the clipboard",
     copy_failed: "Copy failed. Select the text and copy it by hand.",
 
-    title: "Lumen: Rust UI that updates only what changed",
-    description: "Lumen is a Rust framework for web interfaces. Each text node and attribute is bound to the signals it reads, so a change updates exactly that node. Server rendering and hydration use the same views.",
+    title: "Lumivy: Rust UI that updates only what changed",
+    description: "Lumivy is a Rust framework for web interfaces. Each text node and attribute is bound to the signals it reads, so a change updates exactly that node. Server rendering and hydration use the same views.",
     hero_title: "Change one value, update one node.",
-    hero_lead: "Lumen is a Rust framework for web interfaces. Every text node and attribute is bound to the signals it reads, so a change runs one small update instead of re-rendering a component. The same views render on the server and hydrate in the browser.",
+    hero_lead: "Lumivy is a Rust framework for web interfaces. Every text node and attribute is bound to the signals it reads, so a change runs one small update instead of re-rendering a component. The same views render on the server and hydrate in the browser.",
     cta_primary: "Start the tutorial",
     cta_secondary: "View on GitHub",
-    install_label: "Add Lumen from Git. A crates.io release is planned.",
+    install_label: "Add Lumivy from Git. A crates.io release is planned.",
 
-    demo_caption: "This cart is a Lumen component. The tree below it is its DOM. Add an item and watch which nodes get written.",
+    demo_caption: "This cart is a Lumivy component. The tree below it is its DOM. Add an item and watch which nodes get written.",
     cart_title: "Cart",
     cart_items: "Items",
     cart_total: "Total",
@@ -246,11 +236,11 @@ pub static EN: Text = Text {
     money_suffix: "",
     decimal: '.',
 
-    ideas_title: "How Lumen works",
+    ideas_title: "How Lumivy works",
     ideas: [
         Idea {
             title: "Signals instead of diffing",
-            body: "Write `{count}` in a view and Lumen creates one effect for that text node. When `count` changes, that effect runs and writes the new text. There is no virtual DOM and nothing to compare.",
+            body: "Write `{count}` in a view and Lumivy creates one effect for that text node. When `count` changes, that effect runs and writes the new text. There is no virtual DOM and nothing to compare.",
             code: IDEA_SIGNALS,
         },
         Idea {
@@ -260,7 +250,7 @@ pub static EN: Text = Text {
         },
         Idea {
             title: "Your design, your CSS",
-            body: "Lumen ships no styles and no component library. Use plain classes, Tailwind or CSS variables, and bind them with `class:` and `style:` where they change.",
+            body: "Lumivy ships no styles and no component library. Use plain classes, Tailwind or CSS variables, and bind them with `class:` and `style:` where they change.",
             code: IDEA_DESIGN,
         },
     ],
@@ -292,12 +282,12 @@ pub static EN: Text = Text {
 
     start_title: "Start in three steps",
     steps: [
-        Step { title: "Add Lumen", body: "Lumen is not on crates.io yet. Depend on the Git repository, plus `wasm-bindgen` and `web-sys` for the browser build.", lang: "toml", code: CARGO_DEP },
-        Step { title: "Write a component", body: "A component is a function that returns a `View`. The `view!` macro reads like HTML.", lang: "rust", code: STEP_VIEW },
-        Step { title: "Run it", body: "Install the CLI from the repository. `lumen dev` rebuilds and reloads the page when you save.", lang: "sh", code: STEP_RUN },
+        Step { title: "Create a project", body: "Install the CLI from Git. The new app includes a counter, an interaction test and `AGENTS.md`.", lang: "sh", code: STEP_NEW },
+        Step { title: "Open src/lib.rs", body: "Edit `app()` to change both the HTML preview and the browser UI. The generated counter uses one signal.", lang: "rust", code: STEP_VIEW },
+        Step { title: "Test and run", body: "Run native tests first. Install the browser tools once, then use `lumivy dev` for live reload.", lang: "sh", code: STEP_RUN },
     ],
 
-    footer_note: "MIT licensed. Every page on this site is rendered by Lumen at build time, and its interactive parts are hydrated in the browser.",
+    footer_note: "MIT licensed. Every page on this site is rendered by Lumivy at build time, and its interactive parts are hydrated in the browser.",
     built_from: "Built from",
 
     nf_title: "This page doesn't exist",
@@ -317,21 +307,21 @@ pub static DE: Text = Text {
     search_hint: "Enter öffnet, Pfeiltasten wählen, Esc schließt",
     theme: "Helles oder dunkles Design",
     menu: "Menü",
-    github: "Lumen auf GitHub",
+    github: "Lumivy auf GitHub",
     other_lang: "English",
     copy: "Kopieren",
     copied: "In die Zwischenablage kopiert",
     copy_failed: "Kopieren fehlgeschlagen. Markier den Text und kopier ihn von Hand.",
 
-    title: "Lumen: Rust-UI, die nur aktualisiert, was sich ändert",
-    description: "Lumen ist ein Rust-Framework für Weboberflächen. Jeder Textknoten und jedes Attribut ist an die Signale gebunden, die es liest. Eine Änderung aktualisiert genau diesen Knoten. Server-Rendering und Hydration nutzen dieselben Views.",
+    title: "Lumivy: Rust-UI, die nur aktualisiert, was sich ändert",
+    description: "Lumivy ist ein Rust-Framework für Weboberflächen. Jeder Textknoten und jedes Attribut ist an die Signale gebunden, die es liest. Eine Änderung aktualisiert genau diesen Knoten. Server-Rendering und Hydration nutzen dieselben Views.",
     hero_title: "Ein Wert ändert sich, ein Knoten folgt.",
-    hero_lead: "Lumen ist ein Rust-Framework für Weboberflächen. Jeder Textknoten und jedes Attribut ist an die Signale gebunden, die es liest. Eine Änderung löst deshalb ein kleines Update aus, statt eine Komponente neu zu rendern. Dieselben Views rendern auf dem Server und werden im Browser hydriert.",
+    hero_lead: "Lumivy ist ein Rust-Framework für Weboberflächen. Jeder Textknoten und jedes Attribut ist an die Signale gebunden, die es liest. Eine Änderung löst deshalb ein kleines Update aus, statt eine Komponente neu zu rendern. Dieselben Views rendern auf dem Server und werden im Browser hydriert.",
     cta_primary: "Tutorial starten",
     cta_secondary: "Auf GitHub ansehen",
-    install_label: "Lumen per Git einbinden. Ein Release auf crates.io ist geplant.",
+    install_label: "Lumivy per Git einbinden. Ein Release auf crates.io ist geplant.",
 
-    demo_caption: "Dieser Warenkorb ist eine Lumen-Komponente. Darunter steht sein DOM-Baum. Leg einen Artikel hinein und sieh, welche Knoten geschrieben werden.",
+    demo_caption: "Dieser Warenkorb ist eine Lumivy-Komponente. Darunter steht sein DOM-Baum. Leg einen Artikel hinein und sieh, welche Knoten geschrieben werden.",
     cart_title: "Warenkorb",
     cart_items: "Artikel",
     cart_total: "Summe",
@@ -344,11 +334,11 @@ pub static DE: Text = Text {
     money_suffix: " €",
     decimal: ',',
 
-    ideas_title: "So funktioniert Lumen",
+    ideas_title: "So funktioniert Lumivy",
     ideas: [
         Idea {
             title: "Signale statt Vergleichen",
-            body: "Steht `{count}` in einem View, legt Lumen für diesen Textknoten genau einen Effekt an. Ändert sich `count`, läuft dieser Effekt und schreibt den neuen Text. Es gibt kein virtuelles DOM und nichts zu vergleichen.",
+            body: "Steht `{count}` in einem View, legt Lumivy für diesen Textknoten genau einen Effekt an. Ändert sich `count`, läuft dieser Effekt und schreibt den neuen Text. Es gibt kein virtuelles DOM und nichts zu vergleichen.",
             code: IDEA_SIGNALS,
         },
         Idea {
@@ -358,7 +348,7 @@ pub static DE: Text = Text {
         },
         Idea {
             title: "Dein Design, dein CSS",
-            body: "Lumen bringt weder Styles noch eine Komponentenbibliothek mit. Nimm normale Klassen, Tailwind oder CSS-Variablen und binde sie mit `class:` und `style:` dort, wo sie sich ändern.",
+            body: "Lumivy bringt weder Styles noch eine Komponentenbibliothek mit. Nimm normale Klassen, Tailwind oder CSS-Variablen und binde sie mit `class:` und `style:` dort, wo sie sich ändern.",
             code: IDEA_DESIGN,
         },
     ],
@@ -390,12 +380,12 @@ pub static DE: Text = Text {
 
     start_title: "In drei Schritten starten",
     steps: [
-        Step { title: "Lumen einbinden", body: "Lumen ist noch nicht auf crates.io. Binde das Git-Repository ein, dazu `wasm-bindgen` und `web-sys` für den Browser-Build.", lang: "toml", code: CARGO_DEP },
-        Step { title: "Eine Komponente schreiben", body: "Eine Komponente ist eine Funktion, die einen `View` zurückgibt. Das Makro `view!` liest sich wie HTML.", lang: "rust", code: STEP_VIEW },
-        Step { title: "Starten", body: "Installier das CLI aus dem Repository. `lumen dev` baut neu und lädt die Seite, sobald du speicherst.", lang: "sh", code: STEP_RUN },
+        Step { title: "Projekt anlegen", body: "Installiere die CLI aus Git. Das Projekt enthält einen Zähler, einen Klicktest und eine `AGENTS.md`.", lang: "sh", code: STEP_NEW },
+        Step { title: "src/lib.rs öffnen", body: "Ändere `app()` für die HTML-Vorschau und die Browser-Oberfläche. Der Zähler verwendet ein Signal.", lang: "rust", code: STEP_VIEW },
+        Step { title: "Testen und starten", body: "Starte zuerst die nativen Tests. Installiere einmalig die Browser-Werkzeuge und nutze danach `lumivy dev` mit Live-Reload.", lang: "sh", code: STEP_RUN },
     ],
 
-    footer_note: "MIT-Lizenz. Jede Seite dieser Website wird beim Build von Lumen gerendert, ihre interaktiven Teile werden im Browser hydriert.",
+    footer_note: "MIT-Lizenz. Jede Seite dieser Website wird beim Build von Lumivy gerendert, ihre interaktiven Teile werden im Browser hydriert.",
     built_from: "Gebaut aus",
 
     nf_title: "Diese Seite gibt es nicht",

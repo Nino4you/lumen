@@ -1,14 +1,14 @@
-//! Every page of the site, rendered with Lumen at build time.
+//! Every page of the site, rendered with Lumivy at build time.
 
 use super::assets::Assets;
 use super::markdown::{self, Doc, Heading};
-use lumen::{fragment, provide_context, render_to_string, view, Scope, View};
-use lumen_website::content::{
+use lumivy::{fragment, provide_context, render_to_string, view, Scope, View};
+use lumivy_website::content::{
     base, doc_path, english_source, href, nav, Lang, Text, DOCS, EN, GITHUB, GITHUB_BLOB,
 };
-use lumen_website::demos::SOURCES;
-use lumen_website::highlight::code_block;
-use lumen_website::islands::{self, chrome::logo, App, Props};
+use lumivy_website::demos::SOURCES;
+use lumivy_website::highlight::code_block;
+use lumivy_website::islands::{self, chrome::logo, App, Props};
 use std::fs;
 use std::path::Path;
 
@@ -76,7 +76,7 @@ fn island(name: &str, props: &Props, class: &str) -> String {
     )
 }
 
-const THEME_SCRIPT: &str = r#"(function(){var d=document.documentElement,m=matchMedia("(prefers-color-scheme: dark)");function s(){try{return localStorage.getItem("lumen-theme")}catch(e){return null}}function a(){d.setAttribute("data-theme",s()||(m.matches?"dark":"light"))}a();m.addEventListener("change",a);if(/Mac|iPhone|iPad/.test(navigator.platform))d.setAttribute("data-mac","");d.classList.add("js")})();"#;
+const THEME_SCRIPT: &str = r#"(function(){var d=document.documentElement,m=matchMedia("(prefers-color-scheme: dark)");function s(){try{return localStorage.getItem("lumivy-theme")}catch(e){return null}}function a(){d.setAttribute("data-theme",s()||(m.matches?"dark":"light"))}a();m.addEventListener("change",a);if(/Mac|iPhone|iPad/.test(navigator.platform))d.setAttribute("data-mac","");d.classList.add("js")})();"#;
 
 fn footer(t: &Text, ctx: &Ctx) -> String {
     let links = fragment(nav(t).into_iter().map(|(label, path)| {
@@ -93,11 +93,12 @@ fn footer(t: &Text, ctx: &Ctx) -> String {
         <footer class="site-footer">
             <div class="footer-inner">
                 <div class="footer-brand">
-                    <a class="brand" href={href("/")}>{logo()}<span>"Lumen"</span></a>
+                    <a class="brand" href={href("/")}>{logo()}<span>"Lumivy"</span></a>
                     <p>{t.footer_note}</p>
                 </div>
                 <ul class="footer-nav">
                     {links}
+                    <li><a href={href("/llms.txt")}>"llms.txt"</a></li>
                     <li><a href={GITHUB}>"GitHub"</a></li>
                 </ul>
                 <div class="footer-meta">
@@ -153,12 +154,12 @@ fn document(page: &Page, ctx: &Ctx) -> String {
 <title>{title}</title>
 <meta name="description" content="{desc}">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="Lumen">
+<meta property="og:site_name" content="Lumivy">
 <meta property="og:title" content="{title}">
 <meta property="og:description" content="{desc}">
 <meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0d1122" media="(prefers-color-scheme: dark)">
-<meta name="lumen-base" content="{b}">
+<meta name="lumivy-base" content="{b}">
 {head_extra}<link rel="icon" href="{b}favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="{b}{css}">
 <link rel="modulepreload" href="{b}{js}">
@@ -209,7 +210,7 @@ fn home(lang: Lang, ctx: &Ctx) -> Page {
         path: path.clone(),
         lang,
     };
-    let install = "cargo add lumen --git https://github.com/Nino4you/lumen";
+    let install = "cargo add lumivy --git https://github.com/Nino4you/lumen";
     let hero_island = in_page(|| island("hero", &props, "hero-stage"));
     let tour_island = in_page(|| island("tour", &props, "tour-stage"));
     let kb = format!("{:.1} KB", ctx.assets.script_kb());
@@ -377,7 +378,7 @@ fn toc(headings: &[Heading]) -> String {
 fn pager(i: usize) -> String {
     let prev = i.checked_sub(1).and_then(|p| DOCS.get(p));
     let next = DOCS.get(i + 1);
-    let side = |d: Option<&lumen_website::content::DocEntry>,
+    let side = |d: Option<&lumivy_website::content::DocEntry>,
                 rel: &'static str,
                 label: &'static str| match d {
         Some(d) => view! {
@@ -426,13 +427,13 @@ fn doc_page(
         doc.title.clone()
     };
     let description = match lang {
-        Lang::En => format!("{title}: part of the Lumen documentation, a Rust framework for web interfaces with fine-grained signals, server rendering and hydration."),
-        Lang::De => format!("{title}: Teil der Lumen-Dokumentation, einem Rust-Framework für Weboberflächen mit feingranularen Signalen, Server-Rendering und Hydration."),
+        Lang::En => format!("{title}: part of the Lumivy documentation, a Rust framework for web interfaces with fine-grained signals, server rendering and hydration."),
+        Lang::De => format!("{title}: Teil der Lumivy-Dokumentation, einem Rust-Framework für Weboberflächen mit feingranularen Signalen, Server-Rendering und Hydration."),
     };
     Page {
         path,
         lang,
-        title: format!("{title} | Lumen docs"),
+        title: format!("{title} | Lumivy docs"),
         description,
         body,
         alternates,
@@ -537,11 +538,11 @@ fn playground(_ctx: &Ctx) -> Page {
     Page {
         path: "/playground/".into(),
         lang: Lang::En,
-        title: "Playground | Lumen".into(),
-        description: "Small apps built with Lumen that run on the page: a reorderable list with drag and drop, a validating form and an SVG chart driven by signals.".into(),
+        title: "Playground | Lumivy".into(),
+        description: "Small apps built with Lumivy that run on the page: a reorderable list with drag and drop, a validating form and an SVG chart driven by signals.".into(),
         body: format!(
             "<main id=\"main\" class=\"page\">{}{demos}</main>",
-            page_head("Playground", "Three small apps built with Lumen. Each one runs on this page, and its full source is right below it.")
+            page_head("Playground", "Three small apps built with Lumivy. Each one runs on this page, and its full source is right below it.")
         ),
         alternates: Vec::new(),
         index: true,
@@ -575,14 +576,14 @@ fn performance(ctx: &Ctx) -> Result<Page, String> {
     });
     let body = format!(
         "<main id=\"main\" class=\"page\">{head}<section class=\"section bench-section\" aria-label=\"Benchmark\">{stage}</section>{sizes}<section class=\"section\"><h2 class=\"section-title\">Numbers from the repository</h2><article class=\"prose\">{html}</article></section></main>",
-        head = page_head("Performance", "Run Lumen's keyed-list benchmark in this browser, then compare it with the numbers measured in the repository. The rows below are real DOM nodes, created and updated by Lumen."),
+        head = page_head("Performance", "Run Lumivy's keyed-list benchmark in this browser, then compare it with the numbers measured in the repository. The rows below are real DOM nodes, created and updated by Lumivy."),
         html = doc.html,
     );
     Ok(Page {
         path: "/performance/".into(),
         lang: Lang::En,
-        title: "Performance | Lumen".into(),
-        description: "Run Lumen's keyed-list benchmark in your browser and see the measured signal, server rendering and router numbers from the repository.".into(),
+        title: "Performance | Lumivy".into(),
+        description: "Run Lumivy's keyed-list benchmark in your browser and see the measured signal, server rendering and router numbers from the repository.".into(),
         body,
         alternates: Vec::new(),
         index: true,
@@ -596,15 +597,15 @@ fn changelog(ctx: &Ctx) -> Result<Page, String> {
     let body = format!(
         "<div class=\"docs\">{nav}<main id=\"main\" class=\"docs-main\">{head}<article class=\"prose\">{html}</article><p class=\"edit\"><a href=\"{GITHUB_BLOB}/CHANGELOG.md\">Edit this page on GitHub</a></p></main>{toc}</div>",
         nav = docs_nav("/changelog/"),
-        head = page_head("Changelog", "Notable changes to Lumen, newest first."),
+        head = page_head("Changelog", "Notable changes to Lumivy, newest first."),
         html = doc.html,
         toc = toc(&doc.headings),
     );
     Ok(Page {
         path: "/changelog/".into(),
         lang: Lang::En,
-        title: "Changelog | Lumen".into(),
-        description: "Notable changes to Lumen, the Rust framework for web interfaces.".into(),
+        title: "Changelog | Lumivy".into(),
+        description: "Notable changes to Lumivy, the Rust framework for web interfaces.".into(),
         body,
         alternates: Vec::new(),
         index: true,
@@ -627,7 +628,7 @@ fn not_found() -> Page {
     Page {
         path: "/404.html".into(),
         lang: Lang::En,
-        title: "Page not found | Lumen".into(),
+        title: "Page not found | Lumivy".into(),
         description: "This page doesn't exist.".into(),
         body,
         alternates: Vec::new(),

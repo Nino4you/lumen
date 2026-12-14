@@ -1,6 +1,6 @@
-# Routing & SPA UI (`lumen-router`)
+# Routing & SPA UI (`lumivy-router`)
 
-`lumen-router` provides pattern matching, specificity ordering, percent-decoding, query parsing, typed params, navigation guards, and reactive SPA UI helpers.
+`lumivy-router` provides pattern matching, specificity ordering, percent-decoding, query parsing, typed params, navigation guards, and reactive SPA UI helpers.
 
 ## Patterns & Specificity
 
@@ -25,6 +25,6 @@
 
 ## SPA UI Helpers
 
-- `link(&router, "/about", "About")` — renders `<a href="/about" data-lumen-link="">About</a>`; `lumen-web` prevents full-page reload on click and calls `router.navigate_browser`.
+- `link(&router, "/about", "About")` — renders `<a href="/about" data-lumivy-link="">About</a>`; `lumivy-web` prevents full-page reload on click and calls `router.navigate_browser`.
 - `nav_link(&router, "/users/42", "active", "Ada")` — like `link`, plus reactively toggles `active` class and `aria-current="page"`.
 - `router_view(&router, |matched| ...)` — mounts the active route view inside a child `Scope` and disposes the previous page's `Scope` on navigation.

@@ -3,7 +3,7 @@
 use super::Props;
 use crate::highlight::code_block;
 use crate::platform;
-use lumen::{fragment, signal, view, Signal, View};
+use lumivy::{fragment, signal, view, Signal, View};
 
 const SNIPPETS: [&str; 4] = [
     include_str!("../snippets/counter.rs"),
@@ -31,7 +31,7 @@ pub fn tour(props: &Props) -> View {
                 "End" => n - 1,
                 _ => return,
             };
-            if let Some(ev) = lumen::current_event() {
+            if let Some(ev) = lumivy::current_event() {
                 ev.prevent_default();
             }
             select(active, to);

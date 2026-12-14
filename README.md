@@ -1,16 +1,16 @@
-# Lumen
+# Lumivy
 
 [![CI](https://github.com/Nino4you/lumen/actions/workflows/ci.yml/badge.svg)](https://github.com/Nino4you/lumen/actions/workflows/ci.yml)
 
 **A performance-first web frontend framework in Rust.**
 
-Lumen renders your UI once and then updates *only* what changed: fine-grained
+Lumivy renders your UI once and then updates *only* what changed: fine-grained
 signals instead of a virtual DOM, one effect per text node or attribute,
 100% design-agnostic (bring your own CSS, Tailwind, or custom components),
 and the same view tree for server rendering and for the browser.
 
 ```rust
-use lumen::{signal, view};
+use lumivy::{signal, view};
 
 let count = signal(0i64);
 
@@ -27,7 +27,7 @@ let ui = view! {
 Signals and computeds are `Copy` handles — no `.clone()` noise inside closures, and reactive expressions bind directly inside `view!` without manual mirror effects. Components are plain functions returning a view (and the `el(...)` builder API remains available whenever you prefer pure Rust chaining):
 
 ```rust
-use lumen::{view, View};
+use lumivy::{view, View};
 
 #[allow(non_snake_case)]
 fn Card(children: View) -> View {
@@ -46,7 +46,31 @@ fn page() -> View {
 }
 ```
 
-## Why Lumen is fast
+## Start an app with a coding agent
+
+Run from the framework checkout. These commands use the local source and
+need only Cargo and Rust 1.81 or later for the first native test.
+
+```sh
+cargo run -q -p lumivy-cli -- guide --json
+cargo run -q -p lumivy-cli -- new my-app
+cargo run -q -p lumivy-cli -- check --manifest-path my-app/Cargo.toml --json
+cargo run -q --manifest-path my-app/Cargo.toml
+```
+
+Use `--template form`, `--template todo`, `--template store` or
+`--template theme-toggle` after the directory name to start with a
+different interaction. The default is `counter`.
+
+The generated `AGENTS.md` points to `app()` in `src/lib.rs` and a native
+interaction test in `tests/app.rs`. The browser uses that same view. To use
+the CLI inside any app, install it with `cargo install --path crates/lumivy-cli --locked`.
+
+Read the [agent workflow](docs/agents.md), [offline recipes](crates/lumivy-cli/guide.md)
+or [plain-text documentation index](llms.txt). If you used the old crate
+names, see [migrating from Lumen](docs/agents.md#migrating-from-lumen).
+
+## Why Lumivy is fast
 
 - **No virtual DOM.** There is no diffing pass. A signal remembers the
   effects that read it; when the value changes, exactly those effects run —
@@ -58,8 +82,8 @@ fn page() -> View {
   roughly **8.4 ns** (`~4.0 ns/set` batched), SSR over 100 dynamic nodes
   uses **1 allocation**, and router misses do **0 allocations** (release
   builds). Both benchmark suites ship with the repo:
-  `cargo run -p lumen-core --example bench_signals --release` and
-  `cargo run -p lumen --example bench_all --release`.
+  `cargo run -p lumivy-core --example bench_signals --release` and
+  `cargo run -p lumivy --example bench_all --release`.
 - **Design-agnostic.** No built-in design system or CSS opinionation is
   forced on your bundle — write plain classes, Tailwind, or CSS variables
   and attach dynamic `class:active={cond}` / `style:opacity={val}`
@@ -83,13 +107,13 @@ fn page() -> View {
   typed params, SPA `link` / `nav_link` / `router_view` / `attach_popstate`
 - **Design-agnostic** — pure semantic HTML/SVG with fine-grained `class:` and
   `style:` bindings; bring any CSS framework or component library
-- **i18n** — a small, dependency-free localization crate (`lumen-i18n`)
+- **i18n** — a small, dependency-free localization crate (`lumivy-i18n`)
 
 ## Quick start
 
 ```sh
 cargo test --workspace        # run the test suite
-cargo run -p lumen-demo       # print the demo app as a static HTML page
+cargo run -p lumivy-demo       # print the demo app as a static HTML page
 ```
 
 Serve the demo in a real browser (requires the
@@ -97,15 +121,15 @@ Serve the demo in a real browser (requires the
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli   # once
-cargo run -p lumen-cli -- dev --example todo-app --port 8080   # auto-rebuild + live reload
-cargo run -p lumen-cli -- build --example demo --release       # ~85 KiB raw / ~32 KiB gzip WASM
+cargo install wasm-bindgen-cli --version 0.2.130
+cargo run -p lumivy-cli -- dev --example todo-app --port 8080   # auto-rebuild + live reload
+cargo run -p lumivy-cli -- build --example demo --release       # ~113 KiB raw / ~42 KiB gzip WASM before wasm-opt
 ```
 
 Or run the fullstack SSR + Hydration app (`examples/fullstack-app`):
 
 ```sh
-cargo run -p lumen-cli -- build --example fullstack-app --release
+cargo run -p lumivy-cli -- build --example fullstack-app --release
 cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 ```
 
@@ -113,14 +137,14 @@ cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 
 | Crate | Contents |
 |---|---|
-| `lumen-core` | Signals, effects, computed values, batching |
-| `lumen-macros` | Zero-dependency declarative `view!` proc-macro |
-| `lumen-view` | View tree, builders, server rendering |
-| `lumen-web` | WASM DOM renderer (native builds use SSR) |
-| `lumen-router` | Routing, params, query strings, SPA outlets |
-| `lumen-i18n` | Localization primitives |
-| `lumen-cli` | Zero-dependency Rust CLI (`lumen new`, `lumen dev`, `lumen build`) |
-| `lumen` | Facade re-exporting the crates above |
+| `lumivy-core` | Signals, effects, computed values, batching |
+| `lumivy-macros` | Zero-dependency declarative `view!` proc-macro |
+| `lumivy-view` | View tree, builders, server rendering |
+| `lumivy-web` | WASM DOM renderer (native builds use SSR) |
+| `lumivy-router` | Routing, params, query strings, SPA outlets |
+| `lumivy-i18n` | Localization primitives |
+| `lumivy-cli` | Zero-dependency Rust CLI (`new`, `templates`, `guide`, `doctor`, `check`, `dev`, `build`) |
+| `lumivy` | Facade re-exporting the crates above |
 | `examples/demo` | Counter demo (native SSR + WASM) |
 | `examples/todo-app` | Todo demo with two-way bound input & keyed list |
 | `examples/fullstack-app` | Fullstack SSR HTTP server + WASM cursor `hydrate()`, `SsrData` transfer, Auth-Guard, Resource, Portal |
@@ -128,7 +152,7 @@ cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 
 ## Status
 
-Lumen is at **0.1.0**: the core (`Copy` signals, `Scope`, contexts,
+Lumivy is at **0.1.0**: the core (`Copy` signals, `Scope`, contexts,
 resources, `view!`, single-alloc SSR, hydration, routing, i18n, forms)
 is tested and builds for both native and `wasm32-unknown-unknown`. See the
 [documentation index](docs/README.md), [tutorial](docs/tutorial.md), [syntax guide](docs/syntax.md),

@@ -1,4 +1,4 @@
-use lumen::{for_each, signal, view, View};
+use lumivy::{for_each, signal, view, View};
 
 pub fn todo_list() -> View {
     let todos = signal(vec![(1u32, "Write the docs"), (2, "Ship 0.1")]);

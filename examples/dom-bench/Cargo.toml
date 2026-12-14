@@ -1,11 +1,11 @@
 [package]
-name = "lumen-dom-bench"
+name = "lumivy-dom-bench"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.74"
+rust-version = "1.81"
 license = "MIT"
 publish = false
-description = "js-framework-benchmark style browser DOM benchmark for Lumen."
+description = "js-framework-benchmark style browser DOM benchmark for Lumivy."
 
 [workspace]
 
@@ -19,7 +19,7 @@ codegen-units = 1
 panic = "abort"
 
 [dependencies]
-lumen = { path = "../../crates/lumen" }
+lumivy = { path = "../../crates/lumivy" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", features = ["Window", "Document", "Element"] }

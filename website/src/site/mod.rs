@@ -6,6 +6,7 @@
 //! cargo run --release -- dev   [--port 8000]       build, then serve
 //! ```
 
+mod agents;
 mod assets;
 mod markdown;
 mod pages;
@@ -52,7 +53,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
 
 fn build(o: &Opts) -> Result<(), String> {
     let started = Instant::now();
-    lumen_website::content::set_base(&o.base);
+    lumivy_website::content::set_base(&o.base);
     if o.default_out && o.out.exists() {
         fs::remove_dir_all(&o.out).map_err(|e| format!("clean {}: {e}", o.out.display()))?;
     }
@@ -67,6 +68,7 @@ fn build(o: &Opts) -> Result<(), String> {
         repo: &repo,
     };
     let paths = pages::write_all(&o.out, &ctx)?;
+    agents::write(&o.out, &ctx)?;
 
     let mut robots = String::from("User-agent: *\nAllow: /\n");
     if let Some(url) = &o.site_url {

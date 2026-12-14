@@ -2,7 +2,7 @@
 //! the move buttons. Rows are keyed, so a move is a DOM move.
 
 use crate::platform;
-use lumen::{current_event, for_each, signal, view, Signal, View};
+use lumivy::{current_event, for_each, signal, view, Signal, View};
 
 #[derive(Clone, PartialEq)]
 struct Task {

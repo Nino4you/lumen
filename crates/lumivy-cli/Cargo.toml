@@ -1,0 +1,23 @@
+[package]
+name = "lumivy-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Zero-dependency CLI for Lumivy apps with offline guides, JSON checks and WASM builds."
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://nino4you.github.io/lumen/docs/agents/"
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+authors.workspace = true
+
+[[bin]]
+name = "lumivy"
+path = "src/main.rs"
+# The facade owns target/doc/lumivy. CLI help is available via --help.
+doc = false
+
+[lints]
+workspace = true

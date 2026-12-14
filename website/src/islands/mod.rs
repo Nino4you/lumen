@@ -9,7 +9,7 @@ pub mod tour;
 
 use crate::content::Lang;
 use crate::demos;
-use lumen::{signal, use_context, Signal, View};
+use lumivy::{signal, use_context, Signal, View};
 
 /// What an island gets from its page; written as `data-*` attributes.
 #[derive(Clone, Debug)]

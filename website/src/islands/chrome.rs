@@ -3,7 +3,7 @@
 use super::{app, App, Props};
 use crate::content::{alternate, href, nav, Text, GITHUB};
 use crate::{platform, search};
-use lumen::{
+use lumivy::{
     dyn_view, effect, for_each, fragment, show, signal, untrack, view, NodeRef, Signal, View,
 };
 
@@ -81,7 +81,7 @@ pub fn chrome(props: &Props) -> View {
             <div class="bar">
                 <a class="brand" href={href(props.lang.home())}>
                     {logo()}
-                    <span>"Lumen"</span>
+                    <span>"Lumivy"</span>
                 </a>
                 <nav id="site-nav" class="site-nav" aria-label="Main">{links}</nav>
                 <div class="tools">
@@ -150,7 +150,7 @@ fn palette(t: &'static Text, app: App) -> View {
                     _ => handled = false,
                 }
                 if handled {
-                    if let Some(ev) = lumen::current_event() {
+                    if let Some(ev) = lumivy::current_event() {
                         ev.prevent_default();
                     }
                 }

@@ -50,68 +50,67 @@ dependencies = [
 ]
 
 [[package]]
-name = "lumen"
+name = "lumivy"
 version = "0.1.0"
 dependencies = [
- "lumen-core",
- "lumen-i18n",
- "lumen-router",
- "lumen-view",
- "lumen-web",
+ "lumivy-core",
+ "lumivy-i18n",
+ "lumivy-router",
+ "lumivy-view",
+ "lumivy-web",
 ]
 
 [[package]]
-name = "lumen-cli"
+name = "lumivy-cli"
 version = "0.1.0"
 
 [[package]]
-name = "lumen-core"
+name = "lumivy-core"
 version = "0.1.0"
 
 [[package]]
-name = "lumen-demo"
+name = "lumivy-demo"
 version = "0.1.0"
 dependencies = [
- "lumen",
+ "lumivy",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "lumivy-i18n"
+version = "0.1.0"
+dependencies = [
+ "lumivy-core",
+]
+
+[[package]]
+name = "lumivy-macros"
+version = "0.1.0"
+
+[[package]]
+name = "lumivy-router"
+version = "0.1.0"
+dependencies = [
+ "lumivy-core",
+ "lumivy-view",
  "wasm-bindgen",
  "web-sys",
 ]
 
 [[package]]
-name = "lumen-i18n"
+name = "lumivy-view"
 version = "0.1.0"
 dependencies = [
- "lumen-core",
+ "lumivy-core",
+ "lumivy-macros",
 ]
 
 [[package]]
-name = "lumen-macros"
-version = "0.1.0"
-
-[[package]]
-name = "lumen-router"
+name = "lumivy-web"
 version = "0.1.0"
 dependencies = [
- "lumen-core",
- "lumen-view",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "lumen-view"
-version = "0.1.0"
-dependencies = [
- "lumen-core",
- "lumen-macros",
-]
-
-[[package]]
-name = "lumen-web"
-version = "0.1.0"
-dependencies = [
- "lumen-core",
- "lumen-view",
+ "lumivy-core",
+ "lumivy-view",
  "wasm-bindgen",
  "web-sys",
 ]

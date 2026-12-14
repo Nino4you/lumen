@@ -1,4 +1,4 @@
-//! `site`: builds and serves the Lumen website. See `src/site/mod.rs`.
+//! `site`: builds and serves the Lumivy website. See `src/site/mod.rs`.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod site;

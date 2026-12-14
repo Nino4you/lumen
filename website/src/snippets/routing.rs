@@ -1,5 +1,5 @@
-use lumen::router::{link, router_view, Router};
-use lumen::{view, View};
+use lumivy::router::{link, router_view, Router};
+use lumivy::{view, View};
 
 pub fn app(path: &str) -> View {
     let router = Router::with_path(&["/", "/users/:id"], path);

@@ -4,7 +4,7 @@
 
 use super::Props;
 use crate::content::Text;
-use lumen::{computed, signal, untrack, view, Signal, View};
+use lumivy::{computed, signal, untrack, view, Signal, View};
 use std::cell::Cell;
 
 const PRICE_CENTS: u32 = 1250;

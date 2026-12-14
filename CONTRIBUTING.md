@@ -1,4 +1,4 @@
-# Contributing to Lumen
+# Contributing to Lumivy
 
 Contributions follow the rules in [`AGENTS.md`](AGENTS.md). This file
 summarises the setup, test commands, and workflow for contributors and
@@ -10,7 +10,7 @@ wins.
 **Performance > Readability > Design**
 
 Every change is judged in that order: do not trade away performance for
-readability, and keep Lumen completely design-agnostic (no built-in CSS or
+readability, and keep Lumivy completely design-agnostic (no built-in CSS or
 component theme). The architecture is fixed: no VDOM, one effect per
 text/attribute node, components are `fn(...) -> View`, and SSR and WASM
 rendering share the same view tree. Do not rename or remove the existing
@@ -21,7 +21,7 @@ in code; keep comments short.
 
 Prerequisites, from the repo root:
 
-- Rust at or above the workspace MSRV (`rust-version = "1.74"` in
+- Rust at or above the workspace MSRV (`rust-version = "1.81"` in
   `Cargo.toml`, edition 2021), with the `rustfmt` and `clippy`
   components installed.
 - Optional, for WASM work: `wasm32-unknown-unknown` target (and
@@ -30,12 +30,13 @@ Prerequisites, from the repo root:
 ```bash
 rustup target add wasm32-unknown-unknown   # optional, WASM builds only
 cargo test --workspace                     # smoke-check a fresh clone
-cargo run -p lumen-demo                    # print the demo HTML page
+cargo run -p lumivy-demo                    # print the demo HTML page
 ```
 
-Workspace crates: `lumen-core`, `lumen-macros`, `lumen-view`,
-`lumen-web`, `lumen-router`, `lumen-i18n`, and the `lumen` facade, plus
-`examples/demo` (`lumen-demo`) and standalone `examples/todo-app`. See
+Workspace crates: `lumivy-core`, `lumivy-macros`, `lumivy-view`,
+`lumivy-web`, `lumivy-router`, `lumivy-i18n`, `lumivy-cli`, the `lumivy` facade
+and `examples/demo` (`lumivy-demo`). The Todo, Fullstack and DOM benchmark
+apps and `website` are separate workspaces. See
 [`README.md`](README.md) and [`docs/README.md`](docs/README.md).
 
 ## Test commands
@@ -46,7 +47,7 @@ and workspace:
 ```bash
 cargo test -p <affected-crate>
 cargo test --workspace
-cargo fmt --check
+cargo fmt --all --check
 cargo clippy --workspace --all-targets
 ```
 
@@ -54,7 +55,7 @@ See [`docs/ci-local.md`](docs/ci-local.md) for the full local CI matrix
 and WASM commands:
 
 ```bash
-cargo build -p lumen-demo --target wasm32-unknown-unknown --release
+cargo build -p lumivy-demo --lib --target wasm32-unknown-unknown --release
 cargo check --manifest-path examples/todo-app/Cargo.toml --target wasm32-unknown-unknown
 ```
 

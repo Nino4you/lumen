@@ -2,7 +2,7 @@
 //! browser. Times are the synchronous script time of each operation.
 
 use crate::platform;
-use lumen::{batch, current_scope, for_each, fragment, signal, view, Scope, Signal, View};
+use lumivy::{batch, current_scope, for_each, fragment, signal, view, Scope, Signal, View};
 use std::cell::Cell;
 use std::rc::Rc;
 

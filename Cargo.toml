@@ -1,14 +1,14 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/lumen-core",
-    "crates/lumen-macros",
-    "crates/lumen-view",
-    "crates/lumen-router",
-    "crates/lumen-web",
-    "crates/lumen-i18n",
-    "crates/lumen-cli",
-    "crates/lumen",
+    "crates/lumivy-core",
+    "crates/lumivy-macros",
+    "crates/lumivy-view",
+    "crates/lumivy-router",
+    "crates/lumivy-web",
+    "crates/lumivy-i18n",
+    "crates/lumivy-cli",
+    "crates/lumivy",
     "examples/demo",
 ]
 
@@ -16,10 +16,9 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.74"
+rust-version = "1.81"
 repository = "https://github.com/Nino4you/lumen"
-homepage = "https://github.com/Nino4you/lumen"
-documentation = "https://docs.rs/lumen"
+homepage = "https://nino4you.github.io/lumen/"
 authors = ["Nino4you"]
 keywords = ["web", "frontend", "wasm", "signals", "ssr"]
 categories = ["web-programming"]
@@ -39,5 +38,6 @@ inherits = "release"
 opt-level = "z"
 lto = true
 codegen-units = 1
-strip = true
+# Preserve target_features for wasm-bindgen. The CLI strips names after binding.
+strip = "debuginfo"
 panic = "abort"

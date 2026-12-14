@@ -1,31 +1,51 @@
-//! WASM entry: mounts the counter with a fine-grained reactive text node,
-//! so clicks update exactly one text node — no re-render.
+//! One view for SSR, native interaction tests and the browser.
 
-#[cfg(target_arch = "wasm32")]
-use lumen::{signal, view, View};
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::prelude::*;
+use lumivy::{signal, view, Signal, View};
 
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen(start)]
-pub fn start() {
+pub fn app() -> (View, Signal<i64>) {
     let count = signal(0i64);
-    let view: View = view! {
-        <header><span>"Lumen Demo"</span></header>
+
+    let view = view! {
+        <header><span>"Lumivy Demo"</span></header>
         <main class="page">
-            <h1>"Hallo von Lumen"</h1>
-            <p>{move || format!("Klicks: {}", count.get())}</p>
+            <h1>"Hallo von Lumivy"</h1>
+            <div class="card">
+                <p>{move || format!("Klicks: {}", count.get())}</p>
+            </div>
             <button type="button" on:click={move || count.update(|n| *n += 1)}>
                 "Zähler erhöhen"
             </button>
         </main>
     };
-    if let Some(window) = web_sys::window() {
-        if let Some(doc) = window.document() {
-            if let Some(app) = doc.get_element_by_id("app") {
-                let _mount = lumen::mount(&view, &app);
-                std::mem::forget(_mount);
-            }
-        }
-    }
+    (view, count)
 }
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn start() {
+    lumivy::mount_app("app", || app().0)
+        .unwrap_or_else(|message| panic!("{message}"))
+        .forget();
+}
+
+// Repository guides belong to this unpublished crate. Packaged libraries
+// can run their doctests without any files outside the crate archive.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+pub struct ReadmeDoctests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/syntax.md")]
+pub struct SyntaxGuideDoctests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../crates/lumivy-cli/guide.md")]
+pub struct AgentGuideDoctests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/tutorial.md")]
+pub struct TutorialDeDoctests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../website/content/tutorial.en.md")]
+pub struct TutorialEnDoctests;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lumen WASM dev server with auto-rebuild, optional wasm-opt, and live reload."""
+"""Lumivy WASM dev server with auto-rebuild, optional wasm-opt, and live reload."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ LIVE_RELOAD_SNIPPET = """
 (function(){
   var ver = null;
   setInterval(function(){
-    fetch('/__lumen_version', {cache:'no-store'})
+    fetch('/__lumivy_version', {cache:'no-store'})
       .then(function(r){ return r.text(); })
       .then(function(v){
         if (ver === null) { ver = v; }
@@ -36,7 +36,7 @@ LIVE_RELOAD_SNIPPET = """
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Lumen WASM auto-rebuild dev server")
+    p = argparse.ArgumentParser(description="Lumivy WASM auto-rebuild dev server")
     p.add_argument(
         "--example",
         default="todo-app",
@@ -54,12 +54,16 @@ def parse_args() -> argparse.Namespace:
 def read_cargo_meta(manifest: Path) -> tuple[Path, str]:
     out = subprocess.check_output(
         ["cargo", "metadata", "--manifest-path", str(manifest), "--no-deps", "--format-version", "1"],
-        text=True,
+        encoding="utf-8",
     )
     data = json.loads(out)
     target_dir = Path(data["target_directory"])
-    pkg_name = data["packages"][0]["name"].replace("-", "_")
-    return target_dir, pkg_name
+    for package in data["packages"]:
+        if Path(package["manifest_path"]).resolve() == manifest.resolve():
+            for target in package["targets"]:
+                if "cdylib" in target["crate_types"]:
+                    return target_dir, target["name"]
+    raise ValueError(f"{manifest} needs a [lib] target with crate-type cdylib")
 
 
 def scan_mtimes(roots: list[Path]) -> dict[str, float]:
@@ -93,6 +97,7 @@ def build_once(
     cmd = [
         "cargo",
         "build",
+        "--lib",
         "--manifest-path",
         str(manifest),
         "--target",
@@ -101,21 +106,21 @@ def build_once(
     if release:
         cmd.append("--release")
 
-    print(f"[lumen-dev] building {manifest} ({profile})...", flush=True)
+    print(f"[lumivy-dev] building {manifest} ({profile})...", flush=True)
     res = subprocess.run(cmd, cwd=repo_root)
     if res.returncode != 0:
-        print("[lumen-dev] build failed; waiting for changes.", flush=True)
+        print("[lumivy-dev] build failed; waiting for changes.", flush=True)
         return False
 
     wasm_in = target_dir / "wasm32-unknown-unknown" / profile / f"{pkg_name}.wasm"
     if not wasm_in.exists():
-        print(f"[lumen-dev] missing wasm artifact: {wasm_in}", flush=True)
+        print(f"[lumivy-dev] missing wasm artifact: {wasm_in}", flush=True)
         return False
 
     dist_dir.mkdir(parents=True, exist_ok=True)
     wb = shutil.which("wasm-bindgen")
     if not wb:
-        print("[lumen-dev] wasm-bindgen not found in PATH.", flush=True)
+        print("[lumivy-dev] wasm-bindgen not found in PATH.", flush=True)
         return False
 
     res_wb = subprocess.run(
@@ -124,6 +129,7 @@ def build_once(
             "--target",
             "web",
             "--no-typescript",
+            *(["--remove-name-section", "--remove-producers-section"] if release else []),
             "--out-dir",
             str(dist_dir),
             str(wasm_in),
@@ -131,7 +137,7 @@ def build_once(
         cwd=repo_root,
     )
     if res_wb.returncode != 0:
-        print("[lumen-dev] wasm-bindgen failed.", flush=True)
+        print("[lumivy-dev] wasm-bindgen failed.", flush=True)
         return False
 
     bg_wasm = dist_dir / f"{pkg_name}_bg.wasm"
@@ -142,7 +148,7 @@ def build_once(
             opt_res = subprocess.run([wasm_opt, "-Oz", str(bg_wasm), "-o", str(bg_wasm)])
             if opt_res.returncode == 0:
                 after = bg_wasm.stat().st_size
-                print(f"[lumen-dev] wasm-opt -Oz: {before} -> {after} bytes", flush=True)
+                print(f"[lumivy-dev] wasm-opt -Oz: {before} -> {after} bytes", flush=True)
 
     index_src = example_dir / "index.html"
     if index_src.exists():
@@ -153,7 +159,7 @@ def build_once(
             html += LIVE_RELOAD_SNIPPET
         (dist_dir / "index.html").write_text(html, encoding="utf-8")
 
-    print(f"[lumen-dev] ready -> {dist_dir}", flush=True)
+    print(f"[lumivy-dev] ready -> {dist_dir}", flush=True)
     return True
 
 
@@ -161,13 +167,13 @@ def make_handler(dist_dir: Path, get_version):
     mimetypes.add_type("application/wasm", ".wasm")
     mimetypes.add_type("application/javascript", ".js")
 
-    class LumenHandler(http.server.SimpleHTTPRequestHandler):
+    class LumivyHandler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(dist_dir), **kwargs)
 
         def do_GET(self):
             clean = self.path.split("?", 1)[0]
-            if clean == "/__lumen_version":
+            if clean == "/__lumivy_version":
                 body = str(get_version()).encode("ascii")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; charset=ascii")
@@ -186,7 +192,7 @@ def make_handler(dist_dir: Path, get_version):
         def log_message(self, fmt, *args):
             pass
 
-    return LumenHandler
+    return LumivyHandler
 
 
 def main() -> int:
@@ -242,12 +248,12 @@ def main() -> int:
 
     handler = make_handler(dist_dir, get_version)
     with ReusableTCP(("127.0.0.1", args.port), handler) as httpd:
-        print(f"[lumen-dev] serving http://127.0.0.1:{args.port} (example: {args.example})", flush=True)
+        print(f"[lumivy-dev] serving http://127.0.0.1:{httpd.server_port} (example: {args.example})", flush=True)
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
             stop_event.set()
-            print("\n[lumen-dev] stopped.", flush=True)
+            print("\n[lumivy-dev] stopped.", flush=True)
     return 0
 
 

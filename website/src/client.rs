@@ -3,7 +3,7 @@
 
 use crate::content::{self, Lang};
 use crate::islands::{self, App, Props};
-use lumen::{provide_context, Scope};
+use lumivy::{provide_context, Scope};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -61,7 +61,7 @@ pub fn start() {
         return;
     };
     if let Some(base) = doc
-        .query_selector("meta[name=lumen-base]")
+        .query_selector("meta[name=lumivy-base]")
         .ok()
         .flatten()
         .and_then(|m| m.get_attribute("content"))
@@ -92,7 +92,7 @@ pub fn start() {
             };
             root.run(|| {
                 if let Some(view) = islands::render(&name, &props) {
-                    std::mem::forget(lumen::hydrate(&view, &el));
+                    lumivy::hydrate(&view, &el).forget();
                 }
             });
         }

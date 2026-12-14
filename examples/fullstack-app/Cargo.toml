@@ -1,11 +1,11 @@
 [package]
-name = "lumen-fullstack-app"
+name = "lumivy-fullstack-app"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.74"
+rust-version = "1.81"
 license = "MIT"
 publish = false
-description = "Fullstack SSR + Hydration multi-page showcase app for Lumen."
+description = "Fullstack SSR + Hydration multi-page showcase app for Lumivy."
 
 [workspace]
 
@@ -13,7 +13,7 @@ description = "Fullstack SSR + Hydration multi-page showcase app for Lumen."
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-lumen = { path = "../../crates/lumen" }
+lumivy = { path = "../../crates/lumivy" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "History", "Location", "HtmlDialogElement", "HtmlInputElement", "HtmlTextAreaElement", "HtmlSelectElement", "Event", "KeyboardEvent"] }

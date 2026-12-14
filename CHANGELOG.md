@@ -7,42 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Framework rename and agent support
+
+- The workspace and example manifests now declare Rust 1.81, matching
+  the minimum required by the locked browser dependencies.
+- Added `render_app`, `mount_app` and `hydrate_app` to run the same view
+  builder in a scope on both targets. A discarded `Mount` now warns at
+  compile time. Use `Mount::forget` for a page-lifetime root.
+- Renamed Lumen to Lumivy across the package family, CLI, website and
+  examples. See the [migration notes](docs/agents.md#migrating-from-lumen)
+  for imports, CLI flags, browser markers and build artifacts.
+- Added offline `guide` recipes, `doctor`, `check`, and single-result JSON
+  output with source locations for compiler diagnostics. The CLI handles
+  Unicode build paths and uses the library target for browser bundles.
+- New apps use a shared SSR and WASM view, include an `AGENTS.md` and
+  exercise a real click with `lumivy::testing`. Local scaffolding resolves
+  the facade from the caller's working directory. `lumivy templates` lists
+  five runnable starters selectable with `new --template`.
+- Added event-name suggestions, handler examples, native interaction
+  tests and Chromium checks for the starter, Todo and fullstack hydration.
+- Added a searchable agent guide and Markdown exports for the website.
+
 ### Added
 
-- `lumen-core`: arena-backed `Copy` `Signal<T>` & `Computed<T>`, hierarchical
+- `lumivy-core`: arena-backed `Copy` `Signal<T>` & `Computed<T>`, hierarchical
   `Scope` ownership (`provide_context` / `use_context`, `with_ssr_scope`),
   stale-guarded `create_resource` / `create_resource_with_initial` /
   `create_hydrated_resource`, and zero-dep XSS-safe JSON `SsrData` transfer.
-- `lumen-macros` & `lumen-view`: zero-dependency `view!` proc-macro (including
+- `lumivy-macros` & `lumivy-view`: zero-dependency `view!` proc-macro (including
   `class:name={cond}`, `style:prop={val}`, `ref={node_ref}`, `on:mount={..}`,
   PascalCase `<Component>` syntax, zero-alloc `View::StaticText`/`AttrValue::StaticStr`),
   `show` / `show_or`, `for_each` / `keyed_list`, `dyn_view`, `suspense` /
   `suspense_resource`, `error_boundary` / `try_view`, and `portal`.
-- `lumen-web`: `Scope`-owned `Mount`, LIS-based minimal-move keyed DOM
+- `lumivy-web`: `Scope`-owned `Mount`, LIS-based minimal-move keyed DOM
   reconciliation, `Portal`, `NodeRef` / post-attach `on_mount`, dynamic
   `class:`/`style:` DOM effects, cursor-based `hydrate()` over existing SSR HTML,
   and `read_ssr_data()`.
-- `lumen-router`: zero-allocation route miss matching, navigation guards
+- `lumivy-router`: zero-allocation route miss matching, navigation guards
   (`add_guard`, `add_route_guard`, `try_navigate` with redirect loop
   detection), and SPA UI helpers (`link`, `nav_link`, `router_view`,
   `attach_popstate`).
-- `lumen-cli`: zero-dependency Rust CLI (`lumen new`, `lumen dev` with SSE
-  live-reload `/__lumen_events`, `lumen build` with `--release` / `--no-opt`
+- `lumivy-cli`: zero-dependency Rust CLI (`lumivy new`, `lumivy dev` with SSE
+  live-reload `/__lumivy_events`, `lumivy build` with `--release` / `--no-opt`
   and `wasm-opt -Oz` byte-savings reporting).
 - `[profile.wasm-release]` in root `Cargo.toml` (`opt-level = "z"`, `lto = true`,
-  `strip = true`), reducing `lumen_demo_bg.wasm` to ~85 KiB raw / ~32 KiB gzip.
+  `strip = "debuginfo"`). The CLI strips names after binding in release mode.
 - `examples/fullstack-app`: fullstack SSR HTTP server + WASM cursor `hydrate()`
   showcase combining `Scope` context, `SsrData` transfer, auth route guard,
   `create_hydrated_resource` + `suspense`, `for_each`, `Portal` modal, `NodeRef`,
-  and DE/EN `lumen-i18n`.
+  and DE/EN `lumivy-i18n`.
 - `examples/dom-bench`: `js-framework-benchmark` style browser DOM benchmark
   harness verifying live Chromium execution with zero console errors.
 - `scripts/dev_server.py`, `scripts/dev.ps1`, `scripts/dev.sh`: WASM dev
   server with auto-rebuild, live reload, and optional `wasm-opt -Oz`.
-- `lumen-i18n` added to the root workspace and re-exported as `lumen::i18n`,
+- `lumivy-i18n` added to the root workspace and re-exported as `lumivy::i18n`,
   plus workspace publish metadata and per-crate `README.md` files.
 
-- `lumen-view`: new attribute value kinds — `AttrValue::Dynamic` (closures,
+- `lumivy-view`: new attribute value kinds — `AttrValue::Dynamic` (closures,
   `Signal<T: Display>`, `Computed<T: Display>`), `AttrValue::DynamicBool`
   (closures returning `bool`), `AttrValue::StaticBool` (static `bool`, presence
   semantics), and `Option<A>` for any accepted `A`. `view!` attributes accept
@@ -54,7 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   those shapes are accepted only via `view!` or a closure. Additive `From` impls
   cover `bool`, numbers, `char`, `&String`, `Option<A>`, closures, and the
   numeric/`&'static str` signal shapes; `AttrOutput` (re-exported as
-  `lumen::AttrOutput`) opts a user `Display` type into builder closures.
+  `lumivy::AttrOutput`) opts a user `Display` type into builder closures.
 - `view!` forms binding: `bind:value={sig}` on `<input>`/`<textarea>` and
   `bind:checked={sig}` on `<input>` (a literal `type`, if present, must be
   `"checkbox"`; raw-string types such as `type=r#"checkbox"#` count), plus
@@ -62,25 +83,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `view!` / `ElementBuilder::attr` accept `&String` values (`title={&name}`,
   `.attr("title", &name)`) and bare numeric attribute literals (`tabindex=0`,
   `data-x=1.5`, `maxlength=-1`, also after `style:`) as static text.
-- `lumen::html`: 86 new tag helpers (110 total), covering the standard HTML
+- `lumivy::html`: 86 new tag helpers (110 total), covering the standard HTML
   elements; `script`/`style` stay excluded (raw-text elements, SSR escapes text).
 - `docs/syntax.md`: task-oriented syntax guide (children, attributes, events,
   forms, lists, conditionals, components, `class:`/`style:`, builder, pitfalls,
-  recipes) whose samples compile as doctests via `SyntaxGuideDoctests` in
-  `lumen`.
+  recipes) whose samples compile alongside the agent recipes and tutorials
+  in `cargo test -p lumivy-demo --doc`.
 - Generic DOM events: `view!` accepts `on:<event>` for any DOM event
   (`on:dragstart`, `on:drop`, `on:contextmenu`, `on:keyup`, `on:pointerdown`,
   `on:wheel`, `on:paste`, ...) and custom events with `-` in the name, with a
   `Fn(&Event)` handler; other unknown names stay compile errors. Builder:
-  `ElementBuilder::on(name, f)`. New `lumen::Event` (keys, modifiers, pointer
+  `ElementBuilder::on(name, f)`. New `lumivy::Event` (keys, modifiers, pointer
   position, drag data, `prevent_default`, `stop_propagation`, `raw()`),
-  `lumen::EventSource` for test doubles, and `lumen::current_event()` for the
+  `lumivy::EventSource` for test doubles, and `lumivy::current_event()` for the
   fixed-shape handlers. `Element` gains the field `events`.
 - `bind:value` works on `<select>`.
-- `lumen build` / `lumen dev` copy static assets to the output folder: asset
+- `lumivy build` / `lumivy dev` copy static assets to the output folder: asset
   files next to `index.html` (`style.css`, images, fonts, ...) and the whole
   `public/` folder. Changes to them trigger a live reload.
-- `website/`: the Lumen website, built with Lumen. Pages are prerendered to
+- `website/`: the Lumivy website, built with Lumivy. Pages are prerendered to
   static HTML (start page in English and German, docs from `docs/`,
   playground, performance, changelog, 404); the interactive parts hydrate as
   islands: search palette (Ctrl/Cmd+K), live cart demo with a DOM-write
@@ -90,30 +111,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - Removed `lumen-material` and all built-in Material 3 theme/design coupling;
-  Lumen is now 100% design-agnostic (bring your own CSS, Tailwind, or components).
+  Lumivy is now 100% design-agnostic (bring your own CSS, Tailwind, or components).
 
 
 - Initial workspace scaffold (workspace version `0.1.0`, edition 2021,
   rust-version 1.74, MIT license) with six crates under `crates/` plus the
   `examples/demo` counter demo; no release has been tagged yet.
-- `lumen-core` — fine-grained reactivity without a virtual DOM:
+- `lumivy-core` — fine-grained reactivity without a virtual DOM:
   `signal()`/`Signal` (`get`, `get_untracked`, `set`, `update`), `Effect`
   (`new`, `dispose`; dropping an effect stops it), `Computed`, and `batch()`
   to coalesce bursts of notifications into one run per effect. Update cost
   is O(affected), not O(page).
-- `lumen-view` — the `View` tree (`Element`, `Text`, `Dynamic`, `Fragment`,
+- `lumivy-view` — the `View` tree (`Element`, `Text`, `Dynamic`, `Fragment`,
   `Empty`) shared by SSR and WASM rendering, with the `el(tag)` builder
   (`attr`, `class`, `bound_attr`, `onclick`, `child`, `children`,
   `child_opt`, `build`), plus `text()`, `fragment()`, `when()`, the `each()`
   snapshot list helper, and `interpolate()`/`TextPart` for mixing static and
   signal-bound text parts. `render_to_string()` renders the tree to HTML
   with escaping and void-element handling.
-- `lumen-web` — WASM DOM renderer: `mount()` builds the DOM once, then one
+- `lumivy-web` — WASM DOM renderer: `mount()` builds the DOM once, then one
   effect per signal-bound text node or attribute updates only that
   node/attribute (click handlers wired via `wasm-bindgen` closures). On
   native targets `mount()` falls back to `render_to_string()` so the same
   code path is testable without a browser.
-- `lumen-router` — path-pattern routing: `Route` with `:param` segments and
+- `lumivy-router` — path-pattern routing: `Route` with `:param` segments and
   a trailing `*` wildcard capturing `*rest`, query parsing via
   `parse_query()`, a first-match `Router` with a reactive `current` path
   signal (`resolve`, `navigate`, `path`), `MemoryHistory`, and typed
@@ -130,20 +151,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `chip()`, `app_bar()`, `text_field()`, `headline()`, `body()`,
   `checkbox()`, `switches()`, `list()`/`list_item()`, styled by
   `MATERIAL_CSS` using only `var(--md-*)` tokens.
-- `lumen` — facade crate re-exporting the public API (`signal`, `Signal`,
+- `lumivy` — facade crate re-exporting the public API (`signal`, `Signal`,
   `Effect`, `Computed`, `batch`, `el`, `text`, `fragment`, `when`, `each`,
   `render_to_string`, `AttrValue`, `ElementBuilder`, `View`, `mount`) plus
   the `material` and `router` crate namespaces.
-- `examples/demo` (`lumen-demo`) — counter demo with a signal-bound label
+- `examples/demo` (`lumivy-demo`) — counter demo with a signal-bound label
   and M3 components (`app_bar`, `headline`, `card`, filled `button`):
-  `cargo run -p lumen-demo` prints the complete HTML page via SSR, and the
+  `cargo run -p lumivy-demo` prints the complete HTML page via SSR, and the
   `wasm32` library entry mounts the same view into `#app`.
-- WASM build support: `cargo build -p lumen-demo --target
+- WASM build support: `cargo build -p lumivy-demo --lib --target
   wasm32-unknown-unknown --release` (after `rustup target add
   wasm32-unknown-unknown`), with `cdylib`/`rlib` crate types for
-  `lumen-web` and `lumen-demo` and `web-sys`/`wasm-bindgen` dependencies
+  `lumivy-web` and `lumivy-demo` and `web-sys`/`wasm-bindgen` dependencies
   gated behind `cfg(target_arch = "wasm32")`.
-- Forms wiring (`lumen-view`, `lumen-web`, `lumen-material`):
+- Forms wiring (`lumivy-view`, `lumivy-web`, `lumen-material`):
   `ElementBuilder::oninput(...)`/`onsubmit(...)` store `on_input`/
   `on_submit` handlers on the `Element` (SSR output is unaffected).
   The WASM renderer wires `input` events (reading the target
@@ -156,7 +177,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `type="submit"` (vs. `button()`'s `type="button"`). Both
   `bound_text_field` and `submit_button` are re-exported from
   `lumen-material`.
-- Percent-decoding (`lumen-router`): new public `percent_decode()`
+- Percent-decoding (`lumivy-router`): new public `percent_decode()`
   decodes one component exactly once — `%XX` with case-insensitive hex
   becomes that byte, `+` stays literal, a malformed `%` passes through
   literally with scanning resuming right after it, and a component
@@ -178,7 +199,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `aria-labelledby="{title_id}"`, an `<h2 id="{title_id}">` headline,
   the caller-supplied content, and an `md-dialog-actions` row.
   `dialog()` itself emits markup only (no `open` binding), but the
-  WASM renderer (`lumen-web`) now syncs a caller-supplied
+  WASM renderer (`lumivy-web`) now syncs a caller-supplied
   `AttrValue::BoundBool` `open` attribute on a `<dialog>`: an effect
   calls `show_modal()` when the signal is true and the dialog is not
   open, and `close()` when it is false and the dialog is open,
@@ -205,15 +226,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installs stable Rust with `rustfmt`, `clippy`, and the
   `wasm32-unknown-unknown` target, then runs `cargo fmt --check`,
   `cargo clippy --workspace --all-targets`, `cargo test --workspace`,
-  and a release WASM build of `lumen-demo`, uploading
-  `lumen_demo.wasm` as the `lumen_demo-wasm` artifact.
-- Serve script: `scripts/serve-demo.sh` builds `lumen-demo` for
+  and a release WASM build of `lumivy-demo`, uploading
+  `lumivy_demo.wasm` as the `lumivy_demo-wasm` artifact.
+- Serve script: `scripts/serve-demo.sh` builds `lumivy-demo` for
   `wasm32-unknown-unknown` in release mode, requires the
   `wasm-bindgen` CLI (exiting with an install hint if missing),
   generates the web bundle into `dist/` together with
   `examples/demo/index.html`, and serves it via
   `python3 -m http.server` on `${PORT:-8080}`.
-- Guarded signal writes and borrowed reads (`lumen-core`):
+- Guarded signal writes and borrowed reads (`lumivy-core`):
   `Signal::set` (for `T: Clone + PartialEq`) assigns and notifies
   only when the new value differs — an equal write is a no-op,
   compared by borrow without cloning (`NaN != NaN`, so NaN writes
@@ -225,7 +246,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gains `get_untracked`, `with`, `with_untracked`, and `as_signal`
   (a clone of the inner signal, for binding a `Computed` wherever
   a `Signal` is expected) alongside `get`.
-- Route specificity priority (`lumen-router`): `Router::with_path`
+- Route specificity priority (`lumivy-router`): `Router::with_path`
   stable-sorts the route table most-specific first before matching.
   Segment ranks are compared lexicographically left to right
   (static > `:param` > `*` wildcard); an exhausted pattern beats a
@@ -234,8 +255,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   registration order. `resolve()` returns the first match in that
   order, so `/users/new` beats `/users/:id` regardless of the order
   patterns were registered in.
-- Boolean bound attributes and streaming SSR (`lumen-view`,
-  `lumen-web`): `AttrValue::BoundBool(Signal<bool>)` (with
+- Boolean bound attributes and streaming SSR (`lumivy-view`,
+  `lumivy-web`): `AttrValue::BoundBool(Signal<bool>)` (with
   `From<Signal<bool>>` and `ElementBuilder::bound_bool_attr`) is
   presence-based — SSR renders the bare ` name` when true and omits
   the attribute when false, never `"true"`/`"false"`, and the DOM
@@ -273,14 +294,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counterpart to the static `chip()`: a native
   `<button type="button">` with `aria-pressed` for the selected
   state. Both are re-exported from `lumen-material`.
-- Signal bench example: `crates/lumen-core/examples/bench_signals.rs`
-  (std-only; `cargo run -p lumen-core --example bench_signals
+- Signal bench example: `crates/lumivy-core/examples/bench_signals.rs`
+  (std-only; `cargo run -p lumivy-core --example bench_signals
   --release`) reports the median ns/set over 5 timed runs for three
   scenarios — a single `Signal` feeding an `Effect`, 100 sets per
   `batch()` coalescing, and a diamond (`A` -> `B` = 2A and `C` =
   100A computeds -> effect) — asserting its run-count invariants.
-- `lumen-i18n` crate: new workspace member (depending only on
-  `lumen-core`, re-exported as `lumen::i18n` by the facade) with a
+- `lumivy-i18n` crate: new workspace member (depending only on
+  `lumivy-core`, re-exported as `lumivy::i18n` by the facade) with a
   `Locale` signal as the single source of truth. `Locale` is
   `En` (default) / `De` with `ALL`, BCP 47 primary-subtag `parse()`
   (case-insensitive, `-`/`_` separators, unknown input is `None`),
@@ -297,10 +318,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   locale formatting are not included.
 - Pending (not yet counted as added): keyed lists. At edit time
   `View::KeyedList(Signal<Vec<(String, View)>>)` and the
-  `each_signal()` constructor exist in `lumen-view` (including SSR
+  `each_signal()` constructor exist in `lumivy-view` (including SSR
   rendering and capacity estimation; keys are identity only and
   never rendered), but there is no `KeyedList` handling in
-  `lumen-web` yet, so end-to-end keyed rendering has not landed.
+  `lumivy-web` yet, so end-to-end keyed rendering has not landed.
 
 ### Changed
 
@@ -335,7 +356,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `lumen-web` creates `<svg>` and its descendants in the SVG namespace
+- `lumivy-web` creates `<svg>` and its descendants in the SVG namespace
   (`createElementNS`), also for nodes added later by regions inside an SVG
   and for portals into an SVG target; `<foreignObject>` content is HTML again.
   Inline styles on SVG elements now work too.
@@ -343,11 +364,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first matching `<option>` as `selected`, and the browser renderer re-applies
   the value after the options are built and when a region inside the
   `<select>` adds options.
-- Dynamic `class={..}` / `style={..}` attribute updates in `lumen-web` now
+- Dynamic `class={..}` / `style={..}` attribute updates in `lumivy-web` now
   preserve `class:` toggles and `style:` props (`DynClassState` /
   `DynStyleState`): after writing the whole attribute, currently active toggles
   and non-empty style props are re-applied.
-- Diamond dependencies are now glitch-free (`lumen-core`):
+- Diamond dependencies are now glitch-free (`lumivy-core`):
   computeds settle immediately during propagation while leaf effects
   are queued (deduped) and flushed only once after propagation
   settles, so an effect reading two computeds derived from the same

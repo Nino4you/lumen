@@ -1,10 +1,10 @@
 //! Markdown to HTML for the docs: heading anchors, highlighted code
 //! blocks with copy buttons, scrollable tables and site-relative links.
 
-use lumen::render_to_string;
-use lumen_website::content::{doc_path, href, DOCS, GITHUB_BLOB};
-use lumen_website::highlight::code_block;
-use lumen_website::slug::Slugger;
+use lumivy::render_to_string;
+use lumivy_website::content::{doc_path, href, DOCS, GITHUB_BLOB};
+use lumivy_website::highlight::code_block;
+use lumivy_website::slug::Slugger;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 pub struct Heading {
@@ -17,6 +17,21 @@ pub struct Doc {
     pub title: String,
     pub html: String,
     pub headings: Vec<Heading>,
+}
+
+pub(super) fn repo_path(path: &str, dir: &str) -> String {
+    // Resolve against the source folder.
+    let mut parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
 }
 
 /// Where a Markdown link points, given the folder of the source file
@@ -33,19 +48,9 @@ fn rewrite_link(dest: &str, dir: &str) -> String {
         Some((p, f)) => (p, format!("#{f}")),
         None => (dest, String::new()),
     };
-    // Resolve against the source folder.
-    let mut parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            s => parts.push(s),
-        }
-    }
-    let repo_path = parts.join("/");
+    let repo_path = repo_path(path, dir);
     let site = match repo_path.as_str() {
+        "crates/lumivy-cli/guide.md" => Some(format!("/{repo_path}")),
         "CHANGELOG.md" => Some("/changelog/".to_string()),
         "docs/perf-budget.md" => Some("/performance/".to_string()),
         p => p
@@ -202,7 +207,7 @@ mod tests {
 
     #[test]
     fn links_map_to_site_pages() {
-        lumen_website::content::set_base("/");
+        lumivy_website::content::set_base("/");
         assert_eq!(rewrite_link("syntax.md", "docs"), "/docs/syntax/");
         assert_eq!(rewrite_link("README.md", "docs"), "/docs/");
         assert_eq!(
@@ -212,13 +217,13 @@ mod tests {
         assert_eq!(rewrite_link("perf-budget.md", "docs"), "/performance/");
         assert_eq!(rewrite_link("#5-events", "docs"), "#5-events");
         assert_eq!(
-            rewrite_link("../crates/lumen-view/tests/ssr_alloc_count.rs", "docs"),
-            format!("{GITHUB_BLOB}/crates/lumen-view/tests/ssr_alloc_count.rs")
+            rewrite_link("../crates/lumivy-view/tests/ssr_alloc_count.rs", "docs"),
+            format!("{GITHUB_BLOB}/crates/lumivy-view/tests/ssr_alloc_count.rs")
         );
         assert_eq!(rewrite_link("docs/README.md", ""), "/docs/");
-        lumen_website::content::set_base("/lumen/");
-        assert_eq!(rewrite_link("syntax.md", "docs"), "/lumen/docs/syntax/");
-        lumen_website::content::set_base("/");
+        lumivy_website::content::set_base("/lumivy/");
+        assert_eq!(rewrite_link("syntax.md", "docs"), "/lumivy/docs/syntax/");
+        lumivy_website::content::set_base("/");
     }
 
     #[test]

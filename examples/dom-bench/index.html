@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Lumen DOM Benchmark</title>
+<title>Lumivy DOM Benchmark</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a}
@@ -41,7 +41,7 @@ tr.selected{background:#dbeafe;font-weight:600}
 </div>
 <div id="app"></div>
 <script type="module">
-import init from "./lumen_dom_bench.js";
+import init from "./lumivy_dom_bench.js";
 
 const statusEl = document.getElementById("bench-status");
 const runBtn = document.getElementById("run-suite");
@@ -143,13 +143,13 @@ async function runSuite() {
   btn("clear").click();
   await nextPaint();
 
-  window.__lumenBenchResults = report;
+  window.__lumivyBenchResults = report;
   statusEl.textContent = "Done";
   runBtn.disabled = false;
 }
 
 await init();
-window.__lumenReady = true;
+window.__lumivyReady = true;
 statusEl.textContent = "Ready";
 runBtn.disabled = false;
 runBtn.addEventListener("click", runSuite);

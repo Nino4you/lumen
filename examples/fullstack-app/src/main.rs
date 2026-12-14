@@ -1,7 +1,7 @@
 //! Zero-dependency SSR HTTP server + static WASM asset server for `fullstack-app`.
 
-use lumen::{render_to_string, with_ssr_scope};
-use lumen_fullstack_app::app::{build_app, APP_CSS};
+use lumivy::render_app;
+use lumivy_fullstack_app::app::{build_app, APP_CSS};
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
@@ -10,25 +10,24 @@ use std::path::{Component, Path, PathBuf};
 use std::thread;
 
 fn render_document(path: &str) -> String {
-    let ssr = lumen::SsrData::new();
+    let ssr = lumivy::SsrData::new();
     ssr.insert(
         "api_status",
         "API bereit (per SSR übertragen, 0 Client-Fetches)",
     );
-    let body_html = with_ssr_scope(|| {
-        lumen::provide_ssr_data(ssr.clone());
-        let (view, _, _) = build_app(path, true);
-        render_to_string(&view)
+    let body_html = render_app(|| {
+        lumivy::provide_ssr_data(ssr.clone());
+        build_app(path, true).0
     });
     let ssr_script = ssr.to_script_tag();
     format!(
         "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>Lumen Fullstack SSR + Hydration</title>\
+         <title>Lumivy Fullstack SSR + Hydration</title>\
          <style>{APP_CSS}</style></head>\
          <body><div id=\"app\">{body_html}</div><div id=\"modal-root\"></div>\
          {ssr_script}\
-         <script type=\"module\">import init from \"/lumen_fullstack_app.js\";init();</script>\
+         <script type=\"module\">import init from \"/lumivy_fullstack_app.js\";init();</script>\
          </body></html>"
     )
 }
@@ -123,11 +122,16 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--dist")
         .map(|w| PathBuf::from(&w[1]))
-        .unwrap_or_else(|| PathBuf::from("examples/fullstack-app/target/dist-lumen_fullstack_app"));
+        .unwrap_or_else(|| {
+            PathBuf::from("examples/fullstack-app/target/dist-lumivy_fullstack_app")
+        });
 
     let addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&addr).expect("bind SSR server");
-    println!("Lumen fullstack SSR server listening on http://{addr}");
+    println!(
+        "Lumivy fullstack SSR server listening on http://{}",
+        listener.local_addr().unwrap()
+    );
     for stream in listener.incoming().flatten() {
         let dist = dist_dir.clone();
         thread::spawn(move || handle_request(stream, &dist));

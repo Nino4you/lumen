@@ -1,20 +1,14 @@
-//! WASM entry: mounts the live reactive Todo app into `#app`.
+//! One view for SSR, native interaction tests and the browser.
 
-#[cfg(target_arch = "wasm32")]
-use lumen::{for_each, show_or, signal, view, View};
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::prelude::*;
+use lumivy::{for_each, show_or, signal, view, Signal, View};
 
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone)]
-struct Todo {
-    id: u64,
-    text: String,
+pub struct Todo {
+    pub id: u64,
+    pub text: String,
 }
 
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen(start)]
-pub fn start() {
+pub fn app() -> (View, Signal<Vec<Todo>>) {
     let next_id = signal(3u64);
     let todos = signal(vec![
         Todo {
@@ -23,7 +17,7 @@ pub fn start() {
         },
         Todo {
             id: 2,
-            text: "Lumen-Beispiel lesen".to_string(),
+            text: "Lumivy-Beispiel lesen".to_string(),
         },
     ]);
     let draft = signal(String::new());
@@ -38,14 +32,16 @@ pub fn start() {
         }
     };
 
-    let view: View = view! {
-        <header><span>"Lumen Todo"</span></header>
+    let view = view! {
+        <header><span>"Lumivy Todo"</span></header>
         <main class="page">
             <h1>"Todos"</h1>
             <p class="count">{move || format!("Aufgaben: {}", todos.with(Vec::len))}</p>
-            <form class="todo-form" on:submit={add}>
+            <form id="todos" class="todo-form" on:submit={add}>
                 <input
+                    id="draft"
                     type="text"
+                    aria-label="Neue Aufgabe"
                     placeholder="Neue Aufgabe..."
                     bind:value={draft}
                 />
@@ -64,6 +60,7 @@ pub fn start() {
                                         <span>{item.text}</span>
                                         <button
                                             type="button"
+                                            id={format!("delete-{id}")}
                                             class="btn-ghost"
                                             on:click={move || todos.update(|v| v.retain(|t| t.id != id))}
                                         >
@@ -78,12 +75,13 @@ pub fn start() {
             )}
         </main>
     };
-    if let Some(window) = web_sys::window() {
-        if let Some(doc) = window.document() {
-            if let Some(app) = doc.get_element_by_id("app") {
-                let _mount = lumen::mount(&view, &app);
-                std::mem::forget(_mount);
-            }
-        }
-    }
+    (view, todos)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn start() {
+    lumivy::mount_app("app", || app().0)
+        .unwrap_or_else(|message| panic!("{message}"))
+        .forget();
 }

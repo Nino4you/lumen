@@ -1,4 +1,4 @@
-use lumen::{computed, signal, view, View};
+use lumivy::{computed, signal, view, View};
 
 pub fn signup() -> View {
     let email = signal(String::new());
