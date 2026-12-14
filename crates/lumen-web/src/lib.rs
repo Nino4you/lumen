@@ -10,7 +10,7 @@ use lumen_core::Scope;
 use lumen_core::{untrack, Effect, Signal};
 #[cfg(not(target_arch = "wasm32"))]
 use lumen_view::render_to_string;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 use lumen_view::AttrValue;
 use lumen_view::View;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -146,6 +146,9 @@ trait DomBackend: Clone + 'static {
     fn is_element_tag(&self, node: &Self::Node, tag: &str) -> bool;
     fn is_text_node(&self, node: &Self::Node) -> bool;
     fn split_text_if_prefix(&self, node: &Self::Node, prefix: &str) -> bool;
+    /// Split `node` after `prefix` (or after `"\n" + prefix`), returning
+    /// the remainder node; `None` when neither prefix matches properly.
+    fn split_text_after_prefix(&self, node: &Self::Node, prefix: &str) -> Option<Self::Node>;
     fn insert_before_in_parent(
         &self,
         parent: &Self::Node,
@@ -833,6 +836,49 @@ fn hydrate_keyed_list<B: DomBackend>(
     out
 }
 
+/// Byte length of the leading segment of `data` that SSR wrote for a
+/// `<textarea>` `value`: the value itself, or `"\n"` + value when the
+/// newline survived (a browser parser normally strips it).
+#[cfg(any(target_arch = "wasm32", test))]
+fn text_prefix_len(data: &str, prefix: &str) -> Option<usize> {
+    if !prefix.is_empty() && data.starts_with(prefix) {
+        Some(prefix.len())
+    } else if data
+        .strip_prefix('\n')
+        .is_some_and(|rest| rest.starts_with(prefix))
+    {
+        Some(prefix.len() + 1)
+    } else {
+        None
+    }
+}
+
+/// The string a `<textarea>` `value` attribute rendered as leading text
+/// content during SSR (last `value` attribute wins, as in SSR); `None`
+/// for bool kinds, which render nothing there.
+#[cfg(any(target_arch = "wasm32", test))]
+fn textarea_value_prefix(e: &Element) -> Option<String> {
+    let mut found = None;
+    for (name, value) in &e.attrs {
+        if name == "value" {
+            found = match value {
+                AttrValue::Static(s) => Some(s.clone()),
+                AttrValue::StaticStr(s) => Some((*s).to_string()),
+                AttrValue::Bound(sig) => Some(sig.with_untracked(|s| s.clone())),
+                AttrValue::Dynamic(dt) => {
+                    let mut s = String::new();
+                    let _ = dt.fmt_untracked(&mut s);
+                    Some(s)
+                }
+                AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_) => {
+                    None
+                }
+            };
+        }
+    }
+    found
+}
+
 #[cfg(any(target_arch = "wasm32", test))]
 fn hydrate_view<B: DomBackend>(
     backend: &B,
@@ -892,6 +938,23 @@ fn hydrate_view<B: DomBackend>(
                 backend.hydrate_existing_element(&cur, e, scope);
                 if !e.children.is_empty() {
                     let mut child_cursor = backend.first_child(&cur);
+                    // A `<textarea>` `value` rendered as leading text
+                    // content merged into the first text node; split it
+                    // off so children adopt only their own text.
+                    if e.tag == "textarea" {
+                        if let Some(prefix) = textarea_value_prefix(e) {
+                            if let Some(first) = child_cursor
+                                .as_ref()
+                                .filter(|n| backend.is_text_node(n))
+                                .cloned()
+                            {
+                                if let Some(rest) = backend.split_text_after_prefix(&first, &prefix)
+                                {
+                                    child_cursor = Some(rest);
+                                }
+                            }
+                        }
+                    }
                     for ch in &e.children {
                         let _ = hydrate_view(backend, ch, &cur, &mut child_cursor, scope);
                     }
@@ -1220,6 +1283,17 @@ impl DomBackend for WebDom {
         false
     }
 
+    fn split_text_after_prefix(&self, node: &Self::Node, prefix: &str) -> Option<Self::Node> {
+        let text = node.dyn_ref::<web_sys::Text>()?;
+        let data = text.data();
+        let consumed = text_prefix_len(&data, prefix)?;
+        if consumed >= data.len() {
+            return None;
+        }
+        let utf16_offset = data[..consumed].encode_utf16().count() as u32;
+        text.split_text(utf16_offset).ok().map(web_sys::Node::from)
+    }
+
     fn insert_before_in_parent(
         &self,
         parent: &Self::Node,
@@ -1411,11 +1485,20 @@ fn bind_bool_attr(
     } else {
         let el2 = el.clone();
         let name = name.to_string();
+        let is_checked = name == "checked";
         let _ = Effect::new_in(scope, move || {
-            if read() {
+            let on = read();
+            if on {
                 let _ = el2.set_attribute(&name, "");
             } else {
                 let _ = el2.remove_attribute(&name);
+            }
+            if is_checked {
+                if let Some(input) = el2.dyn_ref::<web_sys::HtmlInputElement>() {
+                    if input.checked() != on {
+                        input.set_checked(on);
+                    }
+                }
             }
         });
     }
@@ -2146,6 +2229,33 @@ mod tests {
             false
         }
 
+        fn split_text_after_prefix(&self, node: &Self::Node, prefix: &str) -> Option<Self::Node> {
+            let rest_opt = {
+                let mut st = self.state.borrow_mut();
+                let d = &mut st.nodes[node.0];
+                if !d.is_text {
+                    None
+                } else {
+                    let consumed = text_prefix_len(&d.tag_or_text, prefix)?;
+                    if consumed >= d.tag_or_text.len() {
+                        None
+                    } else {
+                        let rest = d.tag_or_text[consumed..].to_string();
+                        d.tag_or_text.truncate(consumed);
+                        d.parent.map(|p| (p, rest))
+                    }
+                }
+            };
+            let (parent_id, rest) = rest_opt?;
+            let next_node = self.alloc_text(rest);
+            let mut st = self.state.borrow_mut();
+            st.nodes[next_node.0].parent = Some(parent_id);
+            let ch = &mut st.nodes[parent_id].children;
+            let pos = ch.iter().position(|&id| id == node.0).unwrap_or(ch.len());
+            ch.insert(pos + 1, next_node.0);
+            Some(next_node)
+        }
+
         fn insert_before_in_parent(
             &self,
             parent: &Self::Node,
@@ -2527,6 +2637,95 @@ mod tests {
 
         scope.dispose();
         assert!(!nr.is_loaded());
+    }
+
+    #[test]
+    fn hydrate_textarea_value_text_node_not_duplicated() {
+        // SSR for a bound textarea value is "<textarea>\nAda</textarea>";
+        // a browser parser strips the leading newline, leaving a single
+        // text node "Ada". The view has no children, so hydration must
+        // leave that node in place and keep the cursor aligned for the
+        // following sibling.
+        let draft = signal("Ada".to_string());
+        let (dom, root) = MockDom::new();
+        let ssr_area = dom.alloc_el("textarea".into());
+        let ssr_text = dom.alloc_text("Ada".into());
+        let ssr_p = dom.alloc_el("p".into());
+        let ssr_p_text = dom.alloc_text("after".into());
+        dom.append_to_root(&ssr_area, vec![ssr_text]);
+        dom.append_to_root(&ssr_p, vec![ssr_p_text]);
+        dom.append_to_root(&root, vec![ssr_area.clone(), ssr_p.clone()]);
+
+        let nodes_before = dom.state.borrow().nodes.len();
+        let elements_before = dom.state.borrow().elements_created;
+
+        let tree = View::Fragment(vec![
+            el("textarea").bind_value(draft).build(),
+            el("p").child("after").build(),
+        ]);
+        let scope = Scope::new();
+        let mut cursor = dom.first_child(&root);
+        scope.run(|| {
+            let _ = hydrate_view(&dom, &tree, &root, &mut cursor, scope);
+        });
+        dom.flush_mounts();
+
+        assert_eq!(dom.state.borrow().nodes.len(), nodes_before);
+        assert_eq!(dom.state.borrow().elements_created, elements_before);
+        assert_eq!(
+            dom.render_mock(&root),
+            "<textarea>Ada</textarea><p>after</p>"
+        );
+        scope.dispose();
+
+        // Value attribute plus one static child: SSR "<textarea>\nab</textarea>"
+        // parses to a single "ab" text node, adopted whole by the child.
+        let (dom, root) = MockDom::new();
+        let ssr_area = dom.alloc_el("textarea".into());
+        let ssr_text = dom.alloc_text("ab".into());
+        dom.append_to_root(&ssr_area, vec![ssr_text]);
+        dom.append_to_root(&root, vec![ssr_area.clone()]);
+        let nodes_before = dom.state.borrow().nodes.len();
+
+        let tree = el("textarea").attr("value", "a").child("b").build();
+        let scope = Scope::new();
+        let mut cursor = dom.first_child(&root);
+        scope.run(|| {
+            let _ = hydrate_view(&dom, &tree, &root, &mut cursor, scope);
+        });
+        dom.flush_mounts();
+
+        // One extra node: the split-off remainder adopted by the child.
+        assert_eq!(dom.state.borrow().nodes.len(), nodes_before + 1);
+        assert_eq!(dom.render_mock(&root), "<textarea>ab</textarea>");
+        scope.dispose();
+
+        // Value plus two static children: SSR "<textarea>\nabc</textarea>"
+        // parses to one "abc" node; hydration splits off the value prefix
+        // and each child adopts only its own text (no duplication).
+        let (dom, root) = MockDom::new();
+        let ssr_area = dom.alloc_el("textarea".into());
+        let ssr_text = dom.alloc_text("abc".into());
+        dom.append_to_root(&ssr_area, vec![ssr_text]);
+        dom.append_to_root(&root, vec![ssr_area.clone()]);
+        let nodes_before = dom.state.borrow().nodes.len();
+
+        let tree = el("textarea")
+            .attr("value", "a")
+            .child("b")
+            .child("c")
+            .build();
+        let scope = Scope::new();
+        let mut cursor = dom.first_child(&root);
+        scope.run(|| {
+            let _ = hydrate_view(&dom, &tree, &root, &mut cursor, scope);
+        });
+        dom.flush_mounts();
+
+        // Two extra nodes: value-prefix split + child text split.
+        assert_eq!(dom.state.borrow().nodes.len(), nodes_before + 2);
+        assert_eq!(dom.render_mock(&root), "<textarea>abc</textarea>");
+        scope.dispose();
     }
 
     #[test]
