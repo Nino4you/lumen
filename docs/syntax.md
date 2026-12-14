@@ -8,7 +8,7 @@ Rules that cover most code:
 - Signals are `Copy`. Capture a signal by copy inside a closure. Do not clone it.
 - A signal read at build time is read once. A signal read inside a bound expression updates.
 
-Rust samples below are compiled as doctests, except where marked `ignore`. Samples that must not compile use `compile_fail`.
+Rust samples below are compiled as doctests. Samples that must not compile use `compile_fail`.
 
 ## 1. Quick start
 
@@ -93,8 +93,7 @@ assert_eq!(
 
 A plain number or `char` as a child formats once, at build time. It is a snapshot, like any other value read at build time. Bind a signal or a closure when the number must update.
 
-<!-- pending: numeric child values (fix in progress) -->
-```rust,ignore
+```rust
 use lumen::{el, render_to_string, view};
 
 let age = 42i32;
@@ -475,7 +474,7 @@ Four forms:
 | `class="a"` | Static class. Several literals merge: `class="a" class="b"` renders `class="a b"`. |
 | `class={expr}` | Reactive or computed class value. At most one per element. It merges after the literals: `class="a" class={expr}` renders the literals first, then the value. |
 | `class:name={cond}` | Toggle one class. `cond` is `bool`, `Signal<bool>`, `Computed<bool>`, or `Fn() -> bool`. |
-| `style:prop={value}` | One CSS property. `value` is a literal, `Signal<String>`, `Computed<String>`, or `Fn() -> String`. An empty string omits the property. |
+| `style:prop={value}` | One CSS property. `value` is a literal, `Signal<String>`, `Computed<String>`, or a closure returning `String`, `&'static str`, or a number. An empty string omits the property. |
 
 A reactive `class={..}` replaces classes set by `class:` in the browser. See Pitfalls.
 
@@ -515,6 +514,18 @@ assert_eq!(render_to_string(&v), r#"<div class="base dyn">x</div>"#);
 
 extra.set("next".to_string());
 assert_eq!(render_to_string(&v), r#"<div class="base next">x</div>"#);
+```
+
+In the builder, `.class(..)` and `.attr("class", ..)` merge into one `class` attribute — empty pieces add no spaces — so the builder never emits two.
+
+```rust
+use lumen::{el, render_to_string, view};
+
+let v = el("p").class("lit").attr("class", "").class("b").build();
+assert_eq!(render_to_string(&v), r#"<p class="lit b"></p>"#);
+
+let v = view! { <p style:z-index={3} style:flex-grow={1.5}>"x"</p> };
+assert_eq!(render_to_string(&v), r#"<p style="z-index:3;flex-grow:1.5">x</p>"#);
 ```
 
 ## 10. Builder and `lumen::html`
