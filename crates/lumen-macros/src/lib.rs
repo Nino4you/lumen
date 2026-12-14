@@ -1,0 +1,1045 @@
+//! Zero-dependency declarative `view!` macro implementation for Lumen.
+//! Expands directly to `lumen_view::View` data structures with zero
+//! builder shuffling and zero external macro crates (`syn`/`quote`).
+
+extern crate proc_macro;
+
+use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
+
+struct Cursor {
+    tokens: Vec<TokenTree>,
+    pos: usize,
+}
+
+impl Cursor {
+    fn new(ts: TokenStream) -> Self {
+        Self {
+            tokens: ts.into_iter().collect(),
+            pos: 0,
+        }
+    }
+
+    fn peek(&self) -> Option<&TokenTree> {
+        self.tokens.get(self.pos)
+    }
+
+    fn peek_at(&self, offset: usize) -> Option<&TokenTree> {
+        self.tokens.get(self.pos + offset)
+    }
+
+    fn next(&mut self) -> Option<TokenTree> {
+        let tok = self.tokens.get(self.pos).cloned();
+        if tok.is_some() {
+            self.pos += 1;
+        }
+        tok
+    }
+
+    fn is_eof(&self) -> bool {
+        self.pos >= self.tokens.len()
+    }
+
+    fn peek_punct(&self, ch: char) -> bool {
+        matches!(self.peek(), Some(TokenTree::Punct(p)) if p.as_char() == ch)
+    }
+
+    fn peek_punct_at(&self, offset: usize, ch: char) -> bool {
+        matches!(self.peek_at(offset), Some(TokenTree::Punct(p)) if p.as_char() == ch)
+    }
+
+    fn last_span(&self) -> Span {
+        self.tokens
+            .last()
+            .map_or_else(Span::call_site, |t| t.span())
+    }
+
+    fn cur_span(&self) -> Span {
+        self.peek().map_or_else(|| self.last_span(), |t| t.span())
+    }
+}
+
+fn compile_error(span: Span, msg: &str) -> TokenStream {
+    let mut lit = Literal::string(msg);
+    lit.set_span(span);
+    let inner = TokenStream::from(TokenTree::Literal(lit));
+    let mut grp = Group::new(Delimiter::Parenthesis, inner);
+    grp.set_span(span);
+    vec![
+        TokenTree::Punct(Punct::new(':', Spacing::Joint)),
+        TokenTree::Punct(Punct::new(':', Spacing::Alone)),
+        TokenTree::Ident(Ident::new("core", span)),
+        TokenTree::Punct(Punct::new(':', Spacing::Joint)),
+        TokenTree::Punct(Punct::new(':', Spacing::Alone)),
+        TokenTree::Ident(Ident::new("compile_error", span)),
+        TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+        TokenTree::Group(grp),
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn parse_krate_prefix(c: &mut Cursor) -> Result<Vec<TokenTree>, TokenStream> {
+    if !c.peek_punct('@') {
+        return Err(compile_error(
+            c.cur_span(),
+            "internal view! error: expected @crate",
+        ));
+    }
+    c.next();
+    match c.next() {
+        Some(TokenTree::Ident(id)) if id.to_string() == "crate" => {}
+        other => {
+            let span = other.map_or_else(Span::call_site, |t| t.span());
+            return Err(compile_error(span, "internal view! error: expected crate"));
+        }
+    }
+    match c.next() {
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis => {
+            Ok(g.stream().into_iter().collect())
+        }
+        other => {
+            let span = other.map_or_else(Span::call_site, |t| t.span());
+            Err(compile_error(
+                span,
+                "internal view! error: expected (@crate path)",
+            ))
+        }
+    }
+}
+
+/// Parse an identifier or hyphenated name like `my-tag`, `aria-label`, `type`, `for`.
+fn parse_name(c: &mut Cursor) -> Result<(String, Span), TokenStream> {
+    let first = match c.next() {
+        Some(TokenTree::Ident(id)) => id,
+        other => {
+            let span = other.map_or_else(|| c.last_span(), |t| t.span());
+            return Err(compile_error(span, "expected tag or attribute name"));
+        }
+    };
+    let span = first.span();
+    let mut name = first.to_string();
+    // Handle `r#type` style raw idents cleanly.
+    if let Some(stripped) = name.strip_prefix("r#") {
+        name = stripped.to_string();
+    }
+    while c.peek_punct('-') && matches!(c.peek_at(1), Some(TokenTree::Ident(_))) {
+        c.next(); // '-'
+        if let Some(TokenTree::Ident(part)) = c.next() {
+            name.push('-');
+            let s = part.to_string();
+            name.push_str(s.strip_prefix("r#").unwrap_or(&s));
+        }
+    }
+    Ok((name, span))
+}
+
+fn is_string_literal(lit: &Literal) -> bool {
+    let s = lit.to_string();
+    s.starts_with('"') || s.starts_with("r\"") || s.starts_with("r#")
+}
+
+struct AttrItem {
+    name: String,
+    value: AttrKind,
+}
+
+enum AttrKind {
+    StaticLit(Literal),
+    StaticEmpty,
+    Expr(TokenStream),
+}
+
+enum Node {
+    Element {
+        tag: String,
+        attrs: Vec<AttrItem>,
+        dyn_classes: Vec<(String, TokenStream)>,
+        dyn_styles: Vec<(String, TokenStream)>,
+        class_lits: Vec<Literal>,
+        node_ref: Option<TokenStream>,
+        on_mount: Option<TokenStream>,
+        on_click: Option<TokenStream>,
+        on_input: Option<TokenStream>,
+        on_submit: Option<TokenStream>,
+        on_change: Option<TokenStream>,
+        on_keydown: Option<TokenStream>,
+        on_blur: Option<TokenStream>,
+        on_focus: Option<TokenStream>,
+        children: Vec<Node>,
+    },
+    Component {
+        path: Vec<Ident>,
+        args: Vec<TokenStream>,
+        children: Option<Vec<Node>>,
+    },
+    Fragment(Vec<Node>),
+    TextLit(Literal),
+    Expr(TokenStream),
+}
+
+fn parse_nodes(c: &mut Cursor, until_close: bool) -> Result<Vec<Node>, TokenStream> {
+    let mut nodes = Vec::new();
+    while !c.is_eof() {
+        if c.peek_punct('<') {
+            if c.peek_punct_at(1, '/') {
+                if until_close {
+                    break;
+                }
+                return Err(compile_error(c.cur_span(), "unexpected closing tag `</`"));
+            }
+            nodes.push(parse_element_or_fragment(c)?);
+        } else if let Some(TokenTree::Group(g)) = c.peek() {
+            if g.delimiter() == Delimiter::Brace {
+                let inner = g.stream();
+                let span = g.span();
+                c.next();
+                if inner.is_empty() {
+                    return Err(compile_error(span, "empty `{}` expression in view!"));
+                }
+                nodes.push(Node::Expr(inner));
+            } else {
+                return Err(compile_error(
+                    g.span(),
+                    "unexpected group in view!; wrap dynamic expressions in `{ ... }`",
+                ));
+            }
+        } else if let Some(TokenTree::Literal(lit)) = c.peek() {
+            let lit = lit.clone();
+            c.next();
+            if !is_string_literal(&lit) {
+                return Err(compile_error(
+                    lit.span(),
+                    "bare non-string literal in view!; wrap expressions in `{ ... }`",
+                ));
+            }
+            nodes.push(Node::TextLit(lit));
+        } else {
+            let span = c.cur_span();
+            return Err(compile_error(
+                span,
+                "unexpected token in view!; wrap text in `\"...\"` or expressions in `{ ... }`",
+            ));
+        }
+    }
+    Ok(nodes)
+}
+
+fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
+    let open_span = c.cur_span();
+    c.next(); // consume '<'
+
+    // Fragment: <> ... </>
+    if c.peek_punct('>') {
+        c.next(); // '>'
+        let children = parse_nodes(c, true)?;
+        if !c.peek_punct('<') || !c.peek_punct_at(1, '/') {
+            return Err(compile_error(open_span, "unclosed fragment `<>`"));
+        }
+        c.next(); // '<'
+        c.next(); // '/'
+        if !c.peek_punct('>') {
+            return Err(compile_error(c.cur_span(), "expected `>` to close `</>`"));
+        }
+        c.next(); // '>'
+        return Ok(Node::Fragment(children));
+    }
+
+    let first = match c.next() {
+        Some(TokenTree::Ident(id)) => id,
+        other => {
+            let span = other.map_or(open_span, |t| t.span());
+            return Err(compile_error(span, "expected tag or component name"));
+        }
+    };
+    let tag_span = first.span();
+
+    // Check for `::`-separated component path vs HTML/custom tag name.
+    let mut path_segs: Vec<Ident> = vec![first];
+    while c.peek_punct(':')
+        && c.peek_punct_at(1, ':')
+        && matches!(c.peek_at(2), Some(TokenTree::Ident(_)))
+    {
+        c.next();
+        c.next();
+        if let Some(TokenTree::Ident(id)) = c.next() {
+            path_segs.push(id);
+        }
+    }
+
+    let is_component = path_segs.len() > 1
+        || path_segs[0]
+            .to_string()
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_uppercase());
+
+    if is_component {
+        let mut args: Vec<TokenStream> = Vec::new();
+        let self_closing = loop {
+            if c.is_eof() {
+                return Err(compile_error(
+                    tag_span,
+                    "unclosed component opening tag `<`",
+                ));
+            }
+            if c.peek_punct('/') && c.peek_punct_at(1, '>') {
+                c.next();
+                c.next();
+                break true;
+            }
+            if c.peek_punct('>') {
+                c.next();
+                break false;
+            }
+            let (_prop_name, prop_span) = parse_name(c)?;
+            if c.peek_punct('=') {
+                c.next();
+                match c.next() {
+                    Some(TokenTree::Literal(lit)) if is_string_literal(&lit) => {
+                        args.push(TokenStream::from(TokenTree::Literal(lit)));
+                    }
+                    Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+                        if g.stream().is_empty() {
+                            return Err(compile_error(g.span(), "empty `{}` prop expression"));
+                        }
+                        args.push(g.stream());
+                    }
+                    other => {
+                        let span = other.map_or(prop_span, |t| t.span());
+                        return Err(compile_error(
+                            span,
+                            "expected `\"string\"` or `{expr}` after `=`",
+                        ));
+                    }
+                }
+            } else {
+                args.push(TokenStream::from(TokenTree::Ident(Ident::new(
+                    "true", prop_span,
+                ))));
+            }
+        };
+
+        let children = if self_closing {
+            None
+        } else {
+            let children = parse_nodes(c, true)?;
+            if !c.peek_punct('<') || !c.peek_punct_at(1, '/') {
+                return Err(compile_error(tag_span, "unclosed component tag"));
+            }
+            c.next();
+            c.next();
+            let mut close_segs = Vec::new();
+            match c.next() {
+                Some(TokenTree::Ident(id)) => close_segs.push(id),
+                other => {
+                    let span = other.map_or(tag_span, |t| t.span());
+                    return Err(compile_error(span, "expected component closing tag name"));
+                }
+            }
+            while c.peek_punct(':')
+                && c.peek_punct_at(1, ':')
+                && matches!(c.peek_at(2), Some(TokenTree::Ident(_)))
+            {
+                c.next();
+                c.next();
+                if let Some(TokenTree::Ident(id)) = c.next() {
+                    close_segs.push(id);
+                }
+            }
+            let close_matches = close_segs.len() == path_segs.len()
+                && close_segs
+                    .iter()
+                    .zip(path_segs.iter())
+                    .all(|(a, b)| a.to_string() == b.to_string());
+            if !close_matches {
+                let err_span = close_segs.last().map_or(tag_span, |id| id.span());
+                return Err(compile_error(err_span, "mismatched component closing tag"));
+            }
+            if !c.peek_punct('>') {
+                return Err(compile_error(
+                    c.cur_span(),
+                    "expected `>` after closing tag",
+                ));
+            }
+            c.next();
+            Some(children)
+        };
+
+        return Ok(Node::Component {
+            path: path_segs,
+            args,
+            children,
+        });
+    }
+
+    let first_ident = path_segs.into_iter().next().unwrap();
+    let mut tag = first_ident.to_string();
+    if let Some(stripped) = tag.strip_prefix("r#") {
+        tag = stripped.to_string();
+    }
+    while c.peek_punct('-') && matches!(c.peek_at(1), Some(TokenTree::Ident(_))) {
+        c.next();
+        if let Some(TokenTree::Ident(part)) = c.next() {
+            tag.push('-');
+            let s = part.to_string();
+            tag.push_str(s.strip_prefix("r#").unwrap_or(&s));
+        }
+    }
+
+    let mut attrs: Vec<AttrItem> = Vec::new();
+    let mut dyn_classes: Vec<(String, TokenStream)> = Vec::new();
+    let mut dyn_styles: Vec<(String, TokenStream)> = Vec::new();
+    let mut class_lits: Vec<Literal> = Vec::new();
+    let mut node_ref: Option<TokenStream> = None;
+    let mut on_mount: Option<TokenStream> = None;
+    let mut on_click: Option<TokenStream> = None;
+    let mut on_input: Option<TokenStream> = None;
+    let mut on_submit: Option<TokenStream> = None;
+    let mut on_change: Option<TokenStream> = None;
+    let mut on_keydown: Option<TokenStream> = None;
+    let mut on_blur: Option<TokenStream> = None;
+    let mut on_focus: Option<TokenStream> = None;
+
+    // Parse attributes until '>' or '/>'
+    let self_closing = loop {
+        if c.is_eof() {
+            return Err(compile_error(tag_span, "unclosed opening tag `<`"));
+        }
+        if c.peek_punct('/') && c.peek_punct_at(1, '>') {
+            c.next();
+            c.next();
+            break true;
+        }
+        if c.peek_punct('>') {
+            c.next();
+            break false;
+        }
+
+        let (attr_name, attr_span) = parse_name(c)?;
+        // Reactive class toggle `class:active={cond}`
+        if attr_name == "class" && c.peek_punct(':') {
+            c.next(); // ':'
+            let (cls_name, cls_span) = parse_name(c)?;
+            if !c.peek_punct('=') {
+                return Err(compile_error(
+                    c.cur_span(),
+                    "expected `={cond}` after `class:` name",
+                ));
+            }
+            c.next(); // '='
+            let expr = match c.next() {
+                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+                    if g.stream().is_empty() {
+                        return Err(compile_error(g.span(), "empty `{}` expression in `class:`"));
+                    }
+                    g.stream()
+                }
+                other => {
+                    let span = other.map_or(cls_span, |t| t.span());
+                    return Err(compile_error(span, "expected `{cond}` after `=`"));
+                }
+            };
+            dyn_classes.push((cls_name, expr));
+            continue;
+        }
+
+        // Reactive inline style `style:opacity={val}` or `style:color="red"`
+        if attr_name == "style" && c.peek_punct(':') {
+            c.next(); // ':'
+            let (prop_name, prop_span) = parse_name(c)?;
+            if !c.peek_punct('=') {
+                return Err(compile_error(
+                    c.cur_span(),
+                    "expected `={val}` after `style:` property",
+                ));
+            }
+            c.next(); // '='
+            let expr = match c.next() {
+                Some(TokenTree::Literal(lit)) if is_string_literal(&lit) => {
+                    TokenStream::from(TokenTree::Literal(lit))
+                }
+                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+                    if g.stream().is_empty() {
+                        return Err(compile_error(g.span(), "empty `{}` expression in `style:`"));
+                    }
+                    g.stream()
+                }
+                other => {
+                    let span = other.map_or(prop_span, |t| t.span());
+                    return Err(compile_error(
+                        span,
+                        "expected `\"string\"` or `{expr}` after `=`",
+                    ));
+                }
+            };
+            dyn_styles.push((prop_name, expr));
+            continue;
+        }
+
+        // Event handler `on:click={...}`
+        if attr_name == "on" && c.peek_punct(':') {
+            c.next(); // ':'
+            let (ev_name, ev_span) = match c.next() {
+                Some(TokenTree::Ident(id)) => (id.to_string(), id.span()),
+                other => {
+                    let span = other.map_or(attr_span, |t| t.span());
+                    return Err(compile_error(span, "expected event name after `on:`"));
+                }
+            };
+            if !c.peek_punct('=') {
+                return Err(compile_error(
+                    c.cur_span(),
+                    "expected `={handler}` after event name",
+                ));
+            }
+            c.next(); // '='
+            let handler = match c.next() {
+                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => g.stream(),
+                other => {
+                    let span = other.map_or(ev_span, |t| t.span());
+                    return Err(compile_error(span, "expected `{handler}` after `=`"));
+                }
+            };
+            if handler.is_empty() {
+                return Err(compile_error(ev_span, "empty event handler in `on:`"));
+            }
+            let slot = match ev_name.as_str() {
+                "mount" => &mut on_mount,
+                "click" => &mut on_click,
+                "input" => &mut on_input,
+                "submit" => &mut on_submit,
+                "change" => &mut on_change,
+                "keydown" => &mut on_keydown,
+                "blur" => &mut on_blur,
+                "focus" => &mut on_focus,
+                _ => {
+                    return Err(compile_error(
+                        ev_span,
+                        "unknown event; supported events are `on:mount`, `on:click`, `on:input`, `on:submit`, `on:change`, `on:keydown`, `on:blur`, `on:focus`",
+                    ));
+                }
+            };
+            if slot.is_some() {
+                return Err(compile_error(ev_span, "duplicate event handler on element"));
+            }
+            *slot = Some(handler);
+            continue;
+        }
+
+        if (attr_name == "node_ref" || attr_name == "ref") && c.peek_punct('=') {
+            c.next(); // '='
+            let expr = match c.next() {
+                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+                    if g.stream().is_empty() {
+                        return Err(compile_error(
+                            g.span(),
+                            "empty `{}` expression in `node_ref`",
+                        ));
+                    }
+                    g.stream()
+                }
+                other => {
+                    let span = other.map_or(attr_span, |t| t.span());
+                    return Err(compile_error(span, "expected `{node_ref}` after `=`"));
+                }
+            };
+            if node_ref.is_some() {
+                return Err(compile_error(
+                    attr_span,
+                    "duplicate `node_ref`/`ref` on element",
+                ));
+            }
+            node_ref = Some(expr);
+            continue;
+        }
+
+        if c.peek_punct('=') {
+            c.next(); // '='
+            match c.next() {
+                Some(TokenTree::Literal(lit)) if is_string_literal(&lit) => {
+                    if attr_name == "class" {
+                        class_lits.push(lit);
+                    } else {
+                        attrs.push(AttrItem {
+                            name: attr_name,
+                            value: AttrKind::StaticLit(lit),
+                        });
+                    }
+                }
+                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+                    if g.stream().is_empty() {
+                        return Err(compile_error(g.span(), "empty `{}` attribute expression"));
+                    }
+                    attrs.push(AttrItem {
+                        name: attr_name,
+                        value: AttrKind::Expr(g.stream()),
+                    });
+                }
+                other => {
+                    let span = other.map_or(attr_span, |t| t.span());
+                    return Err(compile_error(
+                        span,
+                        "expected `\"string\"` or `{expr}` after `=`",
+                    ));
+                }
+            }
+        } else {
+            // Bare boolean attribute (e.g. `disabled`, `open`, `hidden`).
+            attrs.push(AttrItem {
+                name: attr_name,
+                value: AttrKind::StaticEmpty,
+            });
+        }
+    };
+
+    let children = if self_closing {
+        Vec::new()
+    } else {
+        let children = parse_nodes(c, true)?;
+        if !c.peek_punct('<') || !c.peek_punct_at(1, '/') {
+            return Err(compile_error(
+                tag_span,
+                &format!("unclosed `<{tag}>` element"),
+            ));
+        }
+        c.next(); // '<'
+        c.next(); // '/'
+        let (close_tag, close_span) = parse_name(c)?;
+        if close_tag != tag {
+            return Err(compile_error(
+                close_span,
+                &format!("mismatched closing tag `</{close_tag}>`, expected `</{tag}>`"),
+            ));
+        }
+        if !c.peek_punct('>') {
+            return Err(compile_error(
+                c.cur_span(),
+                &format!("expected `>` after `</{close_tag}`"),
+            ));
+        }
+        c.next(); // '>'
+        children
+    };
+
+    Ok(Node::Element {
+        tag,
+        attrs,
+        dyn_classes,
+        dyn_styles,
+        class_lits,
+        node_ref,
+        on_mount,
+        on_click,
+        on_input,
+        on_submit,
+        on_change,
+        on_keydown,
+        on_blur,
+        on_focus,
+        children,
+    })
+}
+
+fn push_path(out: &mut Vec<TokenTree>, krate: &[TokenTree], item: &str) {
+    out.extend(krate.iter().cloned());
+    out.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+    out.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+    out.push(TokenTree::Ident(Ident::new(item, Span::call_site())));
+}
+
+fn push_std_path(out: &mut Vec<TokenTree>, parts: &[&str]) {
+    let s = Span::call_site();
+    for p in parts {
+        out.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+        out.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+        out.push(TokenTree::Ident(Ident::new(p, s)));
+    }
+}
+
+fn paren(ts: TokenStream) -> TokenTree {
+    TokenTree::Group(Group::new(Delimiter::Parenthesis, ts))
+}
+
+fn brace(ts: TokenStream) -> TokenTree {
+    TokenTree::Group(Group::new(Delimiter::Brace, ts))
+}
+
+fn bracket(ts: TokenStream) -> TokenTree {
+    TokenTree::Group(Group::new(Delimiter::Bracket, ts))
+}
+
+fn call_with(path_fn: impl FnOnce(&mut Vec<TokenTree>), arg: TokenStream) -> TokenStream {
+    let mut out = Vec::new();
+    path_fn(&mut out);
+    out.push(paren(arg));
+    out.into_iter().collect()
+}
+
+fn emit_vec(krate_empty_opt: bool, items: Vec<TokenStream>) -> TokenStream {
+    let _ = krate_empty_opt;
+    if items.is_empty() {
+        let mut out = Vec::new();
+        push_std_path(&mut out, &["std", "vec", "Vec", "new"]);
+        out.push(paren(TokenStream::new()));
+        return out.into_iter().collect();
+    }
+    let s = Span::call_site();
+    let mut inner = Vec::new();
+    for (i, item) in items.into_iter().enumerate() {
+        if i > 0 {
+            inner.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+        }
+        inner.extend(item);
+    }
+    let mut out = Vec::new();
+    push_std_path(&mut out, &["std", "vec"]);
+    out.push(TokenTree::Punct(Punct::new('!', Spacing::Alone)));
+    let _ = s;
+    out.push(bracket(inner.into_iter().collect()));
+    out.into_iter().collect()
+}
+
+fn emit_string_from_lit(lit: Literal) -> TokenStream {
+    let mut out = Vec::new();
+    push_std_path(&mut out, &["std", "string", "String", "from"]);
+    out.push(paren(TokenStream::from(TokenTree::Literal(lit))));
+    out.into_iter().collect()
+}
+
+fn emit_string_from_str(s: &str) -> TokenStream {
+    emit_string_from_lit(Literal::string(s))
+}
+
+fn emit_merged_class_static_str(lits: Vec<Literal>) -> TokenStream {
+    if lits.len() == 1 {
+        return TokenStream::from(TokenTree::Literal(lits.into_iter().next().unwrap()));
+    }
+    let mut concat_args = Vec::new();
+    for (i, lit) in lits.into_iter().enumerate() {
+        if i > 0 {
+            concat_args.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+            concat_args.push(TokenTree::Literal(Literal::string(" ")));
+            concat_args.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+        }
+        concat_args.push(TokenTree::Literal(lit));
+    }
+    let mut concat_call = Vec::new();
+    push_std_path(&mut concat_call, &["std", "concat"]);
+    concat_call.push(TokenTree::Punct(Punct::new('!', Spacing::Alone)));
+    concat_call.push(paren(concat_args.into_iter().collect()));
+    concat_call.into_iter().collect()
+}
+
+fn emit_autoref_wrap(
+    krate: &[TokenTree],
+    wrap_name: &str,
+    method_name: &str,
+    ref_count: usize,
+    expr: TokenStream,
+) -> TokenStream {
+    let s = Span::call_site();
+    let mut block = Vec::new();
+    block.push(TokenTree::Ident(Ident::new("use", s)));
+    push_path(&mut block, krate, "__view_convert");
+    block.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+    block.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+    block.push(TokenTree::Punct(Punct::new('*', Spacing::Alone)));
+    block.push(TokenTree::Punct(Punct::new(';', Spacing::Alone)));
+
+    let mut some = Vec::new();
+    push_std_path(&mut some, &["std", "option", "Option", "Some"]);
+    some.push(paren(expr));
+
+    let mut cell = Vec::new();
+    push_std_path(&mut cell, &["std", "cell", "Cell", "new"]);
+    cell.push(paren(some.into_iter().collect()));
+
+    let mut wrap = Vec::new();
+    push_path(&mut wrap, krate, wrap_name);
+    wrap.push(paren(cell.into_iter().collect()));
+
+    let mut refs = Vec::new();
+    for _ in 0..ref_count {
+        refs.push(TokenTree::Punct(Punct::new('&', Spacing::Alone)));
+    }
+    refs.extend(wrap);
+
+    block.push(paren(refs.into_iter().collect()));
+    block.push(TokenTree::Punct(Punct::new('.', Spacing::Alone)));
+    block.push(TokenTree::Ident(Ident::new(method_name, s)));
+    block.push(paren(TokenStream::new()));
+
+    TokenStream::from(brace(block.into_iter().collect()))
+}
+
+fn emit_option_direct(opt: Option<TokenStream>) -> TokenStream {
+    match opt {
+        None => {
+            let mut out = Vec::new();
+            push_std_path(&mut out, &["std", "option", "Option", "None"]);
+            out.into_iter().collect()
+        }
+        Some(expr) => {
+            let mut some = Vec::new();
+            push_std_path(&mut some, &["std", "option", "Option", "Some"]);
+            some.push(paren(expr));
+            some.into_iter().collect()
+        }
+    }
+}
+
+fn emit_option_rc(opt: Option<TokenStream>) -> TokenStream {
+    match opt {
+        None => {
+            let mut out = Vec::new();
+            push_std_path(&mut out, &["std", "option", "Option", "None"]);
+            out.into_iter().collect()
+        }
+        Some(expr) => {
+            let mut rc_new = Vec::new();
+            push_std_path(&mut rc_new, &["std", "rc", "Rc", "new"]);
+            rc_new.push(paren(expr));
+            let mut some = Vec::new();
+            push_std_path(&mut some, &["std", "option", "Option", "Some"]);
+            some.push(paren(rc_new.into_iter().collect()));
+            some.into_iter().collect()
+        }
+    }
+}
+
+fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
+    let s = Span::call_site();
+    match node {
+        Node::TextLit(lit) => {
+            let mut out = Vec::new();
+            push_path(&mut out, krate, "View");
+            out.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+            out.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+            out.push(TokenTree::Ident(Ident::new("StaticText", s)));
+            out.push(paren(TokenStream::from(TokenTree::Literal(lit))));
+            out.into_iter().collect()
+        }
+        Node::Expr(expr) => emit_autoref_wrap(krate, "__ViewWrap", "__lumen_into_view", 4, expr),
+        Node::Fragment(children) => emit_nodes(krate, children),
+        Node::Component {
+            path,
+            mut args,
+            children,
+        } => {
+            if let Some(ch) = children {
+                args.push(emit_nodes(krate, ch));
+            }
+            let mut call_args = Vec::new();
+            for (i, a) in args.into_iter().enumerate() {
+                if i > 0 {
+                    call_args.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+                }
+                call_args.extend(a);
+            }
+            let mut call = Vec::new();
+            for (i, seg) in path.into_iter().enumerate() {
+                if i > 0 {
+                    call.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+                    call.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+                }
+                call.push(TokenTree::Ident(seg));
+            }
+            call.push(paren(call_args.into_iter().collect()));
+
+            let mut into_call = Vec::new();
+            push_std_path(&mut into_call, &["core", "convert", "Into"]);
+            into_call.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+            into_call.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+            into_call.push(TokenTree::Punct(Punct::new('<', Spacing::Alone)));
+            push_path(&mut into_call, krate, "View");
+            into_call.push(TokenTree::Punct(Punct::new('>', Spacing::Alone)));
+            into_call.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+            into_call.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+            into_call.push(TokenTree::Ident(Ident::new("into", s)));
+            into_call.push(paren(call.into_iter().collect()));
+            into_call.into_iter().collect()
+        }
+        Node::Element {
+            tag,
+            attrs,
+            dyn_classes,
+            dyn_styles,
+            class_lits,
+            node_ref,
+            on_mount,
+            on_click,
+            on_input,
+            on_submit,
+            on_change,
+            on_keydown,
+            on_blur,
+            on_focus,
+            children,
+        } => {
+            let mut attr_exprs =
+                Vec::with_capacity(attrs.len() + usize::from(!class_lits.is_empty()));
+            if !class_lits.is_empty() {
+                let mut pair = Vec::new();
+                pair.extend(emit_string_from_str("class"));
+                pair.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+                let mut static_v = Vec::new();
+                push_path(&mut static_v, krate, "AttrValue");
+                static_v.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+                static_v.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+                static_v.push(TokenTree::Ident(Ident::new("StaticStr", s)));
+                static_v.push(paren(emit_merged_class_static_str(class_lits)));
+                pair.extend(static_v);
+                attr_exprs.push(TokenStream::from(paren(pair.into_iter().collect())));
+            }
+            for attr in attrs {
+                let mut pair = Vec::new();
+                pair.extend(emit_string_from_str(&attr.name));
+                pair.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+                match attr.value {
+                    AttrKind::StaticLit(lit) => {
+                        push_path(&mut pair, krate, "AttrValue");
+                        pair.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+                        pair.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+                        pair.push(TokenTree::Ident(Ident::new("StaticStr", s)));
+                        pair.push(paren(TokenStream::from(TokenTree::Literal(lit))));
+                    }
+                    AttrKind::StaticEmpty => {
+                        push_path(&mut pair, krate, "AttrValue");
+                        pair.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+                        pair.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+                        pair.push(TokenTree::Ident(Ident::new("StaticStr", s)));
+                        pair.push(paren(TokenStream::from(TokenTree::Literal(
+                            Literal::string(""),
+                        ))));
+                    }
+                    AttrKind::Expr(expr) => {
+                        pair.extend(call_with(
+                            |v| {
+                                push_path(v, krate, "AttrValue");
+                                v.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+                                v.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+                                v.push(TokenTree::Ident(Ident::new("from", s)));
+                            },
+                            expr,
+                        ));
+                    }
+                }
+                attr_exprs.push(TokenStream::from(paren(pair.into_iter().collect())));
+            }
+
+            let dyn_class_exprs: Vec<TokenStream> = dyn_classes
+                .into_iter()
+                .map(|(cls, expr)| {
+                    let mut pair = Vec::new();
+                    pair.extend(emit_string_from_str(&cls));
+                    pair.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+                    pair.extend(emit_autoref_wrap(
+                        krate,
+                        "__CondWrap",
+                        "__lumen_into_cond",
+                        4,
+                        expr,
+                    ));
+                    TokenStream::from(paren(pair.into_iter().collect()))
+                })
+                .collect();
+
+            let dyn_style_exprs: Vec<TokenStream> = dyn_styles
+                .into_iter()
+                .map(|(prop, expr)| {
+                    let mut pair = Vec::new();
+                    pair.extend(emit_string_from_str(&prop));
+                    pair.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+                    pair.extend(emit_autoref_wrap(
+                        krate,
+                        "__StyleWrap",
+                        "__lumen_into_style",
+                        5,
+                        expr,
+                    ));
+                    TokenStream::from(paren(pair.into_iter().collect()))
+                })
+                .collect();
+
+            let child_exprs: Vec<TokenStream> = children
+                .into_iter()
+                .map(|ch| emit_node(krate, ch))
+                .collect();
+
+            let mut fields = Vec::new();
+            let push_field = |fields: &mut Vec<TokenTree>, name: &str, val: TokenStream| {
+                fields.push(TokenTree::Ident(Ident::new(name, s)));
+                fields.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+                fields.extend(val);
+                fields.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+            };
+
+            push_field(&mut fields, "tag", emit_string_from_str(&tag));
+            push_field(&mut fields, "attrs", emit_vec(true, attr_exprs));
+            push_field(&mut fields, "dyn_classes", emit_vec(true, dyn_class_exprs));
+            push_field(&mut fields, "dyn_styles", emit_vec(true, dyn_style_exprs));
+            push_field(&mut fields, "children", emit_vec(true, child_exprs));
+            push_field(&mut fields, "node_ref", emit_option_direct(node_ref));
+            push_field(&mut fields, "on_mount", emit_option_rc(on_mount));
+            push_field(&mut fields, "on_click", emit_option_rc(on_click));
+            push_field(&mut fields, "on_input", emit_option_rc(on_input));
+            push_field(&mut fields, "on_submit", emit_option_rc(on_submit));
+            push_field(&mut fields, "on_change", emit_option_rc(on_change));
+            push_field(&mut fields, "on_keydown", emit_option_rc(on_keydown));
+            push_field(&mut fields, "on_blur", emit_option_rc(on_blur));
+            push_field(&mut fields, "on_focus", emit_option_rc(on_focus));
+
+            let mut el_struct = Vec::new();
+            push_path(&mut el_struct, krate, "Element");
+            el_struct.push(brace(fields.into_iter().collect()));
+
+            let mut out = Vec::new();
+            push_path(&mut out, krate, "View");
+            out.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+            out.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+            out.push(TokenTree::Ident(Ident::new("Element", s)));
+            out.push(paren(el_struct.into_iter().collect()));
+            out.into_iter().collect()
+        }
+    }
+}
+
+fn emit_nodes(krate: &[TokenTree], mut nodes: Vec<Node>) -> TokenStream {
+    let s = Span::call_site();
+    match nodes.len() {
+        0 => {
+            let mut out = Vec::new();
+            push_path(&mut out, krate, "View");
+            out.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+            out.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+            out.push(TokenTree::Ident(Ident::new("Empty", s)));
+            out.into_iter().collect()
+        }
+        1 => emit_node(krate, nodes.pop().unwrap()),
+        _ => {
+            let items = nodes.into_iter().map(|n| emit_node(krate, n)).collect();
+            let mut out = Vec::new();
+            push_path(&mut out, krate, "View");
+            out.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+            out.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+            out.push(TokenTree::Ident(Ident::new("Fragment", s)));
+            out.push(paren(emit_vec(true, items)));
+            out.into_iter().collect()
+        }
+    }
+}
+
+/// Internal proc-macro backing `lumen_view::view!` and `lumen::view!`.
+#[proc_macro]
+pub fn __view_impl(input: TokenStream) -> TokenStream {
+    let mut cursor = Cursor::new(input);
+    let krate = match parse_krate_prefix(&mut cursor) {
+        Ok(k) => k,
+        Err(e) => return e,
+    };
+    let nodes = match parse_nodes(&mut cursor, false) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    emit_nodes(&krate, nodes)
+}
