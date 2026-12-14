@@ -285,6 +285,88 @@ fn single_bare_class_still_compiles() {
 }
 
 #[test]
+fn bool_class_expressions_and_raw_radio_type_are_rejected() {
+    // (case, body, expected substring anywhere in the nested cargo stderr)
+    const CASES2: &[(&str, &str, &str)] = &[
+        (
+            "class_bool_closure_with_lit",
+            r##"{ let s = lumen_core::signal(true); view! { <div class="base" class={move || s.get()}></div> } }"##,
+            "ClassExprMustProduceText",
+        ),
+        (
+            "class_bool_signal",
+            r##"{ let s = lumen_core::signal(true); view! { <div class={s}></div> } }"##,
+            "ClassExprMustProduceText",
+        ),
+        (
+            "class_bool_computed",
+            r##"{ let s = lumen_core::signal(true); let c = lumen_core::computed(move || s.get()); view! { <div class={c}></div> } }"##,
+            "ClassExprMustProduceText",
+        ),
+        (
+            "class_bool_static",
+            r##"view! { <div class={true}></div> }"##,
+            "ClassExprMustProduceText",
+        ),
+        (
+            "class_bool_closure_no_lit",
+            r##"view! { <div class={|| false}></div> }"##,
+            "ClassExprMustProduceText",
+        ),
+        (
+            "bind_checked_raw_radio",
+            r##"{ let s = lumen_core::signal(false); view! { <input type=r#"radio"# bind:checked={s} /> } }"##,
+            "`bind:checked` is only supported on `<input type=\"checkbox\">`",
+        ),
+    ];
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("macro_diagnostics_bool_class");
+    let src = root.join("src");
+    if src.exists() {
+        fs::remove_dir_all(&src).expect("remove scratch src");
+    }
+    let bin_dir = src.join("bin");
+    fs::create_dir_all(&bin_dir).expect("create src/bin");
+    let manifest_dir = env!("CARGO_MANIFEST_DIR");
+    let cargo_toml = format!(
+        "[package]\nname = \"diag2\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\nlumen-view = {{ path = \"{manifest_dir}\" }}\nlumen-core = {{ path = \"{manifest_dir}/../lumen-core\" }}\n"
+    );
+    fs::write(root.join("Cargo.toml"), cargo_toml).expect("write Cargo.toml");
+    for (name, body, _expected) in CASES2 {
+        let source = format!("use lumen_view::view;\nfn main() {{ let _ = {body}; }}\n");
+        fs::write(bin_dir.join(format!("{name}.rs")), source).expect("write case");
+    }
+    let output = Command::new(env!("CARGO"))
+        .args([
+            "check",
+            "--offline",
+            "--bins",
+            "--keep-going",
+            "--message-format=short",
+        ])
+        .current_dir(&root)
+        .env("CARGO_TARGET_DIR", root.join("target"))
+        .env_remove("RUSTFLAGS")
+        .output()
+        .expect("run nested cargo check");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "nested cargo check should fail\nstderr:\n{stderr}"
+    );
+    for (name, _body, expected) in CASES2 {
+        let prefix = format!("src/bin/{name}.rs:");
+        let matching: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with(&prefix) && line.contains(expected))
+            .collect();
+        assert!(
+            !matching.is_empty(),
+            "case `{name}`: expected `{expected}` on a `{prefix}` line\nfull stderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
 fn macro_void_list_matches_ssr() {
     for tag in [
         "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source",
