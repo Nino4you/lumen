@@ -1,0 +1,64 @@
+[package]
+name = "lumen-website"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The Lumen website: prerendered pages with hydrated islands, built with Lumen."
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "site"
+path = "src/main.rs"
+
+[dependencies]
+lumen = { path = "../crates/lumen" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+flate2 = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Node",
+    "NodeList",
+    "Event",
+    "EventTarget",
+    "KeyboardEvent",
+    "MouseEvent",
+    "Storage",
+    "DomTokenList",
+    "DomRect",
+    "Location",
+    "HtmlAnchorElement",
+    "HtmlHeadElement",
+    "Performance",
+    "MediaQueryList",
+    "ScrollIntoViewOptions",
+    "ScrollLogicalPosition",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+

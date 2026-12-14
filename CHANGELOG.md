@@ -80,6 +80,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lumen build` / `lumen dev` copy static assets to the output folder: asset
   files next to `index.html` (`style.css`, images, fonts, ...) and the whole
   `public/` folder. Changes to them trigger a live reload.
+- `website/`: the Lumen website, built with Lumen. Pages are prerendered to
+  static HTML (start page in English and German, docs from `docs/`,
+  playground, performance, changelog, 404); the interactive parts hydrate as
+  islands: search palette (Ctrl/Cmd+K), live cart demo with a DOM-write
+  counter, code tour, drag-and-drop list, form, SVG chart and the keyed-list
+  benchmark. `cargo run --release -- dev` in `website/` builds and serves it.
 
 ### Removed
 

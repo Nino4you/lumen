@@ -1,0 +1,67 @@
+# Lumen website
+
+The website for Lumen, built with Lumen. Every page is rendered to static
+HTML at build time; the interactive parts (header, search, the live cart
+demo, the code tour, the playground demos and the benchmark) are "islands"
+that hydrate in the browser from one WebAssembly bundle.
+
+## Build and preview
+
+Needs the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.130
+(the version pinned in `Cargo.toml`). `wasm-opt` from binaryen is optional
+and makes the bundle smaller.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+
+cd website
+cargo run --release -- dev               # build into dist/, serve at http://127.0.0.1:8000
+cargo run --release -- build             # build only
+cargo run --release -- serve --port 8000 # serve an existing dist/
+```
+
+Options for `build`:
+
+| Option | Default | Use |
+|---|---|---|
+| `--base /lumen/` | `/` | Serve the site from a subfolder, e.g. GitHub Pages project sites |
+| `--out <dir>` | `website/dist` | Output folder (only the default one is wiped before a build) |
+| `--site-url https://...` | none | Absolute URL for canonical links, `sitemap.xml` and `robots.txt` |
+
+The output is plain files: `index.html` per page, fingerprinted assets in
+`assets/`, `404.html`, `robots.txt` and, with `--site-url`, `sitemap.xml`.
+Any static host works.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `src/main.rs`, `src/site/` | The `site` command: pages, Markdown rendering, asset build, dev server |
+| `src/content.rs` | All copy for the start page in English and German |
+| `src/islands/` | Header and search, hero demo, code tour, benchmark |
+| `src/demos/` | Playground demos; their source is shown on the page |
+| `src/snippets/` | Code tour snippets, compiled and tested with the crate |
+| `src/highlight.rs` | Syntax highlighter for Rust, shell, TOML and HTML |
+| `build.rs` | Builds the search index from the headings in `../docs` |
+| `assets/site.css` | The whole design: tokens, light and dark theme, components |
+| `content/` | Website-only text, e.g. the English translation of `docs/tutorial.md` |
+
+The docs pages come straight from `../docs/*.md`, `CHANGELOG.md` and the
+performance budget, so they update with the repository. Links between
+Markdown files become site links; links to source files go to GitHub.
+
+`docs/tutorial.md` is written in German. The site shows the English
+translation in `content/tutorial.en.md` at `/docs/tutorial/` and the German
+original at `/docs/tutorial/de/`. Update both when the tutorial changes.
+
+## Checks
+
+```sh
+cargo fmt --manifest-path website/Cargo.toml --check
+cargo clippy --manifest-path website/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path website/Cargo.toml
+cargo clippy --manifest-path website/Cargo.toml --lib --target wasm32-unknown-unknown -- -D warnings
+```
+
+CI runs the same four commands.
