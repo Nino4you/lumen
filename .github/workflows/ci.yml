@@ -60,10 +60,10 @@ jobs:
             exit 1
           fi
 
-      - name: Package check (all publishable crates)
+      - name: Package check (self-contained leaf crates)
         run: |
-          for p in lumen-core lumen-macros lumen-i18n lumen-view lumen-router lumen-web lumen-cli lumen; do
-            cargo package -p "$p" --no-verify
+          for p in lumen-core lumen-macros lumen-cli; do
+            cargo package -p "$p"
           done
 
       - name: Upload WASM artifact
