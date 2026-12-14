@@ -1,4 +1,4 @@
-//! Fix-wave: dynamic class merging (both orders), numeric children, style closures.
+//! Dynamic class merging (both orders), numeric children, and style closures.
 
 use lumen_core::{signal, Effect};
 use lumen_view::{el, html, render_to_string, view, AttrValue, View};

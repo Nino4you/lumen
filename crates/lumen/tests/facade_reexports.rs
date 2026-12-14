@@ -1,6 +1,5 @@
-//! Facade re-exports promised by the view-polish spec: a crate depending
-//! only on `lumen` can name `AttrOutput` (to opt a `Display` type into
-//! builder attr closures) and `DynamicText`.
+//! Facade re-exports: a crate depending only on `lumen` can name `AttrOutput`
+//! (to opt a `Display` type into builder attr closures) and `DynamicText`.
 
 use lumen::{el, render_to_string, AttrOutput, DynamicText};
 use std::fmt;

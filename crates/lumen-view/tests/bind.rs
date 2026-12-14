@@ -1,6 +1,6 @@
 //! `bind_value` / `bind_checked` builders, the `__view_convert`
 //! bind helpers, and the `<textarea>` `value`-as-content SSR rule.
-//! The `view! { bind:.. }` syntax tests are added by the macro task.
+//! Includes the `view! { bind:.. }` syntax tests.
 
 use lumen_core::signal;
 use lumen_view::{

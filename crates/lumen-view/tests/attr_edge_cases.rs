@@ -1,6 +1,6 @@
-//! Final fix round: `&String` attributes, raw-string `type` literals for
-//! `bind:checked`, and builder bool-class behaviour (documented there;
-//! `view!` bool classes are compile errors, see macro_diagnostics.rs).
+//! `&String` attributes, raw-string `type` literals for `bind:checked`, and
+//! builder bool-class behaviour (`view!` bool classes are compile errors, see
+//! macro_diagnostics.rs).
 
 use lumen_core::{computed, signal};
 use lumen_view::{el, render_to_string, view};

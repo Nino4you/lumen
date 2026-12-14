@@ -140,8 +140,13 @@ const SPAN_CASES: &[(&str, &str, usize)] = &[
     ("numeric_suffixed_attr", "1u8", 0),
 ];
 
-#[test]
-fn view_macro_reports_exact_diagnostics() {
+/// Builds a single scratch crate containing one binary per case and runs
+/// `cargo check` on it, returning rustc's stderr. Calls are serialized and
+/// share one crate/target directory so path dependencies compile once.
+fn nested_cargo_check(cases: &[(&str, &str, &str)]) -> String {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("macro_diagnostics");
     let src = root.join("src");
     if src.exists() {
@@ -156,7 +161,7 @@ fn view_macro_reports_exact_diagnostics() {
     );
     fs::write(root.join("Cargo.toml"), cargo_toml).expect("write Cargo.toml");
 
-    for (name, body, _expected) in CASES {
+    for (name, body, _expected) in cases {
         let source = format!("use lumen_view::view;\nfn main() {{ let _ = {body}; }}\n");
         fs::write(bin_dir.join(format!("{name}.rs")), source).expect("write case");
     }
@@ -175,11 +180,17 @@ fn view_macro_reports_exact_diagnostics() {
         .output()
         .expect("run nested cargo check");
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(
         !output.status.success(),
         "nested cargo check should fail\nstderr:\n{stderr}"
     );
+    stderr
+}
+
+#[test]
+fn view_macro_reports_exact_diagnostics() {
+    let stderr = nested_cargo_check(CASES);
 
     for (name, _body, expected) in CASES {
         let prefix = format!("src/bin/{name}.rs:");
@@ -319,40 +330,7 @@ fn bool_class_expressions_and_raw_radio_type_are_rejected() {
             "`bind:checked` is only supported on `<input type=\"checkbox\">`",
         ),
     ];
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("macro_diagnostics_bool_class");
-    let src = root.join("src");
-    if src.exists() {
-        fs::remove_dir_all(&src).expect("remove scratch src");
-    }
-    let bin_dir = src.join("bin");
-    fs::create_dir_all(&bin_dir).expect("create src/bin");
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let cargo_toml = format!(
-        "[package]\nname = \"diag2\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\nlumen-view = {{ path = \"{manifest_dir}\" }}\nlumen-core = {{ path = \"{manifest_dir}/../lumen-core\" }}\n"
-    );
-    fs::write(root.join("Cargo.toml"), cargo_toml).expect("write Cargo.toml");
-    for (name, body, _expected) in CASES2 {
-        let source = format!("use lumen_view::view;\nfn main() {{ let _ = {body}; }}\n");
-        fs::write(bin_dir.join(format!("{name}.rs")), source).expect("write case");
-    }
-    let output = Command::new(env!("CARGO"))
-        .args([
-            "check",
-            "--offline",
-            "--bins",
-            "--keep-going",
-            "--message-format=short",
-        ])
-        .current_dir(&root)
-        .env("CARGO_TARGET_DIR", root.join("target"))
-        .env_remove("RUSTFLAGS")
-        .output()
-        .expect("run nested cargo check");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success(),
-        "nested cargo check should fail\nstderr:\n{stderr}"
-    );
+    let stderr = nested_cargo_check(CASES2);
     for (name, _body, expected) in CASES2 {
         let prefix = format!("src/bin/{name}.rs:");
         let matching: Vec<&str> = stderr
