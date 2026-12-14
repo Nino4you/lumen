@@ -5,6 +5,7 @@
 use lumen_core::{signal, Scope, Signal};
 use lumen_view::{dyn_view, el, View};
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -316,11 +317,68 @@ pub fn parse_query(qs: &str) -> Params {
         .collect()
 }
 
-/// A route table. `resolve` returns the first matching pattern + params.
+/// Decision of a guard for one hop of a navigation attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GuardDecision {
+    Allow,
+    Block,
+    Redirect(String),
+}
+
+/// Snapshot handed to guards for one hop of an attempt. `from` is the
+/// committed path of the original attempt on every hop; `to` is this
+/// hop's target (may carry a query string).
+#[derive(Clone, Debug)]
+pub struct NavRequest<'a> {
+    pub from: &'a str,
+    pub to: &'a str,
+    pub pattern: Option<String>,
+    pub params: Params,
+    pub query: Params,
+}
+
+/// Outcome of one guarded navigation attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NavOutcome {
+    /// Final committed path (post-redirect).
+    Allowed(String),
+    /// A guard blocked the attempt; nothing was committed.
+    Blocked,
+    /// Redirect cycle or hop cap; nothing was committed.
+    RedirectLoop,
+}
+
+type GuardFn = Rc<dyn Fn(&NavRequest<'_>) -> GuardDecision + 'static>;
+
+#[derive(Default)]
+struct Guards {
+    global: Vec<GuardFn>,
+    by_pattern: BTreeMap<String, Vec<GuardFn>>,
+}
+
+/// Max redirects per attempt before declaring a loop.
+const MAX_REDIRECTS: usize = 8;
+
+/// Clears the re-entrancy flag on drop, including panic unwind.
+struct NavReset<'a>(&'a Cell<bool>);
+
+impl Drop for NavReset<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+/// A route table. `resolve` returns the most specific matching pattern
+/// (see `specificity_cmp`) + params.
+///
+/// Guards live behind `Rc<RefCell<_>>` so registration takes `&self` and
+/// cloned `Router` handles (e.g. inside `link`/`nav_link`) share them.
 #[derive(Clone)]
 pub struct Router {
     routes: Rc<Vec<Route>>,
     pub current: Signal<String>,
+    guards: Rc<RefCell<Guards>>,
+    navigating: Rc<Cell<bool>>,
 }
 
 impl Router {
@@ -336,6 +394,8 @@ impl Router {
         Self {
             routes: Rc::new(routes),
             current: signal(initial.to_string()),
+            guards: Rc::new(RefCell::new(Guards::default())),
+            navigating: Rc::new(Cell::new(false)),
         }
     }
 
@@ -354,10 +414,99 @@ impl Router {
         self.current.with(|p| self.resolve(p))
     }
 
-    /// Navigate (memory mode). On WASM with `browser` feature paths this
-    /// also pushes history — see [`Router::navigate_browser`].
+    /// Register a global guard: runs for every hop of every attempt, in
+    /// registration order, before any per-pattern guards. Takes `&self`.
+    pub fn add_guard(&self, guard: impl Fn(&NavRequest<'_>) -> GuardDecision + 'static) {
+        self.guards.borrow_mut().global.push(Rc::new(guard));
+    }
+
+    /// Register a guard for one resolved pattern (matched by equality
+    /// with the pattern `resolve` returns, so it follows specificity
+    /// priority). Runs after all global guards, in registration order.
+    /// A pattern not in the route table is inert.
+    pub fn add_route_guard(
+        &self,
+        pattern: &str,
+        guard: impl Fn(&NavRequest<'_>) -> GuardDecision + 'static,
+    ) {
+        self.guards
+            .borrow_mut()
+            .by_pattern
+            .entry(pattern.to_string())
+            .or_default()
+            .push(Rc::new(guard));
+    }
+
+    fn plan_navigate(&self, to: &str) -> NavOutcome {
+        if self.navigating.get() {
+            return NavOutcome::Blocked;
+        }
+        self.navigating.set(true);
+        let _reset = NavReset(&self.navigating);
+        let from = self.current.get_untracked();
+        let mut chain: Vec<String> = vec![to.to_string()];
+        let mut target = to.to_string();
+        loop {
+            let (pattern, params) = match self.resolve(&target) {
+                Some((p, params)) => (Some(p), params),
+                None => (None, Params::new()),
+            };
+            let (global, routed) = {
+                let guards = self.guards.borrow();
+                let routed = pattern
+                    .as_deref()
+                    .and_then(|p| guards.by_pattern.get(p))
+                    .cloned()
+                    .unwrap_or_default();
+                (guards.global.clone(), routed)
+            };
+            let query = parse_query(target.split_once('?').map(|(_, q)| q).unwrap_or(""));
+            let req = NavRequest {
+                from: &from,
+                to: &target,
+                pattern,
+                params,
+                query,
+            };
+            let mut redirect: Option<String> = None;
+            for guard in global.iter().chain(routed.iter()) {
+                match guard(&req) {
+                    GuardDecision::Allow => {}
+                    GuardDecision::Block => return NavOutcome::Blocked,
+                    GuardDecision::Redirect(next) => {
+                        redirect = Some(next);
+                        break;
+                    }
+                }
+            }
+            match redirect {
+                None => return NavOutcome::Allowed(target),
+                Some(next) => {
+                    if chain.contains(&next) || chain.len() > MAX_REDIRECTS {
+                        return NavOutcome::RedirectLoop;
+                    }
+                    chain.push(next.clone());
+                    target = next;
+                }
+            }
+        }
+    }
+
+    /// Guarded navigation (memory mode): plan, then exactly one
+    /// `current.set(final)` on `Allowed`.
+    pub fn try_navigate(&self, to: &str) -> NavOutcome {
+        match self.plan_navigate(to) {
+            NavOutcome::Allowed(final_path) => {
+                self.current.set(final_path.clone());
+                NavOutcome::Allowed(final_path)
+            }
+            other => other,
+        }
+    }
+
+    /// Navigate (memory mode), guarded: delegates to [`Router::try_navigate`].
     pub fn navigate(&self, path: &str) {
-        self.current.set(path.to_string());
+        let _ = self.try_navigate(path);
     }
 
     /// Navigate and synchronize browser `history.pushState` on `wasm32`
@@ -480,16 +629,18 @@ fn current_browser_path() -> String {
 /// Browser integration (WASM only): pushState navigation + popstate.
 #[cfg(target_arch = "wasm32")]
 pub mod browser {
-    use super::Router;
+    use super::{NavOutcome, Router};
     use wasm_bindgen::prelude::*;
 
     pub fn navigate_browser(router: &Router, path: &str) {
-        if let Some(w) = web_sys::window() {
-            let _ = w
-                .history()
-                .and_then(|h| h.push_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(path)));
+        if let NavOutcome::Allowed(final_path) = router.plan_navigate(path) {
+            if let Some(w) = web_sys::window() {
+                let _ = w.history().and_then(|h| {
+                    h.push_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&final_path))
+                });
+            }
+            router.current.set(final_path);
         }
-        router.navigate(path);
     }
 
     pub fn on_popstate(router: Router) -> Closure<dyn FnMut()> {
@@ -497,7 +648,23 @@ pub mod browser {
             let p = web_sys::window()
                 .and_then(|w| w.location().pathname().ok())
                 .unwrap_or_else(|| "/".into());
-            router.navigate(&p);
+            let from = router.current.get_untracked();
+            let replace = |url: &str| {
+                if let Some(w) = web_sys::window() {
+                    let _ = w.history().and_then(|h| {
+                        h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(url))
+                    });
+                }
+            };
+            match router.plan_navigate(&p) {
+                NavOutcome::Allowed(final_path) => {
+                    if final_path != p {
+                        replace(&final_path);
+                    }
+                    router.current.set(final_path);
+                }
+                _ => replace(&from),
+            }
         }) as Box<dyn FnMut()>);
         if let Some(w) = web_sys::window() {
             let _ = w.add_event_listener_with_callback("popstate", cb.as_ref().unchecked_ref());
