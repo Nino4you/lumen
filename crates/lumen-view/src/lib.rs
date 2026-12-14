@@ -106,17 +106,100 @@ where
     }
 }
 
+// Separator is written only when both merged pieces are non-empty.
+struct CountingWriter<'a> {
+    inner: &'a mut dyn fmt::Write,
+    count: usize,
+}
+
+impl fmt::Write for CountingWriter<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.count += s.len();
+        self.inner.write_str(s)
+    }
+}
+
+struct BufferedWriter {
+    stack: [u8; 256],
+    len: usize,
+    heap: Option<Vec<u8>>,
+}
+
+impl BufferedWriter {
+    fn new() -> Self {
+        Self {
+            stack: [0; 256],
+            len: 0,
+            heap: None,
+        }
+    }
+
+    fn flush(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        match &self.heap {
+            Some(v) => w.write_str(unsafe { std::str::from_utf8_unchecked(v) }),
+            None => w.write_str(unsafe { std::str::from_utf8_unchecked(&self.stack[..self.len]) }),
+        }
+    }
+}
+
+impl fmt::Write for BufferedWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let bytes = s.as_bytes();
+        if let Some(v) = &mut self.heap {
+            v.extend_from_slice(bytes);
+        } else if self.len + bytes.len() <= self.stack.len() {
+            self.stack[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        } else {
+            let mut v = Vec::with_capacity((self.len + bytes.len()).max(512));
+            v.extend_from_slice(&self.stack[..self.len]);
+            v.extend_from_slice(bytes);
+            self.heap = Some(v);
+        }
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
+fn fmt_prefixed_untracked(
+    prefix: &str,
+    inner: &DynamicText,
+    w: &mut dyn fmt::Write,
+) -> fmt::Result {
+    if prefix.is_empty() {
+        return inner.fmt_untracked(w);
+    }
+    let mut bw = BufferedWriter::new();
+    inner.fmt_untracked(&mut bw)?;
+    if bw.len == 0 {
+        w.write_str(prefix)
+    } else {
+        write!(w, "{} ", prefix)?;
+        bw.flush(w)
+    }
+}
+
+fn fmt_prefixed_tracked(prefix: &str, inner: &DynamicText, buf: &mut String) {
+    if prefix.is_empty() {
+        inner.fmt_tracked(buf);
+        return;
+    }
+    buf.push_str(prefix);
+    let start = buf.len();
+    inner.fmt_tracked(buf);
+    if buf.len() > start {
+        buf.insert(start, ' ');
+    }
+}
+
 struct PrefixedSource(&'static str, DynamicText);
 
 impl DynTextSource for PrefixedSource {
     fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        write!(w, "{} ", self.0)?;
-        self.1.fmt_untracked(w)
+        fmt_prefixed_untracked(self.0, &self.1, w)
     }
 
     fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
-        write!(buf, "{} ", self.0)?;
-        self.1.fmt_tracked(buf);
+        fmt_prefixed_tracked(self.0, &self.1, buf);
         Ok(())
     }
 
@@ -130,13 +213,11 @@ struct PrefixedOwnedSource(String, DynamicText);
 
 impl DynTextSource for PrefixedOwnedSource {
     fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        write!(w, "{} ", self.0)?;
-        self.1.fmt_untracked(w)
+        fmt_prefixed_untracked(&self.0, &self.1, w)
     }
 
     fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
-        write!(buf, "{} ", self.0)?;
-        self.1.fmt_tracked(buf);
+        fmt_prefixed_tracked(&self.0, &self.1, buf);
         Ok(())
     }
 
@@ -149,13 +230,30 @@ struct SuffixedSource(DynamicText, String);
 
 impl DynTextSource for SuffixedSource {
     fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.0.fmt_untracked(w)?;
-        write!(w, " {}", self.1)
+        let count = {
+            let mut cw = CountingWriter { inner: w, count: 0 };
+            self.0.fmt_untracked(&mut cw)?;
+            cw.count
+        };
+        if self.1.is_empty() {
+            Ok(())
+        } else if count > 0 {
+            write!(w, " {}", self.1)
+        } else {
+            w.write_str(&self.1)
+        }
     }
 
     fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+        let start = buf.len();
         self.0.fmt_tracked(buf);
-        write!(buf, " {}", self.1)
+        if !self.1.is_empty() {
+            if buf.len() > start {
+                buf.push(' ');
+            }
+            buf.push_str(&self.1);
+        }
+        Ok(())
     }
 
     fn est_len(&self) -> usize {
@@ -167,15 +265,32 @@ struct ConcatSource(DynamicText, DynamicText);
 
 impl DynTextSource for ConcatSource {
     fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.0.fmt_untracked(w)?;
-        w.write_char(' ')?;
-        self.1.fmt_untracked(w)
+        let count = {
+            let mut cw = CountingWriter { inner: w, count: 0 };
+            self.0.fmt_untracked(&mut cw)?;
+            cw.count
+        };
+        if count == 0 {
+            return self.1.fmt_untracked(w);
+        }
+        let mut bw = BufferedWriter::new();
+        self.1.fmt_untracked(&mut bw)?;
+        if bw.len > 0 {
+            w.write_char(' ')?;
+            bw.flush(w)
+        } else {
+            Ok(())
+        }
     }
 
     fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+        let start = buf.len();
         self.0.fmt_tracked(buf);
-        buf.push(' ');
+        let mid = buf.len();
         self.1.fmt_tracked(buf);
+        if mid > start && buf.len() > mid {
+            buf.insert(mid, ' ');
+        }
         Ok(())
     }
 
@@ -987,6 +1102,9 @@ fn merge_class_attr(old: AttrValue, new: AttrValue) -> AttrValue {
         return AttrValue::Static(format!("{o} {n}"));
     }
     if let Some(o) = class_static_piece(&old) {
+        if o.is_empty() {
+            return new;
+        }
         let o = o.to_string();
         return match class_as_dynamic(new) {
             Some(dt) => AttrValue::Dynamic(DynamicText(Rc::new(PrefixedOwnedSource(o, dt)))),
@@ -994,6 +1112,9 @@ fn merge_class_attr(old: AttrValue, new: AttrValue) -> AttrValue {
         };
     }
     if let Some(n) = class_static_piece(&new) {
+        if n.is_empty() {
+            return old;
+        }
         let n = n.to_string();
         return match class_as_dynamic(old) {
             Some(dt) => AttrValue::Dynamic(DynamicText(Rc::new(SuffixedSource(dt, n)))),
@@ -1372,13 +1493,8 @@ impl ElementBuilder {
     }
 
     /// Bind an inline CSS property (e.g. `"opacity"`, `"background-color"`).
-    pub fn style_prop<R: fmt::Display + 'static>(
-        mut self,
-        prop: &str,
-        val: impl Fn() -> R + 'static,
-    ) -> Self {
-        self.dyn_styles
-            .push((prop.to_string(), Rc::new(move || val().to_string())));
+    pub fn style_prop(mut self, prop: &str, val: impl Fn() -> String + 'static) -> Self {
+        self.dyn_styles.push((prop.to_string(), Rc::new(val)));
         self
     }
 

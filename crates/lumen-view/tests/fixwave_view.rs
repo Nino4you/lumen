@@ -1,7 +1,9 @@
 //! Fix-wave: dynamic class merging (both orders), numeric children, style closures.
 
-use lumen_core::signal;
+use lumen_core::{signal, Effect};
 use lumen_view::{el, html, render_to_string, view, AttrValue, View};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 fn class_count(v: &View) -> usize {
     let View::Element(e) = v else {
@@ -152,38 +154,111 @@ fn style_closure_str_and_number_view_macro() {
         <div style:display={move || if open.get() { "block" } else { "none" }}
              style:opacity={opacity}
              style:z-index={move || n.get()}
-             style:flex-grow={1.5}></div>
+             style:flex-grow={1.5}
+             style:content={move || format!("n{}", n.get())}></div>
     };
     assert_eq!(
         render_to_string(&v),
-        r#"<div style="display:block;opacity:0.5;z-index:3;flex-grow:1.5"></div>"#
+        r#"<div style="display:block;opacity:0.5;z-index:3;flex-grow:1.5;content:n3"></div>"#
     );
     open.set(false);
     n.set(4);
     opacity.set(0.25);
     assert_eq!(
         render_to_string(&v),
-        r#"<div style="display:none;opacity:0.25;z-index:4;flex-grow:1.5"></div>"#
+        r#"<div style="display:none;opacity:0.25;z-index:4;flex-grow:1.5;content:n4"></div>"#
     );
 }
 
 #[test]
-fn style_prop_builder_accepts_str_and_number_closures() {
+fn style_prop_builder_keeps_string_closure_signature() {
     let open = signal(true);
-    let n = signal(2i32);
     let v = el("div")
-        .style_prop("display", move || if open.get() { "block" } else { "none" })
-        .style_prop("z-index", move || n.get())
+        .style_prop("display", move || {
+            if open.get() {
+                "block".to_string()
+            } else {
+                "none".to_string()
+            }
+        })
         .style_prop("opacity", || "1".to_string())
         .build();
     assert_eq!(
         render_to_string(&v),
-        r#"<div style="display:block;z-index:2;opacity:1"></div>"#
+        r#"<div style="display:block;opacity:1"></div>"#
     );
     open.set(false);
-    n.set(5);
     assert_eq!(
         render_to_string(&v),
-        r#"<div style="display:none;z-index:5;opacity:1"></div>"#
+        r#"<div style="display:none;opacity:1"></div>"#
+    );
+}
+
+#[test]
+fn merged_class_skips_separator_for_empty_pieces() {
+    // Empty static piece + dynamic.
+    let dyn_cls = signal("dyn".to_string());
+    let v = el("p").attr("class", "").attr("class", dyn_cls).build();
+    assert_eq!(class_count(&v), 1);
+    assert_eq!(render_to_string(&v), r#"<p class="dyn"></p>"#);
+
+    // Static + dynamic returning "".
+    let v = el("p")
+        .class("lit")
+        .attr("class", || "".to_string())
+        .build();
+    assert_eq!(render_to_string(&v), r#"<p class="lit"></p>"#);
+
+    // Dynamic returning "" + static.
+    let empty = signal("".to_string());
+    let v = el("p").attr("class", empty).class("b").build();
+    assert_eq!(render_to_string(&v), r#"<p class="b"></p>"#);
+    empty.set("a".to_string());
+    assert_eq!(render_to_string(&v), r#"<p class="a b"></p>"#);
+    empty.set("".to_string());
+    assert_eq!(render_to_string(&v), r#"<p class="b"></p>"#);
+
+    // Dynamic + dynamic, either side empty.
+    let a = signal("".to_string());
+    let b = signal("n1".to_string());
+    let v = el("p")
+        .attr("class", a)
+        .attr("class", move || b.get())
+        .build();
+    assert_eq!(render_to_string(&v), r#"<p class="n1"></p>"#);
+    a.set("x".to_string());
+    b.set("".to_string());
+    assert_eq!(render_to_string(&v), r#"<p class="x"></p>"#);
+    a.set("".to_string());
+    assert_eq!(render_to_string(&v), r#"<p class=""></p>"#);
+
+    // Macro merge_class (PrefixedSource) with a dynamic returning "".
+    let v = view! { <p class="card" class={|| ""}></p> };
+    assert_eq!(render_to_string(&v), r#"<p class="card"></p>"#);
+}
+
+#[test]
+fn merged_class_tracked_skips_separator_for_empty_pieces() {
+    let cls = signal("".to_string());
+    let v = el("p").attr("class", cls).class("b").build();
+    let View::Element(e) = &v else {
+        panic!("element")
+    };
+    let dt = match &e.attrs[0].1 {
+        AttrValue::Dynamic(dt) => dt.clone(),
+        _ => panic!("expected Dynamic"),
+    };
+    let log = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log2 = log.clone();
+    let _eff = Effect::new(move || {
+        let mut buf = String::new();
+        dt.fmt_tracked(&mut buf);
+        log2.borrow_mut().push(buf);
+    });
+    cls.set("a".to_string());
+    cls.set("".to_string());
+    assert_eq!(
+        *log.borrow(),
+        vec!["b".to_string(), "a b".to_string(), "b".to_string()]
     );
 }
