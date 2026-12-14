@@ -87,31 +87,32 @@ fn compile_error(span: Span, msg: &str) -> TokenStream {
     .collect()
 }
 
-/// Text of an integer/float literal token (`0`, `1.5`, `0x10`), with any type
-/// suffix (`0u8`, `1.5f32`) stripped, or `None` for non-numeric literals.
-fn numeric_literal_text(lit: &Literal) -> Option<String> {
+const BAD_NUMERIC_MSG: &str = "numeric attribute literals must be plain decimal \
+    (e.g. `0`, `1.5`); use \"...\" or {expr} for other forms";
+
+/// Classification of a literal token in attribute-value position.
+enum NumericLit {
+    /// Plain unsuffixed decimal integer/float (`0`, `1.5`, `1e-3`), as text
+    /// with `_` separators removed.
+    Plain(String),
+    /// Numeric-looking but not plain decimal: a type suffix (`1u8`, `1.5f32`)
+    /// or a non-decimal prefix (`0x10`, `0o17`, `0b101`).
+    NonDecimal,
+    /// Not a numeric literal at all.
+    NotNumeric,
+}
+
+fn classify_numeric(lit: &Literal) -> NumericLit {
     let s = lit.to_string();
     let bytes = s.as_bytes();
     if !matches!(bytes.first(), Some(b) if b.is_ascii_digit()) {
-        return None;
+        return NumericLit::NotNumeric;
     }
-    // Hex/octal/binary: keep the alphanumeric body, drop a trailing suffix.
     if s.len() > 2
         && bytes[0] == b'0'
         && matches!(bytes[1], b'x' | b'X' | b'o' | b'O' | b'b' | b'B')
     {
-        let end = s
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-            .unwrap_or(s.len());
-        let body = &s[..end];
-        // A suffix starts at the first non-digit for the base; keep body as-is
-        // unless it carries a known suffix letter sequence past the digits.
-        return Some(
-            body.trim_end_matches(|ch: char| {
-                ch.is_ascii_alphabetic() && !matches!(ch, 'a'..='f' | 'A'..='F')
-            })
-            .to_string(),
-        );
+        return NumericLit::NonDecimal;
     }
     let mut end = 0;
     let chars: Vec<char> = s.chars().collect();
@@ -134,8 +135,23 @@ fn numeric_literal_text(lit: &Literal) -> Option<String> {
             end = exp_end;
         }
     }
-    let _ = bytes;
-    Some(chars[..end].iter().filter(|ch| **ch != '_').collect())
+    if end != chars.len() {
+        // Leftover characters: a type suffix (`u8`, `f32`, …).
+        return NumericLit::NonDecimal;
+    }
+    NumericLit::Plain(chars[..end].iter().filter(|ch| **ch != '_').collect())
+}
+
+/// Text of a plain decimal numeric literal, or `None` for anything else.
+fn numeric_literal_text(lit: &Literal) -> Option<String> {
+    match classify_numeric(lit) {
+        NumericLit::Plain(text) => Some(text),
+        _ => None,
+    }
+}
+
+fn is_nondecimal_numeric(lit: &Literal) -> bool {
+    matches!(classify_numeric(lit), NumericLit::NonDecimal)
 }
 
 fn string_literal_with_span(text: &str, span: Span) -> Literal {
@@ -401,10 +417,15 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                 c.next();
                 // Negative numeric prop: `-1` arrives as punct + literal.
                 if c.peek_punct('-')
-                    && matches!(c.peek_at(1), Some(TokenTree::Literal(l)) if numeric_literal_text(l).is_some())
+                    && matches!(c.peek_at(1), Some(TokenTree::Literal(l)) if numeric_literal_text(l).is_some() || is_nondecimal_numeric(l))
                 {
                     let minus = c.next().unwrap();
                     let lit = c.next().unwrap();
+                    if let TokenTree::Literal(l) = &lit {
+                        if is_nondecimal_numeric(l) {
+                            return Err(compile_error(l.span(), BAD_NUMERIC_MSG));
+                        }
+                    }
                     args.push(TokenStream::from_iter([minus, lit]));
                     continue;
                 }
@@ -420,11 +441,14 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                         }
                         args.push(g.stream());
                     }
+                    Some(TokenTree::Literal(lit)) if is_nondecimal_numeric(&lit) => {
+                        return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
+                    }
                     other => {
                         let span = other.map_or(prop_span, |t| t.span());
                         return Err(compile_error(
                             span,
-                            "expected `\"string\"` or `{expr}` after `=`",
+                            "expected `\"string\"`, number, or `{expr}` after `=`",
                         ));
                     }
                 }
@@ -585,13 +609,16 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
             c.next(); // '='
                       // Negative numeric style value: `-1` arrives as punct + literal.
             let expr = if c.peek_punct('-')
-                && matches!(c.peek_at(1), Some(TokenTree::Literal(l)) if numeric_literal_text(l).is_some())
+                && matches!(c.peek_at(1), Some(TokenTree::Literal(l)) if numeric_literal_text(l).is_some() || is_nondecimal_numeric(l))
             {
                 let minus_span = c.next().unwrap().span();
                 let lit = match c.next() {
                     Some(TokenTree::Literal(l)) => l,
                     _ => unreachable!(),
                 };
+                if is_nondecimal_numeric(&lit) {
+                    return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
+                }
                 let text = format!("-{}", numeric_literal_text(&lit).unwrap());
                 TokenStream::from(TokenTree::Literal(string_literal_with_span(
                     &text, minus_span,
@@ -616,6 +643,9 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                             ));
                         }
                         g.stream()
+                    }
+                    Some(TokenTree::Literal(lit)) if is_nondecimal_numeric(&lit) => {
+                        return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
                     }
                     other => {
                         let span = other.map_or(prop_span, |t| t.span());
@@ -795,13 +825,16 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
             c.next(); // '='
                       // Negative numeric attribute: `-1` arrives as punct + literal.
             if c.peek_punct('-')
-                && matches!(c.peek_at(1), Some(TokenTree::Literal(l)) if numeric_literal_text(l).is_some())
+                && matches!(c.peek_at(1), Some(TokenTree::Literal(l)) if numeric_literal_text(l).is_some() || is_nondecimal_numeric(l))
             {
                 let minus_span = c.next().unwrap().span();
                 let lit = match c.next() {
                     Some(TokenTree::Literal(l)) => l,
                     _ => unreachable!(),
                 };
+                if is_nondecimal_numeric(&lit) {
+                    return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
+                }
                 let text = format!("-{}", numeric_literal_text(&lit).unwrap());
                 let lit = string_literal_with_span(&text, minus_span);
                 if attr_name == "class" {
@@ -897,6 +930,9 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
                             value: AttrKind::Expr(g.stream()),
                         });
                     }
+                }
+                Some(TokenTree::Literal(lit)) if is_nondecimal_numeric(&lit) => {
+                    return Err(compile_error(lit.span(), BAD_NUMERIC_MSG));
                 }
                 other => {
                     let span = other.map_or(attr_span, |t| t.span());

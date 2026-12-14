@@ -67,6 +67,16 @@ const CASES: &[(&str, &str, &str)] = &[
         "duplicate `class={..}` on `<p>`: use one expression, or `class:name={cond}` per toggled class",
     ),
     (
+        "numeric_hex_attr",
+        r##"view! { <div tabindex=0x10></div> }"##,
+        "numeric attribute literals must be plain decimal (e.g. `0`, `1.5`); use \"...\" or {expr} for other forms",
+    ),
+    (
+        "numeric_suffixed_attr",
+        r##"view! { <div tabindex=1u8></div> }"##,
+        "numeric attribute literals must be plain decimal (e.g. `0`, `1.5`); use \"...\" or {expr} for other forms",
+    ),
+    (
         "attr_unsupported_type",
         r##"view! { <p title={vec![1u8]}></p> }"##,
         "__lumen_into_attr",
@@ -126,6 +136,8 @@ const SPAN_CASES: &[(&str, &str, usize)] = &[
     ("dup_class_expr", "class={String::new()}", 0),
     ("dup_bare_class", "class", 0),
     ("attr_unsupported_type", "vec!", 0),
+    ("numeric_hex_attr", "0x10", 0),
+    ("numeric_suffixed_attr", "1u8", 0),
 ];
 
 #[test]
