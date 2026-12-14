@@ -205,16 +205,175 @@ fn mount_dynamic_view<B: DomBackend>(backend: &B, dv: &DynamicView, scope: Scope
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
+struct ListState<N> {
+    rows: HashMap<Key, RowMount<N>>,
+    order: Vec<Key>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn compute_lis_flags(existing: &[(usize, usize)], plan_len: usize) -> Vec<bool> {
+    let mut flags = vec![false; plan_len];
+    if existing.is_empty() {
+        return flags;
+    }
+    let mut tails: Vec<usize> = Vec::with_capacity(existing.len());
+    let mut tail_pos: Vec<usize> = Vec::with_capacity(existing.len());
+    let mut prev = vec![usize::MAX; existing.len()];
+
+    for (ei, &(_, old_idx)) in existing.iter().enumerate() {
+        let pos = tails.partition_point(|&v| v < old_idx);
+        if pos > 0 {
+            prev[ei] = tail_pos[pos - 1];
+        }
+        if pos == tails.len() {
+            tails.push(old_idx);
+            tail_pos.push(ei);
+        } else {
+            tails[pos] = old_idx;
+            tail_pos[pos] = ei;
+        }
+    }
+
+    let mut cur = *tail_pos.last().expect("existing non-empty");
+    while cur != usize::MAX {
+        flags[existing[cur].0] = true;
+        cur = prev[cur];
+    }
+    flags
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn reconcile_keyed_rows<B: DomBackend>(
+    backend: &B,
+    kl: &KeyedListView,
+    scope: Scope,
+    anchor_ref: &B::Node,
+    state_eff: &Rc<RefCell<ListState<B::Node>>>,
+) {
+    let snapshot = kl.snapshot_tracked();
+    let mut seen = HashSet::with_capacity(snapshot.len());
+    let (mut old_rows, old_order) = {
+        let mut st = state_eff.borrow_mut();
+        (std::mem::take(&mut st.rows), std::mem::take(&mut st.order))
+    };
+
+    let mut old_pos: HashMap<Key, usize> = HashMap::with_capacity(old_order.len());
+    for (idx, k) in old_order.into_iter().enumerate() {
+        old_pos.insert(k, idx);
+    }
+
+    enum PendingRow<N> {
+        Existing {
+            key: Key,
+            row: RowMount<N>,
+        },
+        New {
+            key: Key,
+            builder: lumen_view::KeyedRowBuilder,
+        },
+    }
+
+    let mut plan = Vec::with_capacity(snapshot.len());
+    let mut existing_pairs: Vec<(usize, usize)> = Vec::with_capacity(snapshot.len());
+    for (k, builder) in snapshot {
+        if !seen.insert(k.clone()) {
+            debug_assert!(false, "keyed_list/for_each: duplicate key");
+            continue;
+        }
+        if let Some(existing) = old_rows.remove(&k) {
+            let old_idx = old_pos.get(&k).copied().unwrap_or(0);
+            let plan_idx = plan.len();
+            existing_pairs.push((plan_idx, old_idx));
+            plan.push(PendingRow::Existing {
+                key: k,
+                row: existing,
+            });
+        } else {
+            plan.push(PendingRow::New { key: k, builder });
+        }
+    }
+
+    // Dispose deleted rows BEFORE moving/inserting DOM nodes so active
+    // effects cannot touch detached nodes under `batch()`.
+    for (_, old) in old_rows {
+        old.scope.dispose();
+        for n in old.nodes {
+            backend.remove_node(&n);
+        }
+    }
+
+    let mounted = backend.has_parent(anchor_ref);
+    let in_lis = if mounted {
+        compute_lis_flags(&existing_pairs, plan.len())
+    } else {
+        Vec::new()
+    };
+
+    let mut cursor = anchor_ref.clone();
+    let mut new_rows = HashMap::with_capacity(plan.len());
+    let mut new_order = Vec::with_capacity(plan.len());
+    new_order.resize_with(plan.len(), || Key::U64(0));
+    let mut any_new = false;
+
+    for (i, item) in plan.into_iter().enumerate().rev() {
+        let (k, row_mount) = match item {
+            PendingRow::Existing { key, row } => {
+                if mounted {
+                    if !in_lis[i] {
+                        let last_node = row.nodes.last().expect("row always has >= 1 node");
+                        if !backend.next_sibling_is(last_node, &cursor) {
+                            for n in &row.nodes {
+                                backend.insert_before_anchor(anchor_ref, n, &cursor);
+                            }
+                        }
+                    }
+                    cursor = row.nodes[0].clone();
+                }
+                (key, row)
+            }
+            PendingRow::New { key, builder } => {
+                any_new = true;
+                let row_scope = scope.child();
+                let row_view = row_scope.run(builder);
+                let mut nodes = row_scope.run(|| backend.build_view(&row_view, row_scope));
+                if nodes.is_empty() {
+                    nodes.push(backend.create_text(""));
+                }
+                if mounted {
+                    for n in &nodes {
+                        backend.insert_before_anchor(anchor_ref, n, &cursor);
+                    }
+                    cursor = nodes[0].clone();
+                }
+                (
+                    key,
+                    RowMount {
+                        scope: row_scope,
+                        nodes,
+                    },
+                )
+            }
+        };
+        new_order[i] = k.clone();
+        new_rows.insert(k, row_mount);
+    }
+
+    let mut st = state_eff.borrow_mut();
+    st.rows = new_rows;
+    st.order = new_order;
+    drop(st);
+
+    if mounted && any_new {
+        backend.flush_mounts();
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 fn mount_keyed_list<B: DomBackend>(backend: &B, kl: &KeyedListView, scope: Scope) -> Vec<B::Node> {
     let kl = kl.clone();
     let backend = backend.clone();
     let anchor = backend.create_text("");
     let anchor_ref = anchor.clone();
-
-    struct ListState<N> {
-        rows: HashMap<Key, RowMount<N>>,
-        order: Vec<Key>,
-    }
 
     let state: Rc<RefCell<ListState<B::Node>>> = Rc::new(RefCell::new(ListState {
         rows: HashMap::new(),
@@ -223,97 +382,7 @@ fn mount_keyed_list<B: DomBackend>(backend: &B, kl: &KeyedListView, scope: Scope
     let state_eff = state.clone();
 
     let _ = Effect::new_in(scope, move || {
-        let snapshot = kl.snapshot_tracked();
-        let mut seen = HashSet::with_capacity(snapshot.len());
-        let mut old_rows = {
-            let mut st = state_eff.borrow_mut();
-            st.order.clear();
-            std::mem::take(&mut st.rows)
-        };
-
-        enum PendingRow<N> {
-            Existing(Key, RowMount<N>),
-            New(Key, lumen_view::KeyedRowBuilder),
-        }
-
-        let mut plan = Vec::with_capacity(snapshot.len());
-        for (k, builder) in snapshot {
-            if !seen.insert(k.clone()) {
-                debug_assert!(false, "keyed_list/for_each: duplicate key");
-                continue;
-            }
-            if let Some(existing) = old_rows.remove(&k) {
-                plan.push(PendingRow::Existing(k, existing));
-            } else {
-                plan.push(PendingRow::New(k, builder));
-            }
-        }
-
-        // Dispose deleted rows BEFORE removing their DOM nodes so active
-        // effects cannot touch detached nodes under `batch()`.
-        for (_, old) in old_rows {
-            old.scope.dispose();
-            for n in old.nodes {
-                backend.remove_node(&n);
-            }
-        }
-
-        let mounted = backend.has_parent(&anchor_ref);
-        let mut cursor = anchor_ref.clone();
-        let mut new_rows = HashMap::with_capacity(plan.len());
-        let mut new_order = Vec::with_capacity(plan.len());
-        new_order.resize_with(plan.len(), || Key::U64(0));
-        let mut any_new = false;
-
-        for (i, item) in plan.into_iter().enumerate().rev() {
-            let (k, row_mount) = match item {
-                PendingRow::Existing(k, existing) => {
-                    if mounted {
-                        let last_node = existing.nodes.last().expect("row always has >= 1 node");
-                        if !backend.next_sibling_is(last_node, &cursor) {
-                            for n in &existing.nodes {
-                                backend.insert_before_anchor(&anchor_ref, n, &cursor);
-                            }
-                        }
-                        cursor = existing.nodes[0].clone();
-                    }
-                    (k, existing)
-                }
-                PendingRow::New(k, builder) => {
-                    any_new = true;
-                    let row_scope = scope.child();
-                    let row_view = row_scope.run(builder);
-                    let mut nodes = row_scope.run(|| backend.build_view(&row_view, row_scope));
-                    if nodes.is_empty() {
-                        nodes.push(backend.create_text(""));
-                    }
-                    if mounted {
-                        for n in &nodes {
-                            backend.insert_before_anchor(&anchor_ref, n, &cursor);
-                        }
-                        cursor = nodes[0].clone();
-                    }
-                    (
-                        k,
-                        RowMount {
-                            scope: row_scope,
-                            nodes,
-                        },
-                    )
-                }
-            };
-            new_order[i] = k.clone();
-            new_rows.insert(k, row_mount);
-        }
-
-        let mut st = state_eff.borrow_mut();
-        st.rows = new_rows;
-        st.order = new_order;
-        drop(st);
-
-        if mounted && any_new {
-            backend.flush_mounts();
-        }
+        reconcile_keyed_rows(&backend, &kl, scope, &anchor_ref, &state_eff);
     });
 
     let st = state.borrow();
@@ -509,11 +578,6 @@ fn hydrate_keyed_list<B: DomBackend>(
     let anchor = backend.create_text("");
     let anchor_ref = anchor.clone();
 
-    struct ListState<N> {
-        rows: HashMap<Key, RowMount<N>>,
-        order: Vec<Key>,
-    }
-
     let state: Rc<RefCell<ListState<B::Node>>> = Rc::new(RefCell::new(ListState {
         rows: HashMap::new(),
         order: Vec::new(),
@@ -562,95 +626,7 @@ fn hydrate_keyed_list<B: DomBackend>(
             return;
         }
 
-        let snapshot = kl.snapshot_tracked();
-        let mut seen = HashSet::with_capacity(snapshot.len());
-        let mut old_rows = {
-            let mut st = state_eff.borrow_mut();
-            st.order.clear();
-            std::mem::take(&mut st.rows)
-        };
-
-        enum PendingRow<N> {
-            Existing(Key, RowMount<N>),
-            New(Key, lumen_view::KeyedRowBuilder),
-        }
-
-        let mut plan = Vec::with_capacity(snapshot.len());
-        for (k, builder) in snapshot {
-            if !seen.insert(k.clone()) {
-                debug_assert!(false, "keyed_list/for_each: duplicate key");
-                continue;
-            }
-            if let Some(existing) = old_rows.remove(&k) {
-                plan.push(PendingRow::Existing(k, existing));
-            } else {
-                plan.push(PendingRow::New(k, builder));
-            }
-        }
-
-        for (_, old) in old_rows {
-            old.scope.dispose();
-            for n in old.nodes {
-                backend.remove_node(&n);
-            }
-        }
-
-        let mounted = backend.has_parent(&anchor_ref);
-        let mut list_cur = anchor_ref.clone();
-        let mut new_rows = HashMap::with_capacity(plan.len());
-        let mut new_order = Vec::with_capacity(plan.len());
-        new_order.resize_with(plan.len(), || Key::U64(0));
-        let mut any_new = false;
-
-        for (i, item) in plan.into_iter().enumerate().rev() {
-            let (k, row_mount) = match item {
-                PendingRow::Existing(k, existing) => {
-                    if mounted {
-                        let last_node = existing.nodes.last().expect("row always has >= 1 node");
-                        if !backend.next_sibling_is(last_node, &list_cur) {
-                            for n in &existing.nodes {
-                                backend.insert_before_anchor(&anchor_ref, n, &list_cur);
-                            }
-                        }
-                        list_cur = existing.nodes[0].clone();
-                    }
-                    (k, existing)
-                }
-                PendingRow::New(k, builder) => {
-                    any_new = true;
-                    let row_scope = scope.child();
-                    let row_view = row_scope.run(builder);
-                    let mut nodes = row_scope.run(|| backend.build_view(&row_view, row_scope));
-                    if nodes.is_empty() {
-                        nodes.push(backend.create_text(""));
-                    }
-                    if mounted {
-                        for n in &nodes {
-                            backend.insert_before_anchor(&anchor_ref, n, &list_cur);
-                        }
-                        list_cur = nodes[0].clone();
-                    }
-                    (
-                        k,
-                        RowMount {
-                            scope: row_scope,
-                            nodes,
-                        },
-                    )
-                }
-            };
-            new_order[i] = k.clone();
-            new_rows.insert(k, row_mount);
-        }
-
-        let mut st = state_eff.borrow_mut();
-        st.rows = new_rows;
-        st.order = new_order;
-        drop(st);
-
-        if mounted && any_new {
-            backend.flush_mounts();
-        }
+        reconcile_keyed_rows(&backend, &kl, scope, &anchor_ref, &state_eff);
     });
 
     if let Some((_, updated_cur)) = hydrate_cursor.borrow_mut().take() {
@@ -1988,5 +1964,60 @@ mod tests {
 
         scope.dispose();
         assert!(!nr.is_loaded());
+    }
+
+    #[test]
+    fn keyed_list_swap_uses_minimal_dom_moves() {
+        let items = signal((0u64..1000).collect::<Vec<_>>());
+        let v = for_each(items, |&id| id, |id| view! { <li>{id.to_string()}</li> });
+
+        let (dom, root) = MockDom::new();
+        let scope = Scope::new();
+        let mounted = scope.run(|| dom.build_view(&v, scope));
+        dom.append_to_root(&root, mounted);
+
+        let before_ids = dom.child_ids(&root);
+        assert_eq!(before_ids.len(), 1000);
+
+        dom.state.borrow_mut().insert_moves = 0;
+        items.update(|vec| vec.swap(1, 998));
+
+        assert_eq!(dom.state.borrow().insert_moves, 2);
+        let mut expected_ids = before_ids;
+        expected_ids.swap(1, 998);
+        assert_eq!(dom.child_ids(&root), expected_ids);
+
+        scope.dispose();
+    }
+
+    #[test]
+    fn keyed_list_lis_handles_reverse_interleaved_insert_delete() {
+        let items = signal(vec![1u64, 2, 3, 4, 5, 6]);
+        let v = for_each(
+            items,
+            |&id| id,
+            |id| view! { <span>{id.to_string()}</span> },
+        );
+
+        let (dom, root) = MockDom::new();
+        let scope = Scope::new();
+        let mounted = scope.run(|| dom.build_view(&v, scope));
+        dom.append_to_root(&root, mounted);
+
+        // Interleave reorder + insert + delete
+        items.set(vec![6, 10, 2, 4, 1, 20, 5]);
+        assert_eq!(
+            dom.render_mock(&root),
+            "<span>6</span><span>10</span><span>2</span><span>4</span><span>1</span><span>20</span><span>5</span>"
+        );
+
+        // Full reverse
+        items.set(vec![5, 20, 1, 4, 2, 10, 6]);
+        assert_eq!(
+            dom.render_mock(&root),
+            "<span>5</span><span>20</span><span>1</span><span>4</span><span>2</span><span>10</span><span>6</span>"
+        );
+
+        scope.dispose();
     }
 }
