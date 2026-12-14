@@ -12,7 +12,7 @@ use lumen_view::el;
 fn mount_dialog_bound_bool_open_does_not_panic_native() {
     let open = signal(false);
     let v = el("dialog")
-        .bound_bool_attr("open", open.clone())
+        .bound_bool_attr("open", open)
         .child("hi")
         .build();
     let _m = lumen_web::mount(&v, "#app");
@@ -28,7 +28,7 @@ fn mount_dialog_bound_bool_open_does_not_panic_native() {
 fn mount_generic_bound_bool_does_not_panic_native() {
     let hidden = signal(true);
     let v = el("div")
-        .bound_bool_attr("hidden", hidden.clone())
+        .bound_bool_attr("hidden", hidden)
         .child("hi")
         .build();
     let _m = lumen_web::mount(&v, "#app");

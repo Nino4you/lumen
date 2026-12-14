@@ -14,7 +14,7 @@ fn mount_element_does_not_panic() {
 #[test]
 fn mount_dynamic_signal_text_does_not_panic() {
     let s = signal("a".to_string());
-    let v: View = s.clone().into();
+    let v: View = s.into();
     let _m = lumen_web::mount(&v, "#app");
     s.set("b".to_string());
     let _m2 = lumen_web::mount(&v, "#app");
@@ -23,7 +23,7 @@ fn mount_dynamic_signal_text_does_not_panic() {
 #[test]
 fn mount_fragment_does_not_panic() {
     let s = signal("x".to_string());
-    let v = fragment([text("v="), el("span").child(s.clone()).build(), View::Empty]);
+    let v = fragment([text("v="), el("span").child(s).build(), View::Empty]);
     let _m = lumen_web::mount(&v, "#app");
 }
 

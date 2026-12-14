@@ -34,7 +34,6 @@ fn bench_single() {
     let runs = Rc::new(Cell::new(0usize));
     let last = Rc::new(Cell::new(0u32));
     let _e = Effect::new({
-        let s = s.clone();
         let runs = runs.clone();
         let last = last.clone();
         move || {
@@ -90,7 +89,6 @@ fn bench_batch() {
     let runs = Rc::new(Cell::new(0usize));
     let last = Rc::new(Cell::new(0u32));
     let _e = Effect::new({
-        let s = s.clone();
         let runs = runs.clone();
         let last = last.clone();
         move || {
@@ -181,7 +179,6 @@ fn bench_diamond() {
     let b_runs = Rc::new(Cell::new(0usize));
     let c_runs = Rc::new(Cell::new(0usize));
     let b = Computed::new({
-        let a = a.clone();
         let b_runs = b_runs.clone();
         move || {
             b_runs.set(b_runs.get() + 1);
@@ -189,7 +186,6 @@ fn bench_diamond() {
         }
     });
     let c = Computed::new({
-        let a = a.clone();
         let c_runs = c_runs.clone();
         move || {
             c_runs.set(c_runs.get() + 1);

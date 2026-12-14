@@ -8,10 +8,7 @@ use std::rc::Rc;
 #[test]
 fn get_untracked_reads_current_value() {
     let a = signal(2);
-    let doubled = Computed::new({
-        let a = a.clone();
-        move || a.get() * 2
-    });
+    let doubled = Computed::new(move || a.get() * 2);
 
     assert_eq!(doubled.get_untracked(), 4);
     a.set(5);
@@ -21,10 +18,7 @@ fn get_untracked_reads_current_value() {
 #[test]
 fn get_untracked_inside_effect_does_not_subscribe() {
     let a = signal(1);
-    let doubled = Rc::new(Computed::new({
-        let a = a.clone();
-        move || a.get() * 2
-    }));
+    let doubled = Rc::new(Computed::new(move || a.get() * 2));
     let runs = Rc::new(Cell::new(0usize));
     let seen = Rc::new(Cell::new(0));
     let _e = Effect::new({
@@ -48,10 +42,7 @@ fn get_untracked_inside_effect_does_not_subscribe() {
 #[test]
 fn get_inside_effect_subscribes_only_to_real_changes() {
     let a = signal(0);
-    let parity = Rc::new(Computed::new({
-        let a = a.clone();
-        move || a.get() % 2
-    }));
+    let parity = Rc::new(Computed::new(move || a.get() % 2));
     let runs = Rc::new(Cell::new(0usize));
     let _e = Effect::new({
         let parity = parity.clone();
@@ -73,10 +64,7 @@ fn get_inside_effect_subscribes_only_to_real_changes() {
 #[test]
 fn as_signal_shares_the_underlying_value() {
     let a = signal(1);
-    let doubled = Computed::new({
-        let a = a.clone();
-        move || a.get() * 2
-    });
+    let doubled = Computed::new(move || a.get() * 2);
 
     let sig = doubled.as_signal();
     assert_eq!(sig.get_untracked(), 2);
@@ -96,15 +84,11 @@ fn as_signal_shares_the_underlying_value() {
 #[test]
 fn as_signal_binds_in_effect_only_on_real_changes() {
     let a = signal(0);
-    let parity = Computed::new({
-        let a = a.clone();
-        move || a.get() % 2
-    });
+    let parity = Computed::new(move || a.get() % 2);
     let sig = parity.as_signal();
     let runs = Rc::new(Cell::new(0usize));
     let seen = Rc::new(Cell::new(-1));
     let _e = Effect::new({
-        let sig = sig.clone();
         let runs = runs.clone();
         let seen = seen.clone();
         move || {
@@ -126,10 +110,7 @@ fn as_signal_binds_in_effect_only_on_real_changes() {
 #[test]
 fn computed_borrowed_reads_track_and_skip_clone() {
     let a = signal("x".to_string());
-    let label = Computed::new({
-        let a = a.clone();
-        move || a.get().to_uppercase()
-    });
+    let label = Computed::new(move || a.get().to_uppercase());
 
     assert_eq!(label.with(|v| v.len()), 1);
     assert_eq!(label.with_untracked(|v| v.clone()), "X");
@@ -154,10 +135,7 @@ fn computed_borrowed_reads_track_and_skip_clone() {
 #[test]
 fn computed_with_untracked_inside_effect_does_not_subscribe() {
     let a = signal(1);
-    let doubled = Rc::new(Computed::new({
-        let a = a.clone();
-        move || a.get() * 2
-    }));
+    let doubled = Rc::new(Computed::new(move || a.get() * 2));
     let runs = Rc::new(Cell::new(0usize));
     let _e = Effect::new({
         let doubled = doubled.clone();

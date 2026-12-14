@@ -8,10 +8,7 @@ use std::rc::Rc;
 #[test]
 fn chain_propagates_source_changes_to_end() {
     let a = signal(2);
-    let b = Rc::new(Computed::new({
-        let a = a.clone();
-        move || a.get() * 2
-    }));
+    let b = Rc::new(Computed::new(move || a.get() * 2));
     let c = Computed::new({
         let b = b.clone();
         move || b.get() + 1
@@ -36,10 +33,7 @@ fn chain_propagates_source_changes_to_end() {
 #[test]
 fn chain_values_are_never_stale() {
     let a = signal(1);
-    let b = Rc::new(Computed::new({
-        let a = a.clone();
-        move || a.get() * 3
-    }));
+    let b = Rc::new(Computed::new(move || a.get() * 3));
     let c = Computed::new({
         let b = b.clone();
         move || b.get() + 10
@@ -74,10 +68,7 @@ fn chain_values_are_never_stale() {
 fn unchanged_intermediate_value_does_not_recompute_downstream() {
     // B is the parity of A, so many A values map to the same B.
     let a = signal(0);
-    let b = Rc::new(Computed::new({
-        let a = a.clone();
-        move || a.get() % 2
-    }));
+    let b = Rc::new(Computed::new(move || a.get() % 2));
     let c_evals = Rc::new(Cell::new(0usize));
     let c = Computed::new({
         let b = b.clone();
@@ -120,10 +111,7 @@ fn unchanged_intermediate_value_does_not_recompute_downstream() {
 #[test]
 fn unchanged_intermediate_value_does_not_notify_downstream_effect() {
     let a = signal(0);
-    let b = Rc::new(Computed::new({
-        let a = a.clone();
-        move || a.get() % 2
-    }));
+    let b = Rc::new(Computed::new(move || a.get() % 2));
     let c = Rc::new(Computed::new({
         let b = b.clone();
         move || b.get() * 100
@@ -133,8 +121,6 @@ fn unchanged_intermediate_value_does_not_notify_downstream_effect() {
     let runs = signal(0);
     let _effect = Effect::new({
         let c = c.clone();
-        let seen = seen.clone();
-        let runs = runs.clone();
         move || {
             seen.set(c.get());
             runs.update(|n| *n += 1);

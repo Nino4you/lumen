@@ -62,7 +62,6 @@ fn bench_signal_single() {
     let runs = Rc::new(Cell::new(0usize));
     let last = Rc::new(Cell::new(0u32));
     let _e = Effect::new({
-        let s = s.clone();
         let runs = runs.clone();
         let last = last.clone();
         move || {
@@ -94,7 +93,6 @@ fn bench_signal_batch_100() {
     let runs = Rc::new(Cell::new(0usize));
     let last = Rc::new(Cell::new(0u32));
     let _e = Effect::new({
-        let s = s.clone();
         let runs = runs.clone();
         let last = last.clone();
         move || {
@@ -135,14 +133,8 @@ fn bench_signal_diamond() {
     const WARMUP: u32 = 100_000;
     const N: u32 = 1_000_000;
     let a = signal(0u32);
-    let b = Computed::new({
-        let a = a.clone();
-        move || a.get() * 2
-    });
-    let c = Computed::new({
-        let a = a.clone();
-        move || a.get() * 100
-    });
+    let b = Computed::new(move || a.get() * 2);
+    let c = Computed::new(move || a.get() * 100);
     let runs = Rc::new(Cell::new(0usize));
     let last = Rc::new(Cell::new(0u32));
     let _e = Effect::new({
@@ -177,7 +169,7 @@ fn bench_signal_large_batch_500() {
     let _effects: Vec<_> = sigs
         .iter()
         .map(|s| {
-            let s = s.clone();
+            let s = *s;
             let runs = runs.clone();
             Effect::new(move || {
                 black_box(s.get());
@@ -220,7 +212,6 @@ fn bench_signal_disposed_1000() {
     let s = signal(0u32);
     for _ in 0..DISPOSED {
         let e = Effect::new({
-            let s = s.clone();
             move || {
                 black_box(s.get());
             }
@@ -229,7 +220,6 @@ fn bench_signal_disposed_1000() {
     }
     let runs = Rc::new(Cell::new(0usize));
     let _live = Effect::new({
-        let s = s.clone();
         let runs = runs.clone();
         move || {
             black_box(s.get());
@@ -260,7 +250,6 @@ fn bench_signal_fanout_100() {
     let runs = Rc::new(Cell::new(0usize));
     let _effects: Vec<_> = (0..FANOUT)
         .map(|_| {
-            let s = s.clone();
             let runs = runs.clone();
             Effect::new(move || {
                 black_box(s.get());
@@ -290,7 +279,7 @@ fn bench_ssr_100_dynamic() {
         .collect();
     let tree: View = fragment(
         sigs.iter()
-            .map(|s| el("p").child("prefix: ").child(s.clone()).build()),
+            .map(|s| el("p").child("prefix: ").child(*s).build()),
     );
 
     // Warmup

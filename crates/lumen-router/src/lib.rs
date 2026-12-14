@@ -55,6 +55,7 @@ impl Segment {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 enum StackSegs<'a> {
     Inline { buf: [&'a str; 16], len: usize },
     Heap(Vec<&'a str>),

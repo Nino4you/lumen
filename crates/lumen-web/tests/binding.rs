@@ -17,7 +17,7 @@ use lumen_view::{el, render_to_string};
 #[test]
 fn dynamic_text_reflects_each_signal_change_on_rerender() {
     let label = signal("one".to_string());
-    let v = el("p").child(label.clone()).build();
+    let v = el("p").child(label).build();
     assert_eq!(render_to_string(&v), "<p>one</p>");
 
     label.set("two".to_string());
@@ -36,10 +36,7 @@ fn dynamic_text_reflects_each_signal_change_on_rerender() {
 #[test]
 fn bound_attribute_reflects_each_signal_change_on_rerender() {
     let title = signal("first".to_string());
-    let v = el("div")
-        .bound_attr("title", title.clone())
-        .child("body")
-        .build();
+    let v = el("div").bound_attr("title", title).child("body").build();
     assert_eq!(render_to_string(&v), r#"<div title="first">body</div>"#);
 
     title.set("second".to_string());
@@ -56,8 +53,8 @@ fn bound_attribute_reflects_each_signal_change_on_rerender() {
 fn one_signal_can_drive_dynamic_text_and_bound_attribute_together() {
     let value = signal("a".to_string());
     let v = el("span")
-        .bound_attr("data-value", value.clone())
-        .child(value.clone())
+        .bound_attr("data-value", value)
+        .child(value)
         .build();
     assert_eq!(render_to_string(&v), r#"<span data-value="a">a</span>"#);
 
@@ -72,9 +69,9 @@ fn dynamic_and_bound_changes_leave_each_other_and_static_parts_alone() {
     let title_sig = signal("greeting".to_string());
     let v = el("p")
         .class("msg")
-        .bound_attr("title", title_sig.clone())
+        .bound_attr("title", title_sig)
         .child("status: ")
-        .child(text_sig.clone())
+        .child(text_sig)
         .build();
     assert_eq!(
         render_to_string(&v),
@@ -101,7 +98,7 @@ fn bound_value_on_void_element_reflects_signal_changes() {
     let value = signal("x".to_string());
     let v = el("input")
         .attr("type", "text")
-        .bound_attr("value", value.clone())
+        .bound_attr("value", value)
         .build();
     assert_eq!(render_to_string(&v), r#"<input type="text" value="x">"#);
 
@@ -117,8 +114,8 @@ fn changed_dynamic_and_bound_values_are_escaped_on_rerender() {
     let text_sig = signal("plain".to_string());
     let title_sig = signal("plain".to_string());
     let v = el("p")
-        .bound_attr("title", title_sig.clone())
-        .child(text_sig.clone())
+        .bound_attr("title", title_sig)
+        .child(text_sig)
         .build();
     assert_eq!(render_to_string(&v), r#"<p title="plain">plain</p>"#);
 
@@ -139,10 +136,7 @@ fn native_mount_does_not_freeze_later_string_renders() {
     // Native mount falls back to a throwaway string render; it must
     // not capture values. Later signals still show on re-render.
     let value = signal("before".to_string());
-    let v = el("p")
-        .bound_attr("title", value.clone())
-        .child(value.clone())
-        .build();
+    let v = el("p").bound_attr("title", value).child(value).build();
     let _mount = lumen_web::mount(&v, "#app");
     assert_eq!(render_to_string(&v), r#"<p title="before">before</p>"#);
 

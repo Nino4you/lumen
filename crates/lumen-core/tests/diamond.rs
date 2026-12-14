@@ -20,7 +20,6 @@ fn run(update: impl FnOnce(&Signal<i32>)) -> (Vec<i32>, usize, usize) {
     let b_runs = Rc::new(Cell::new(0usize));
     let c_runs = Rc::new(Cell::new(0usize));
     let b = Computed::new({
-        let a = a.clone();
         let b_runs = b_runs.clone();
         move || {
             b_runs.set(b_runs.get() + 1);
@@ -28,7 +27,6 @@ fn run(update: impl FnOnce(&Signal<i32>)) -> (Vec<i32>, usize, usize) {
         }
     });
     let c = Computed::new({
-        let a = a.clone();
         let c_runs = c_runs.clone();
         move || {
             c_runs.set(c_runs.get() + 1);

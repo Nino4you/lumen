@@ -55,9 +55,9 @@ fn byte_identical_dynamic_and_bound_current_values() {
     let name = signal("Welt".to_string());
     let title = signal("a & b".to_string());
     let v = el("p")
-        .bound_attr("title", title.clone())
+        .bound_attr("title", title)
         .child(text("Hallo "))
-        .child(name.clone())
+        .child(name)
         .build();
     assert_identical(&v);
     assert_eq!(
@@ -79,8 +79,8 @@ fn byte_identical_bound_bool_true_and_false() {
     let disabled = signal(true);
     let hidden = signal(false);
     let v = el("button")
-        .bound_bool_attr("disabled", disabled.clone())
-        .bound_bool_attr("hidden", hidden.clone())
+        .bound_bool_attr("disabled", disabled)
+        .bound_bool_attr("hidden", hidden)
         .child("OK")
         .build();
     assert_identical(&v);

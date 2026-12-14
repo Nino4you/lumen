@@ -21,7 +21,7 @@ fn counting_effect(s: lumen_core::Signal<i32>, runs: Rc<Cell<usize>>) -> Effect 
 fn equal_set_skips_notify_changed_set_notifies() {
     let s = signal(1);
     let runs = counter();
-    let _e = counting_effect(s.clone(), runs.clone());
+    let _e = counting_effect(s, runs.clone());
     assert_eq!(runs.get(), 1);
 
     s.set(1); // equal: no assign, no notify
@@ -39,7 +39,7 @@ fn equal_set_skips_notify_changed_set_notifies() {
 fn set_always_notifies_on_equal() {
     let s = signal(1);
     let runs = counter();
-    let _e = counting_effect(s.clone(), runs.clone());
+    let _e = counting_effect(s, runs.clone());
     assert_eq!(runs.get(), 1);
 
     s.set_always(1);
@@ -50,7 +50,7 @@ fn set_always_notifies_on_equal() {
 fn update_notifies_even_when_closure_changes_nothing() {
     let s = signal(1);
     let runs = counter();
-    let _e = counting_effect(s.clone(), runs.clone());
+    let _e = counting_effect(s, runs.clone());
     assert_eq!(runs.get(), 1);
 
     s.update(|_| {});
@@ -65,7 +65,7 @@ fn update_notifies_even_when_closure_changes_nothing() {
 fn equal_set_inside_batch_does_not_queue() {
     let s = signal(1);
     let runs = counter();
-    let _e = counting_effect(s.clone(), runs.clone());
+    let _e = counting_effect(s, runs.clone());
     assert_eq!(runs.get(), 1);
 
     batch(|| s.set(1));
@@ -90,7 +90,6 @@ fn nan_writes_always_notify() {
     let s = signal(f64::NAN);
     let runs = counter();
     let _e = Effect::new({
-        let s = s.clone();
         let runs = runs.clone();
         move || {
             runs.set(runs.get() + 1);
@@ -111,11 +110,11 @@ fn mirror_effect_cascade_stops_on_equal_value() {
     let a = signal(1);
     let b = signal(1);
     let _mirror = Effect::new({
-        let (a, b) = (a.clone(), b.clone());
+        let (a, b) = (a, b);
         move || b.set(a.get())
     });
     let runs = counter();
-    let _downstream = counting_effect(b.clone(), runs.clone());
+    let _downstream = counting_effect(b, runs.clone());
     assert_eq!(runs.get(), 1);
 
     // Force the mirror effect to re-run with the same value: its
@@ -146,7 +145,6 @@ fn equal_vec_set_skips_notify() {
     let s = signal(vec!["a".to_string()]);
     let runs = counter();
     let _e = Effect::new({
-        let s = s.clone();
         let runs = runs.clone();
         move || {
             runs.set(runs.get() + 1);
@@ -174,7 +172,6 @@ fn non_partial_eq_type_uses_set_always_and_update() {
     let runs = counter();
     let seen = Rc::new(Cell::new(0));
     let _e = Effect::new({
-        let s = s.clone();
         let runs = runs.clone();
         let seen = seen.clone();
         move || {

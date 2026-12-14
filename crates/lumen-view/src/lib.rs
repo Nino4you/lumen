@@ -594,6 +594,7 @@ pub struct Element {
 }
 
 /// The whole view tree.
+#[allow(clippy::large_enum_variant)]
 pub enum View {
     Element(Element),
     /// Fixed text.

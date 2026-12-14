@@ -10,7 +10,7 @@ fn true_renders_bare_name_false_omits() {
     let on = signal(true);
     let v = el("button")
         .attr("type", "button")
-        .bound_bool_attr("disabled", on.clone())
+        .bound_bool_attr("disabled", on)
         .child("OK")
         .build();
     assert_eq!(
@@ -21,7 +21,7 @@ fn true_renders_bare_name_false_omits() {
     let off = signal(false);
     let v = el("button")
         .attr("type", "button")
-        .bound_bool_attr("disabled", off.clone())
+        .bound_bool_attr("disabled", off)
         .child("OK")
         .build();
     assert_eq!(render_to_string(&v), r#"<button type="button">OK</button>"#);
@@ -32,7 +32,7 @@ fn toggling_signal_between_renders() {
     let disabled = signal(false);
     let v = el("input")
         .attr("type", "text")
-        .bound_bool_attr("disabled", disabled.clone())
+        .bound_bool_attr("disabled", disabled)
         .bound_bool_attr("readonly", signal(true))
         .build();
     // False one omitted (no double space), true one of the other kept.
@@ -72,7 +72,7 @@ fn works_for_other_boolean_names_and_direct_variant() {
 
     // `From<Signal<bool>>` goes through `.attr(...)` the same way.
     let hidden = signal(false);
-    let v = el("div").attr("hidden", hidden.clone()).child("hi").build();
+    let v = el("div").attr("hidden", hidden).child("hi").build();
     assert_eq!(render_to_string(&v), "<div>hi</div>");
     hidden.set(true);
     assert_eq!(render_to_string(&v), "<div hidden>hi</div>");
@@ -91,10 +91,10 @@ fn independent_signals_and_surrounding_attrs_unaffected() {
     let b = signal(false);
     let label = signal("hi".to_string());
     let v = el("button")
-        .bound_bool_attr("disabled", a.clone())
+        .bound_bool_attr("disabled", a)
         .attr("title", "a & b")
-        .bound_bool_attr("hidden", b.clone())
-        .bound_attr("data-label", label.clone())
+        .bound_bool_attr("hidden", b)
+        .bound_attr("data-label", label)
         .child("go")
         .build();
     assert_eq!(

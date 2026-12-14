@@ -52,6 +52,11 @@ pub fn node_ref_focus(nr: &lumen_view::NodeRef) -> bool {
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
+type HydrateCursor<N> = Rc<RefCell<Option<(N, Option<N>)>>>;
+#[cfg(any(target_arch = "wasm32", test))]
+type MountQueue = Rc<RefCell<Vec<Rc<dyn Fn()>>>>;
+
+#[cfg(any(target_arch = "wasm32", test))]
 trait DomBackend: Clone + 'static {
     type Node: Clone + PartialEq;
     fn create_text(&self, text: &str) -> Self::Node;
@@ -437,7 +442,7 @@ fn hydrate_dynamic_view<B: DomBackend>(
         nodes: Vec::new(),
     }));
     let state_eff = state.clone();
-    let hydrate_cursor: Rc<RefCell<Option<(B::Node, Option<B::Node>)>>> =
+    let hydrate_cursor: HydrateCursor<B::Node> =
         Rc::new(RefCell::new(Some((parent.clone(), cursor.take()))));
     let hydrate_cursor_eff = hydrate_cursor.clone();
 
@@ -514,7 +519,7 @@ fn hydrate_keyed_list<B: DomBackend>(
         order: Vec::new(),
     }));
     let state_eff = state.clone();
-    let hydrate_cursor: Rc<RefCell<Option<(B::Node, Option<B::Node>)>>> =
+    let hydrate_cursor: HydrateCursor<B::Node> =
         Rc::new(RefCell::new(Some((parent.clone(), cursor.take()))));
     let hydrate_cursor_eff = hydrate_cursor.clone();
 
@@ -745,7 +750,7 @@ fn hydrate_view<B: DomBackend>(
 #[derive(Clone)]
 struct WebDom {
     doc: web_sys::Document,
-    post_mounts: Rc<RefCell<Vec<Rc<dyn Fn()>>>>,
+    post_mounts: MountQueue,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1242,7 +1247,7 @@ mod tests {
     #[derive(Clone)]
     struct MockDom {
         state: Rc<RefCell<MockDomState>>,
-        post_mounts: Rc<RefCell<Vec<Rc<dyn Fn()>>>>,
+        post_mounts: MountQueue,
     }
 
     impl MockDom {

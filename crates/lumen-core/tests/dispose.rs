@@ -26,7 +26,7 @@ fn dispose_stops_future_runs() {
     let runs = counter();
     let seen = counter();
 
-    let effect = counting_effect(source.clone(), runs.clone(), seen.clone());
+    let effect = counting_effect(source, runs.clone(), seen.clone());
     assert_eq!(runs.get(), 1); // initial run
     assert_eq!(seen.get(), 0);
 
@@ -47,7 +47,7 @@ fn dropping_effect_stops_future_runs() {
     let runs = counter();
     let seen = counter();
 
-    let effect = counting_effect(source.clone(), runs.clone(), seen.clone());
+    let effect = counting_effect(source, runs.clone(), seen.clone());
     source.set(1);
     assert_eq!(runs.get(), 2);
     assert_eq!(seen.get(), 1);
@@ -65,7 +65,7 @@ fn double_dispose_is_safe() {
     let runs = counter();
     let seen = counter();
 
-    let effect = counting_effect(source.clone(), runs.clone(), seen.clone());
+    let effect = counting_effect(source, runs.clone(), seen.clone());
     effect.dispose();
     effect.dispose(); // must not panic
 
@@ -87,8 +87,8 @@ fn disposed_effect_does_not_block_others() {
     let runs_b = counter();
     let seen_b = counter();
 
-    let effect_a = counting_effect(source.clone(), runs_a.clone(), seen_a.clone());
-    let _effect_b = counting_effect(source.clone(), runs_b.clone(), seen_b.clone());
+    let effect_a = counting_effect(source, runs_a.clone(), seen_a.clone());
+    let _effect_b = counting_effect(source, runs_b.clone(), seen_b.clone());
     assert_eq!(runs_a.get(), 1);
     assert_eq!(runs_b.get(), 1);
 

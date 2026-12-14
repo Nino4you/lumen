@@ -61,7 +61,7 @@ fn unicode_text_is_unchanged() {
 #[test]
 fn dynamic_signal_values_are_escaped() {
     let s = signal("<script>&\"'".to_string());
-    let v = el("p").child(s.clone()).build();
+    let v = el("p").child(s).build();
     assert_eq!(
         render_to_string(&v),
         "<p>&lt;script&gt;&amp;&quot;&#39;</p>"
@@ -75,7 +75,7 @@ fn dynamic_signal_values_are_escaped() {
 #[test]
 fn bound_signal_attribute_values_are_escaped() {
     let s = signal("\"<>&".to_string());
-    let v = el("div").bound_attr("title", s.clone()).build();
+    let v = el("div").bound_attr("title", s).build();
     assert_eq!(
         render_to_string(&v),
         r#"<div title="&quot;&lt;&gt;&amp;"></div>"#

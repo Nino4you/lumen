@@ -11,7 +11,7 @@ fn nested_batch_flushes_once_at_outermost_exit() {
     let runs = Rc::new(Cell::new(0usize));
     let observed = Rc::new(RefCell::new(Vec::<i32>::new()));
     let _e = Effect::new({
-        let (a, b, runs, observed) = (a.clone(), b.clone(), runs.clone(), observed.clone());
+        let (a, b, runs, observed) = (a, b, runs.clone(), observed.clone());
         move || {
             observed.borrow_mut().push(a.get() + b.get());
             runs.set(runs.get() + 1);
@@ -54,7 +54,7 @@ fn signals_set_inside_batch_are_visible_after() {
     let b = signal(String::from("old"));
     let runs = Rc::new(Cell::new(0usize));
     let _e = Effect::new({
-        let (a, runs) = (a.clone(), runs.clone());
+        let (a, runs) = (a, runs.clone());
         move || {
             let _ = a.get();
             runs.set(runs.get() + 1);
@@ -90,7 +90,7 @@ fn nested_batch_coalesces_repeated_sets_to_same_signal() {
     let runs = Rc::new(Cell::new(0usize));
     let observed = Rc::new(RefCell::new(Vec::<i32>::new()));
     let _e = Effect::new({
-        let (s, runs, observed) = (s.clone(), runs.clone(), observed.clone());
+        let (s, runs, observed) = (s, runs.clone(), observed.clone());
         move || {
             observed.borrow_mut().push(s.get());
             runs.set(runs.get() + 1);
@@ -117,7 +117,7 @@ fn empty_and_unrelated_nested_batches_do_not_run_effect() {
     let unrelated = signal(0);
     let runs = Rc::new(Cell::new(0usize));
     let _e = Effect::new({
-        let (subscribed, runs) = (subscribed.clone(), runs.clone());
+        let (subscribed, runs) = (subscribed, runs.clone());
         move || {
             let _ = subscribed.get();
             runs.set(runs.get() + 1);
@@ -145,7 +145,7 @@ fn sequential_nested_batches_each_flush_once() {
     let s = signal(0);
     let runs = Rc::new(Cell::new(0usize));
     let _e = Effect::new({
-        let (s, runs) = (s.clone(), runs.clone());
+        let (s, runs) = (s, runs.clone());
         move || {
             let _ = s.get();
             runs.set(runs.get() + 1);
@@ -172,7 +172,7 @@ fn unbatched_sets_run_per_set_unlike_nested_batch() {
     let s = signal(0);
     let runs = Rc::new(Cell::new(0usize));
     let _e = Effect::new({
-        let (s, runs) = (s.clone(), runs.clone());
+        let (s, runs) = (s, runs.clone());
         move || {
             let _ = s.get();
             runs.set(runs.get() + 1);
@@ -202,21 +202,21 @@ fn multiple_effects_each_flush_once_at_outermost_exit() {
     let sum_seen = signal(0);
 
     let _ea = Effect::new({
-        let (a, runs_a) = (a.clone(), runs_a.clone());
+        let (a, runs_a) = (a, runs_a.clone());
         move || {
             let _ = a.get();
             runs_a.set(runs_a.get() + 1);
         }
     });
     let _eb = Effect::new({
-        let (b, runs_b) = (b.clone(), runs_b.clone());
+        let (b, runs_b) = (b, runs_b.clone());
         move || {
             let _ = b.get();
             runs_b.set(runs_b.get() + 1);
         }
     });
     let _esum = Effect::new({
-        let (a, b, sum_seen, runs_sum) = (a.clone(), b.clone(), sum_seen.clone(), runs_sum.clone());
+        let (a, b, sum_seen, runs_sum) = (a, b, sum_seen, runs_sum.clone());
         move || {
             sum_seen.set(a.get() + b.get());
             runs_sum.set(runs_sum.get() + 1);

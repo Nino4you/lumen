@@ -11,8 +11,8 @@ use std::rc::Rc;
 /// starts at 1 (the initial run). Keep the `Effect` alive.
 fn counting(router: &Router) -> (Signal<usize>, Effect) {
     let runs = signal(0usize);
-    let current = router.current.clone();
-    let counter = runs.clone();
+    let current = router.current;
+    let counter = runs;
     let effect = Effect::new(move || {
         let _ = current.get();
         counter.set(counter.get_untracked() + 1);
@@ -93,7 +93,7 @@ fn redirect_commits_final_only_once() {
     let (runs, _effect) = counting(&r);
     let observed: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let slot = observed.clone();
-    let current = r.current.clone();
+    let current = r.current;
     let _observer = Effect::new(move || slot.borrow_mut().push(current.get()));
 
     r.add_guard(|req| {
@@ -281,7 +281,7 @@ fn block_after_a_redirect_hop_commits_nothing() {
 fn retry_after_block_reevaluates_guard_state() {
     let dirty = signal(true);
     let r = Router::with_path(&["/", "/edit", "/done"], "/");
-    let flag = dirty.clone();
+    let flag = dirty;
     r.add_guard(move |req| {
         if req.from == "/edit" && flag.get_untracked() {
             GuardDecision::Block

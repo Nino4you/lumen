@@ -22,9 +22,10 @@ Latest measured release results (Windows x86_64):
 | `signal_disposed_1000` (999 disposed + 1 live) | ~8.0 ns/set | dead subscribers pruned lazily | `bench_all`, `perf_and_ergonomics.rs` |
 | `ssr_100_dynamic` (100 dynamic `<p>` nodes) | ~6.3 us/render | **1 heap alloc** (`allocs <= 1`) | `bench_all`, `ssr_alloc_count.rs` |
 | `router_miss_50` / `router_partial_miss_10` | ~187–241 ns | **0 heap allocs** on miss | `bench_all`, `zero_alloc_miss.rs` |
-| `lumen_demo.wasm` raw release build | ~996 KiB (pre-`wasm-opt`) | Release profile: `opt-level=3`, `lto="thin"`, `panic="abort"` | `cargo build -p lumen-demo --target wasm32-unknown-unknown --release` |
+| `lumen_demo.wasm` raw `--release` | ~866 KiB (debuginfo stripped) | Release profile: `opt-level=3`, `lto="thin"`, `panic="abort"` | `cargo build -p lumen-demo --target wasm32-unknown-unknown --release` |
+| `lumen_demo_bg.wasm` (`--profile wasm-release` + `wasm-bindgen`) | **87,341 B (~85 KiB) raw / 32,482 B (~32 KiB) gzip** | Size profile: `opt-level="z"`, `lto=true`, `strip=true` | `cargo build -p lumen-demo --target wasm32-unknown-unknown --profile wasm-release` |
 
-*Tip:* For production web deployment, run `wasm-bindgen` followed by `wasm-opt -Oz` (integrated into `scripts/dev_server.py --release`) and serve with gzip/brotli compression.
+*Tip:* For minimal production bundles, use `--profile wasm-release` + `wasm-bindgen` (and optionally `wasm-opt -Oz`, integrated into `lumen build` / `scripts/dev_server.py --release`) and serve with gzip/brotli compression.
 
 ## Regression Gate
 

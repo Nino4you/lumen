@@ -58,7 +58,6 @@ fn with_subscribes_inside_effect() {
     let runs = Rc::new(Cell::new(0usize));
     let seen = Rc::new(Cell::new(0));
     let _e = Effect::new({
-        let s = s.clone();
         let runs = runs.clone();
         let seen = seen.clone();
         move || {
@@ -81,8 +80,6 @@ fn with_untracked_does_not_subscribe_inside_effect() {
     let runs = Rc::new(Cell::new(0usize));
     let seen = Rc::new(Cell::new(0));
     let _e = Effect::new({
-        let s = s.clone();
-        let trigger = trigger.clone();
         let runs = runs.clone();
         let seen = seen.clone();
         move || {
@@ -121,7 +118,6 @@ fn with_outside_effect_does_not_notify_or_subscribe() {
     let s = signal(1);
     let runs = Rc::new(Cell::new(0usize));
     let _e = Effect::new({
-        let s = s.clone();
         let runs = runs.clone();
         move || {
             runs.set(runs.get() + 1);

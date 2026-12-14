@@ -83,8 +83,8 @@ fn free_provide_and_use_context_work_in_scopes_and_effects() {
 fn resource_lifecycle_stale_guard_refetch_and_dispose() {
     let scope = Scope::new();
     let user_id = signal(1u32);
-    let setters: Rc<RefCell<Vec<(u32, ResourceSetter<String, String>)>>> =
-        Rc::new(RefCell::new(Vec::new()));
+    type SetterLog = Vec<(u32, ResourceSetter<String, String>)>;
+    let setters: Rc<RefCell<SetterLog>> = Rc::new(RefCell::new(Vec::new()));
 
     let res = scope.run(|| {
         let setters_c = setters.clone();
