@@ -80,24 +80,33 @@ impl SsrData {
     /// Serialize as an XSS-safe RFC 8259 JSON object (`<`, `>`, `&` escaped).
     pub fn to_json(&self) -> String {
         let map = self.inner.borrow();
-        let mut out = String::with_capacity(2 + map.len() * 24);
+        let mut est = 2;
+        for (k, v) in map.iter() {
+            est += k.len() + v.len() + 6;
+        }
+        let mut out = String::with_capacity(est);
+        self.write_json_to(&map, &mut out);
+        out
+    }
+
+    fn write_json_to(&self, map: &BTreeMap<String, String>, out: &mut String) {
         out.push('{');
         for (idx, (k, v)) in map.iter().enumerate() {
             if idx > 0 {
                 out.push(',');
             }
-            push_json_str(&mut out, k);
+            push_json_str(out, k);
             out.push(':');
-            push_json_str(&mut out, v);
+            push_json_str(out, v);
         }
         out.push('}');
-        out
     }
 
     /// Parse a flat JSON object (`{"key":"value",...}`) into a client-side store
     /// (`consume_on_read = true`).
     pub fn from_json(input: &str) -> Result<Self, String> {
         let mut parser = JsonParser {
+            input,
             bytes: input.as_bytes(),
             pos: 0,
         };
@@ -111,14 +120,21 @@ impl SsrData {
     /// Render an embeddable `<script id="__lumen_ssr_data__" type="application/json">` tag,
     /// or an empty string if the store is empty.
     pub fn to_script_tag(&self) -> String {
-        if self.is_empty() {
+        let map = self.inner.borrow();
+        if map.is_empty() {
             return String::new();
         }
-        format!(
-            "<script id=\"{}\" type=\"application/json\">{}</script>",
-            SSR_DATA_SCRIPT_ID,
-            self.to_json()
-        )
+        let mut est = 64 + SSR_DATA_SCRIPT_ID.len();
+        for (k, v) in map.iter() {
+            est += k.len() + v.len() + 6;
+        }
+        let mut out = String::with_capacity(est);
+        out.push_str("<script id=\"");
+        out.push_str(SSR_DATA_SCRIPT_ID);
+        out.push_str("\" type=\"application/json\">");
+        self.write_json_to(&map, &mut out);
+        out.push_str("</script>");
+        out
     }
 }
 
@@ -134,28 +150,51 @@ pub fn use_ssr_data() -> Option<SsrData> {
 
 fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{0008}' => out.push_str("\\b"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '<' => out.push_str("\\u003c"),
-            '>' => out.push_str("\\u003e"),
-            '&' => out.push_str("\\u0026"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let esc = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            0x08 => "\\b",
+            0x0C => "\\f",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            b'<' => "\\u003c",
+            b'>' => "\\u003e",
+            b'&' => "\\u0026",
+            0x00..=0x1F => {
+                if start < i {
+                    out.push_str(&s[start..i]);
+                }
+                let _ = write!(out, "\\u{:04x}", b as u32);
+                i += 1;
+                start = i;
+                continue;
             }
-            c => out.push(c),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        if start < i {
+            out.push_str(&s[start..i]);
         }
+        out.push_str(esc);
+        i += 1;
+        start = i;
+    }
+    if start < s.len() {
+        out.push_str(&s[start..]);
     }
     out.push('"');
 }
 
 struct JsonParser<'a> {
+    input: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -250,6 +289,27 @@ impl<'a> JsonParser<'a> {
         self.expect_byte(b'"')?;
         let mut out = String::new();
         while self.pos < self.bytes.len() {
+            let start = self.pos;
+            while self.pos < self.bytes.len() {
+                let b = self.bytes[self.pos];
+                if b == b'"' || b == b'\\' || b < 0x20 {
+                    break;
+                }
+                self.pos += 1;
+            }
+            if self.pos > start {
+                // `start` and `self.pos` are both at ASCII delimiters or UTF-8 boundaries
+                // because `self.input` is valid UTF-8 and delimiters are ASCII (< 0x80).
+                if self.bytes.get(self.pos) == Some(&b'"') && out.is_empty() {
+                    let slice = &self.input[start..self.pos];
+                    self.pos += 1;
+                    return Ok(slice.to_owned());
+                }
+                out.push_str(&self.input[start..self.pos]);
+            }
+            if self.pos >= self.bytes.len() {
+                break;
+            }
             let b = self.bytes[self.pos];
             if b == b'"' {
                 self.pos += 1;
@@ -304,14 +364,7 @@ impl<'a> JsonParser<'a> {
                 }
                 continue;
             }
-            if b < 0x20 {
-                return Err(format!("unescaped control byte 0x{b:02x} in JSON string"));
-            }
-            let s = std::str::from_utf8(&self.bytes[self.pos..])
-                .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
-            let ch = s.chars().next().ok_or("unexpected EOF")?;
-            out.push(ch);
-            self.pos += ch.len_utf8();
+            return Err(format!("unescaped control byte 0x{b:02x} in JSON string"));
         }
         Err("unterminated JSON string".to_string())
     }

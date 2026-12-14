@@ -84,3 +84,51 @@ fn bound_signal_attribute_values_are_escaped() {
     s.set("ok".to_string());
     assert_eq!(render_to_string(&v), r#"<div title="ok"></div>"#);
 }
+
+#[test]
+fn simd_swar_escaping_at_all_offsets_and_stack_spill_parity() {
+    use lumen_view::{fragment, render_to_writer};
+
+    for len in 0..=64 {
+        let base = "a".repeat(len);
+        let v = el("p").child(text(base.clone())).build();
+        assert_eq!(render_to_string(&v), format!("<p>{base}</p>"));
+    }
+
+    for pos in 0..32 {
+        for (ch, ent) in [
+            ('&', "&amp;"),
+            ('<', "&lt;"),
+            ('>', "&gt;"),
+            ('"', "&quot;"),
+            ('\'', "&#39;"),
+        ] {
+            let mut s = "x".repeat(40);
+            s.replace_range(pos..pos + 1, &ch.to_string());
+            let mut expected = "x".repeat(40);
+            expected.replace_range(pos..pos + 1, ent);
+            let v = el("span").child(text(s)).build();
+            assert_eq!(render_to_string(&v), format!("<span>{expected}</span>"));
+        }
+    }
+
+    // Multibyte UTF-8 combined with HTML specials across 16-byte SIMD boundaries.
+    let utf8 = "äöüß_日本語_𝄞_0123456789_<tag>&\"'";
+    let v_utf8 = el("div").attr("data-x", utf8).child(text(utf8)).build();
+    let mut streamed = Vec::new();
+    render_to_writer(&v_utf8, &mut streamed).unwrap();
+    assert_eq!(render_to_string(&v_utf8).as_bytes(), streamed.as_slice());
+
+    // Exceed 8 KiB stack SSR buffer to verify stack-to-heap spill matches render_to_writer.
+    let large = fragment((0..300).map(|i| {
+        el("li")
+            .attr("data-i", i.to_string())
+            .child(text(format!("item-{i} <ok> & café")))
+            .build()
+    }));
+    let rendered = render_to_string(&large);
+    assert!(rendered.len() > 8192);
+    let mut writer_buf = Vec::new();
+    render_to_writer(&large, &mut writer_buf).unwrap();
+    assert_eq!(rendered.as_bytes(), writer_buf.as_slice());
+}

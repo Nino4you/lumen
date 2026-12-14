@@ -17,12 +17,59 @@ use lumen_view::View;
 use lumen_view::{DynamicText, DynamicView, Element, Key, KeyedListView, ShowView};
 #[cfg(any(target_arch = "wasm32", test))]
 use std::cell::RefCell;
-#[cfg(any(target_arch = "wasm32", test))]
-use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::collections::HashMap;
 #[cfg(any(target_arch = "wasm32", test))]
 use std::rc::Rc;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod fx {
+    use std::collections::{HashMap, HashSet};
+    use std::hash::{BuildHasherDefault, Hasher};
+
+    #[derive(Default)]
+    pub struct FxHasher(u64);
+
+    impl Hasher for FxHasher {
+        #[inline]
+        fn finish(&self) -> u64 {
+            self.0
+        }
+
+        #[inline]
+        fn write(&mut self, bytes: &[u8]) {
+            let mut h = self.0;
+            for &b in bytes {
+                h = (h.rotate_left(5) ^ (b as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+            }
+            self.0 = h;
+        }
+
+        #[inline]
+        fn write_u8(&mut self, i: u8) {
+            self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+
+        #[inline]
+        fn write_u64(&mut self, i: u64) {
+            self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+
+        #[inline]
+        fn write_usize(&mut self, i: usize) {
+            self.write_u64(i as u64);
+        }
+    }
+
+    pub type FxBuildHasher = BuildHasherDefault<FxHasher>;
+    pub type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
+    pub type FxHashSet<K> = HashSet<K, FxBuildHasher>;
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+use fx::{FxHashMap, FxHashSet};
 
 /// Handle kept alive for the mounted tree's lifetime. Dropping the
 /// returned `Mount` disposes its root [`Scope`], which stops all binding
@@ -57,13 +104,37 @@ type HydrateCursor<N> = Rc<RefCell<Option<(N, Option<N>)>>>;
 type MountQueue = Rc<RefCell<Vec<Rc<dyn Fn()>>>>;
 
 #[cfg(any(target_arch = "wasm32", test))]
+struct RowEntry<N> {
+    key: Key,
+    scope: Scope,
+    nodes: Vec<N>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 trait DomBackend: Clone + 'static {
     type Node: Clone + PartialEq;
+    type BatchFrag;
     fn create_text(&self, text: &str) -> Self::Node;
     fn has_parent(&self, node: &Self::Node) -> bool;
     fn next_sibling_is(&self, node: &Self::Node, expected: &Self::Node) -> bool;
     fn insert_before_anchor(&self, anchor: &Self::Node, node: &Self::Node, ref_node: &Self::Node);
     fn remove_node(&self, node: &Self::Node);
+    fn clear_list_nodes(&self, rows: &[RowEntry<Self::Node>], anchor: &Self::Node);
+    fn begin_batch_fragment(&self, mounted: bool) -> Option<Self::BatchFrag>;
+    fn build_row_for_batch(
+        &self,
+        view: &View,
+        scope: Scope,
+        frag: Option<&Self::BatchFrag>,
+    ) -> Vec<Self::Node>;
+    fn append_to_batch_fragment(&self, frag: &Self::BatchFrag, node: &Self::Node);
+    fn commit_batch_fragment(
+        &self,
+        frag: Option<Self::BatchFrag>,
+        anchor: &Self::Node,
+        ref_node: &Self::Node,
+        rows: &[RowEntry<Self::Node>],
+    );
     fn build_view(&self, view: &View, scope: Scope) -> Vec<Self::Node>;
     fn mount_portal(&self, target: &str, child: &View, scope: Scope);
     fn queue_mount(&self, cb: Rc<dyn Fn()>);
@@ -84,12 +155,6 @@ trait DomBackend: Clone + 'static {
     fn bind_existing_text_dyn(&self, node: &Self::Node, sig: Signal<String>, scope: Scope);
     fn bind_existing_text_dt(&self, node: &Self::Node, dt: &DynamicText, scope: Scope);
     fn hydrate_existing_element(&self, node: &Self::Node, el: &Element, scope: Scope);
-}
-
-#[cfg(any(target_arch = "wasm32", test))]
-struct RowMount<N> {
-    scope: Scope,
-    nodes: Vec<N>,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -206,8 +271,8 @@ fn mount_dynamic_view<B: DomBackend>(backend: &B, dv: &DynamicView, scope: Scope
 
 #[cfg(any(target_arch = "wasm32", test))]
 struct ListState<N> {
-    rows: HashMap<Key, RowMount<N>>,
-    order: Vec<Key>,
+    rows: Vec<RowEntry<N>>,
+    keys_buf: Vec<Key>,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -250,52 +315,178 @@ fn reconcile_keyed_rows<B: DomBackend>(
     anchor_ref: &B::Node,
     state_eff: &Rc<RefCell<ListState<B::Node>>>,
 ) {
-    let snapshot = kl.snapshot_tracked();
-    let mut seen = HashSet::with_capacity(snapshot.len());
-    let (mut old_rows, old_order) = {
+    let (mut old_rows, mut keys_buf) = {
         let mut st = state_eff.borrow_mut();
-        (std::mem::take(&mut st.rows), std::mem::take(&mut st.order))
+        (
+            std::mem::take(&mut st.rows),
+            std::mem::take(&mut st.keys_buf),
+        )
     };
+    kl.keys_tracked(&mut keys_buf);
 
-    let mut old_pos: HashMap<Key, usize> = HashMap::with_capacity(old_order.len());
-    for (idx, k) in old_order.into_iter().enumerate() {
-        old_pos.insert(k, idx);
+    // Fast path 1: clear all rows.
+    if keys_buf.is_empty() {
+        if !old_rows.is_empty() {
+            for r in &old_rows {
+                r.scope.dispose();
+            }
+            if backend.has_parent(anchor_ref) {
+                backend.clear_list_nodes(&old_rows, anchor_ref);
+            }
+            old_rows.clear();
+        }
+        let mut st = state_eff.borrow_mut();
+        st.rows = old_rows;
+        st.keys_buf = keys_buf;
+        return;
+    }
+
+    let old_len = old_rows.len();
+    let new_len = keys_buf.len();
+
+    // Trim matching prefix.
+    let mut prefix = 0usize;
+    while prefix < old_len && prefix < new_len && old_rows[prefix].key == keys_buf[prefix] {
+        prefix += 1;
+    }
+    if prefix == old_len && prefix == new_len {
+        let mut st = state_eff.borrow_mut();
+        st.rows = old_rows;
+        st.keys_buf = keys_buf;
+        return;
+    }
+
+    // Trim matching suffix.
+    let mut old_end = old_len;
+    let mut new_end = new_len;
+    while old_end > prefix && new_end > prefix && old_rows[old_end - 1].key == keys_buf[new_end - 1]
+    {
+        old_end -= 1;
+        new_end -= 1;
+    }
+
+    // Fast path 2: pure delete (nothing inserted or reordered).
+    if prefix == new_end && old_end > prefix {
+        let mounted = backend.has_parent(anchor_ref);
+        for old in old_rows.drain(prefix..old_end) {
+            old.scope.dispose();
+            if mounted {
+                for n in old.nodes {
+                    backend.remove_node(&n);
+                }
+            }
+        }
+        let mut st = state_eff.borrow_mut();
+        st.rows = old_rows;
+        st.keys_buf = keys_buf;
+        return;
+    }
+
+    // Fast path 3: pure insert / append.
+    if prefix == old_end && new_end > prefix {
+        let mounted = backend.has_parent(anchor_ref);
+        let mut seen = FxHashSet::with_capacity_and_hasher(new_len, Default::default());
+        for r in &old_rows {
+            seen.insert(r.key.clone());
+        }
+        let mut new_entries = Vec::with_capacity(new_end - prefix);
+        let frag = backend.begin_batch_fragment(mounted);
+        for (i, k) in keys_buf[..new_end].iter().enumerate().skip(prefix) {
+            if !seen.insert(k.clone()) {
+                debug_assert!(false, "keyed_list/for_each: duplicate key");
+                continue;
+            }
+            let row_scope = scope.child();
+            let row_view = row_scope.run(|| kl.build_row_at(i));
+            let mut nodes =
+                row_scope.run(|| backend.build_row_for_batch(&row_view, row_scope, frag.as_ref()));
+            if nodes.is_empty() {
+                let placeholder = backend.create_text("");
+                if let Some(ref f) = frag {
+                    backend.append_to_batch_fragment(f, &placeholder);
+                }
+                nodes.push(placeholder);
+            }
+            new_entries.push(RowEntry {
+                key: k.clone(),
+                scope: row_scope,
+                nodes,
+            });
+        }
+        if mounted && !new_entries.is_empty() {
+            let ref_node = if old_end < old_rows.len() {
+                &old_rows[old_end].nodes[0]
+            } else {
+                anchor_ref
+            };
+            backend.commit_batch_fragment(frag, anchor_ref, ref_node, &new_entries);
+        }
+        let any_new = !new_entries.is_empty();
+        if prefix == old_rows.len() {
+            old_rows.extend(new_entries);
+        } else {
+            old_rows.splice(prefix..prefix, new_entries);
+        }
+        let mut st = state_eff.borrow_mut();
+        st.rows = old_rows;
+        st.keys_buf = keys_buf;
+        drop(st);
+        if mounted && any_new {
+            backend.flush_mounts();
+        }
+        return;
+    }
+
+    // General middle diff: map only the mismatched middle slice.
+    let suffix_rows = old_rows.split_off(old_end);
+    let old_mid = old_rows.split_off(prefix);
+
+    let mut seen = FxHashSet::with_capacity_and_hasher(new_len, Default::default());
+    for r in &old_rows {
+        seen.insert(r.key.clone());
+    }
+    for r in &suffix_rows {
+        seen.insert(r.key.clone());
+    }
+
+    let mut old_mid_map: FxHashMap<Key, usize> =
+        FxHashMap::with_capacity_and_hasher(old_mid.len(), Default::default());
+    let mut old_mid_opt: Vec<Option<RowEntry<B::Node>>> = Vec::with_capacity(old_mid.len());
+    for (idx, row) in old_mid.into_iter().enumerate() {
+        old_mid_map.insert(row.key.clone(), idx);
+        old_mid_opt.push(Some(row));
     }
 
     enum PendingRow<N> {
-        Existing {
-            key: Key,
-            row: RowMount<N>,
-        },
-        New {
-            key: Key,
-            builder: lumen_view::KeyedRowBuilder,
-        },
+        Existing(RowEntry<N>),
+        New { key: Key, list_idx: usize },
     }
 
-    let mut plan = Vec::with_capacity(snapshot.len());
-    let mut existing_pairs: Vec<(usize, usize)> = Vec::with_capacity(snapshot.len());
-    for (k, builder) in snapshot {
+    let mid_cap = new_end - prefix;
+    let mut plan = Vec::with_capacity(mid_cap);
+    let mut existing_pairs: Vec<(usize, usize)> = Vec::with_capacity(mid_cap);
+    for (i, k) in keys_buf[..new_end].iter().enumerate().skip(prefix) {
         if !seen.insert(k.clone()) {
             debug_assert!(false, "keyed_list/for_each: duplicate key");
             continue;
         }
-        if let Some(existing) = old_rows.remove(&k) {
-            let old_idx = old_pos.get(&k).copied().unwrap_or(0);
-            let plan_idx = plan.len();
-            existing_pairs.push((plan_idx, old_idx));
-            plan.push(PendingRow::Existing {
-                key: k,
-                row: existing,
-            });
-        } else {
-            plan.push(PendingRow::New { key: k, builder });
+        if let Some(&old_idx) = old_mid_map.get(k) {
+            if let Some(existing) = old_mid_opt[old_idx].take() {
+                let plan_idx = plan.len();
+                existing_pairs.push((plan_idx, old_idx));
+                plan.push(PendingRow::Existing(existing));
+                continue;
+            }
         }
+        plan.push(PendingRow::New {
+            key: k.clone(),
+            list_idx: i,
+        });
     }
 
     // Dispose deleted rows BEFORE moving/inserting DOM nodes so active
     // effects cannot touch detached nodes under `batch()`.
-    for (_, old) in old_rows {
+    for old in old_mid_opt.into_iter().flatten() {
         old.scope.dispose();
         for n in old.nodes {
             backend.remove_node(&n);
@@ -309,15 +500,19 @@ fn reconcile_keyed_rows<B: DomBackend>(
         Vec::new()
     };
 
-    let mut cursor = anchor_ref.clone();
-    let mut new_rows = HashMap::with_capacity(plan.len());
-    let mut new_order = Vec::with_capacity(plan.len());
-    new_order.resize_with(plan.len(), || Key::U64(0));
+    let mut cursor = if let Some(first_suffix) = suffix_rows.first() {
+        first_suffix.nodes[0].clone()
+    } else {
+        anchor_ref.clone()
+    };
+
+    let mut mid_out: Vec<Option<RowEntry<B::Node>>> = Vec::with_capacity(plan.len());
+    mid_out.resize_with(plan.len(), || None);
     let mut any_new = false;
 
     for (i, item) in plan.into_iter().enumerate().rev() {
-        let (k, row_mount) = match item {
-            PendingRow::Existing { key, row } => {
+        let entry = match item {
+            PendingRow::Existing(row) => {
                 if mounted {
                     if !in_lis[i] {
                         let last_node = row.nodes.last().expect("row always has >= 1 node");
@@ -329,12 +524,12 @@ fn reconcile_keyed_rows<B: DomBackend>(
                     }
                     cursor = row.nodes[0].clone();
                 }
-                (key, row)
+                row
             }
-            PendingRow::New { key, builder } => {
+            PendingRow::New { key, list_idx } => {
                 any_new = true;
                 let row_scope = scope.child();
-                let row_view = row_scope.run(builder);
+                let row_view = row_scope.run(|| kl.build_row_at(list_idx));
                 let mut nodes = row_scope.run(|| backend.build_view(&row_view, row_scope));
                 if nodes.is_empty() {
                     nodes.push(backend.create_text(""));
@@ -345,22 +540,23 @@ fn reconcile_keyed_rows<B: DomBackend>(
                     }
                     cursor = nodes[0].clone();
                 }
-                (
+                RowEntry {
                     key,
-                    RowMount {
-                        scope: row_scope,
-                        nodes,
-                    },
-                )
+                    scope: row_scope,
+                    nodes,
+                }
             }
         };
-        new_order[i] = k.clone();
-        new_rows.insert(k, row_mount);
+        mid_out[i] = Some(entry);
     }
 
+    old_rows.reserve(mid_out.len() + suffix_rows.len());
+    old_rows.extend(mid_out.into_iter().flatten());
+    old_rows.extend(suffix_rows);
+
     let mut st = state_eff.borrow_mut();
-    st.rows = new_rows;
-    st.order = new_order;
+    st.rows = old_rows;
+    st.keys_buf = keys_buf;
     drop(st);
 
     if mounted && any_new {
@@ -376,8 +572,8 @@ fn mount_keyed_list<B: DomBackend>(backend: &B, kl: &KeyedListView, scope: Scope
     let anchor_ref = anchor.clone();
 
     let state: Rc<RefCell<ListState<B::Node>>> = Rc::new(RefCell::new(ListState {
-        rows: HashMap::new(),
-        order: Vec::new(),
+        rows: Vec::new(),
+        keys_buf: Vec::new(),
     }));
     let state_eff = state.clone();
 
@@ -386,11 +582,9 @@ fn mount_keyed_list<B: DomBackend>(backend: &B, kl: &KeyedListView, scope: Scope
     });
 
     let st = state.borrow();
-    let mut out = Vec::with_capacity(st.order.len() + 1);
-    for k in &st.order {
-        if let Some(row) = st.rows.get(k) {
-            out.extend(row.nodes.iter().cloned());
-        }
+    let mut out = Vec::with_capacity(st.rows.len() + 1);
+    for row in &st.rows {
+        out.extend(row.nodes.iter().cloned());
     }
     out.push(anchor);
     out
@@ -579,8 +773,8 @@ fn hydrate_keyed_list<B: DomBackend>(
     let anchor_ref = anchor.clone();
 
     let state: Rc<RefCell<ListState<B::Node>>> = Rc::new(RefCell::new(ListState {
-        rows: HashMap::new(),
-        order: Vec::new(),
+        rows: Vec::new(),
+        keys_buf: Vec::new(),
     }));
     let state_eff = state.clone();
     let hydrate_cursor: HydrateCursor<B::Node> =
@@ -590,17 +784,17 @@ fn hydrate_keyed_list<B: DomBackend>(
     let _ = Effect::new_in(scope, move || {
         let first_init = hydrate_cursor_eff.borrow_mut().take();
         if let Some((init_parent, mut init_cur)) = first_init {
-            let snapshot = kl.snapshot_tracked();
-            let mut seen = HashSet::with_capacity(snapshot.len());
-            let mut new_rows = HashMap::with_capacity(snapshot.len());
-            let mut new_order = Vec::with_capacity(snapshot.len());
-            for (k, builder) in snapshot {
+            let mut keys = Vec::new();
+            kl.keys_tracked(&mut keys);
+            let mut seen = FxHashSet::with_capacity_and_hasher(keys.len(), Default::default());
+            let mut new_rows = Vec::with_capacity(keys.len());
+            for (i, k) in keys.iter().enumerate() {
                 if !seen.insert(k.clone()) {
                     debug_assert!(false, "keyed_list/for_each: duplicate key");
                     continue;
                 }
                 let row_scope = scope.child();
-                let row_view = row_scope.run(builder);
+                let row_view = row_scope.run(|| kl.build_row_at(i));
                 let mut nodes = row_scope.run(|| {
                     hydrate_view(&backend, &row_view, &init_parent, &mut init_cur, row_scope)
                 });
@@ -609,19 +803,16 @@ fn hydrate_keyed_list<B: DomBackend>(
                     backend.insert_before_in_parent(&init_parent, &placeholder, init_cur.as_ref());
                     nodes.push(placeholder);
                 }
-                new_order.push(k.clone());
-                new_rows.insert(
-                    k,
-                    RowMount {
-                        scope: row_scope,
-                        nodes,
-                    },
-                );
+                new_rows.push(RowEntry {
+                    key: k.clone(),
+                    scope: row_scope,
+                    nodes,
+                });
             }
             backend.insert_before_in_parent(&init_parent, &anchor_ref, init_cur.as_ref());
             let mut st = state_eff.borrow_mut();
             st.rows = new_rows;
-            st.order = new_order;
+            st.keys_buf = keys;
             *hydrate_cursor_eff.borrow_mut() = Some((init_parent, init_cur));
             return;
         }
@@ -634,11 +825,9 @@ fn hydrate_keyed_list<B: DomBackend>(
     }
 
     let st = state.borrow();
-    let mut out = Vec::with_capacity(st.order.len() + 1);
-    for k in &st.order {
-        if let Some(row) = st.rows.get(k) {
-            out.extend(row.nodes.iter().cloned());
-        }
+    let mut out = Vec::with_capacity(st.rows.len() + 1);
+    for row in &st.rows {
+        out.extend(row.nodes.iter().cloned());
     }
     out.push(anchor);
     out
@@ -723,6 +912,145 @@ fn hydrate_view<B: DomBackend>(
 }
 
 #[cfg(target_arch = "wasm32")]
+mod delegated_click {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wasm_bindgen::prelude::*;
+    use wasm_bindgen::JsCast;
+
+    #[wasm_bindgen(inline_js = "
+export function set_click_id(el, id) { el.__lc = id; }
+export function clear_click_id(el) { el.__lc = 0; }
+export function get_click_id(node) { return node.__lc || 0; }
+export function next_click_node(node) {
+    let cur = node;
+    while (cur) {
+        if (cur.__lc > 0) return cur;
+        cur = cur.parentNode;
+    }
+    return null;
+}
+")]
+    extern "C" {
+        fn set_click_id(el: &web_sys::Element, id: u32);
+        fn clear_click_id(el: &web_sys::Element);
+        fn get_click_id(node: &web_sys::Node) -> u32;
+        fn next_click_node(node: Option<&web_sys::Node>) -> Option<web_sys::Node>;
+    }
+
+    struct ClickEntry {
+        is_spa_link: bool,
+        handler: Rc<dyn Fn()>,
+    }
+
+    #[derive(Default)]
+    struct ClickRegistry {
+        entries: Vec<Option<ClickEntry>>,
+        free: Vec<u32>,
+        installed: bool,
+    }
+
+    thread_local! {
+        static REGISTRY: RefCell<ClickRegistry> = RefCell::new(ClickRegistry::default());
+    }
+
+    fn ensure_installed(doc: &web_sys::Document) {
+        let need_install = REGISTRY.with(|reg| {
+            let mut reg = reg.borrow_mut();
+            if reg.installed {
+                false
+            } else {
+                reg.installed = true;
+                if reg.entries.is_empty() {
+                    reg.entries.push(None);
+                }
+                true
+            }
+        });
+        if !need_install {
+            return;
+        }
+        let cb = Closure::wrap(Box::new(move |ev: web_sys::Event| {
+            let mut cur: Option<web_sys::Node> =
+                ev.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+            let mut first: Option<(bool, Rc<dyn Fn()>)> = None;
+            let mut rest: Vec<(bool, Rc<dyn Fn()>)> = Vec::new();
+            while let Some(node) = next_click_node(cur.as_ref()) {
+                let id = get_click_id(&node);
+                if id > 0 {
+                    REGISTRY.with(|reg| {
+                        let reg = reg.borrow();
+                        if let Some(Some(entry)) = reg.entries.get(id as usize) {
+                            let item = (entry.is_spa_link, Rc::clone(&entry.handler));
+                            if first.is_none() {
+                                first = Some(item);
+                            } else {
+                                rest.push(item);
+                            }
+                        }
+                    });
+                }
+                cur = node.parent_node();
+            }
+            if let Some((is_spa_link, handler)) = first {
+                if is_spa_link {
+                    ev.prevent_default();
+                }
+                handler();
+            }
+            for (is_spa_link, handler) in rest {
+                if is_spa_link {
+                    ev.prevent_default();
+                }
+                handler();
+            }
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        let _ = doc.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref());
+        cb.forget();
+    }
+
+    pub(super) fn register(
+        doc: &web_sys::Document,
+        scope: lumen_core::Scope,
+        el: &web_sys::Element,
+        is_spa_link: bool,
+        handler: Rc<dyn Fn()>,
+    ) {
+        ensure_installed(doc);
+        let id = REGISTRY.with(|reg| {
+            let mut reg = reg.borrow_mut();
+            if reg.entries.is_empty() {
+                reg.entries.push(None);
+            }
+            let entry = Some(ClickEntry {
+                is_spa_link,
+                handler,
+            });
+            if let Some(id) = reg.free.pop() {
+                reg.entries[id as usize] = entry;
+                id
+            } else {
+                let id = reg.entries.len() as u32;
+                reg.entries.push(entry);
+                id
+            }
+        });
+        set_click_id(el, id);
+        let el_drop = el.clone();
+        scope.on_cleanup(move || {
+            clear_click_id(&el_drop);
+            let _ = REGISTRY.try_with(|reg| {
+                let mut reg = reg.borrow_mut();
+                if let Some(slot) = reg.entries.get_mut(id as usize) {
+                    *slot = None;
+                    reg.free.push(id);
+                }
+            });
+        });
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 #[derive(Clone)]
 struct WebDom {
     doc: web_sys::Document,
@@ -732,6 +1060,7 @@ struct WebDom {
 #[cfg(target_arch = "wasm32")]
 impl DomBackend for WebDom {
     type Node = web_sys::Node;
+    type BatchFrag = web_sys::DocumentFragment;
 
     fn create_text(&self, text: &str) -> Self::Node {
         self.doc.create_text_node(text).into()
@@ -754,6 +1083,69 @@ impl DomBackend for WebDom {
     fn remove_node(&self, node: &Self::Node) {
         if let Some(parent) = node.parent_node() {
             let _ = parent.remove_child(node);
+        }
+    }
+
+    fn clear_list_nodes(&self, rows: &[RowEntry<Self::Node>], anchor: &Self::Node) {
+        if rows.is_empty() {
+            return;
+        }
+        let Some(parent) = anchor.parent_node() else {
+            return;
+        };
+        if parent.first_child().as_ref() == rows[0].nodes.first() && anchor.next_sibling().is_none()
+        {
+            parent.set_text_content(Some(""));
+            let _ = parent.append_child(anchor);
+            return;
+        }
+        for r in rows {
+            for n in &r.nodes {
+                let _ = parent.remove_child(n);
+            }
+        }
+    }
+
+    fn begin_batch_fragment(&self, mounted: bool) -> Option<Self::BatchFrag> {
+        mounted.then(|| self.doc.create_document_fragment())
+    }
+
+    fn build_row_for_batch(
+        &self,
+        view: &View,
+        scope: Scope,
+        frag: Option<&Self::BatchFrag>,
+    ) -> Vec<Self::Node> {
+        let nodes = build_web(view, self, scope);
+        if let Some(f) = frag {
+            for n in &nodes {
+                let _ = f.append_child(n);
+            }
+        }
+        nodes
+    }
+
+    fn append_to_batch_fragment(&self, frag: &Self::BatchFrag, node: &Self::Node) {
+        let _ = frag.append_child(node);
+    }
+
+    fn commit_batch_fragment(
+        &self,
+        frag: Option<Self::BatchFrag>,
+        anchor: &Self::Node,
+        ref_node: &Self::Node,
+        rows: &[RowEntry<Self::Node>],
+    ) {
+        if let Some(f) = frag {
+            if let Some(parent) = anchor.parent_node() {
+                let _ = parent.insert_before(&f, Some(ref_node));
+            }
+        } else if let Some(parent) = anchor.parent_node() {
+            for r in rows {
+                for n in &r.nodes {
+                    let _ = parent.insert_before(n, Some(ref_node));
+                }
+            }
         }
     }
 
@@ -985,7 +1377,11 @@ fn wire_element_bindings(
     scope: Scope,
     set_static_attrs: bool,
 ) {
-    let mut is_spa_link = el.has_attribute("data-lumen-link");
+    let mut is_spa_link = if !set_static_attrs && e.on_click.is_some() {
+        el.has_attribute("data-lumen-link")
+    } else {
+        false
+    };
     for (name, value) in &e.attrs {
         if name == "data-lumen-link" {
             is_spa_link = true;
@@ -1058,14 +1454,30 @@ fn wire_element_bindings(
         }
     }
 
-    for (cls, cond) in &e.dyn_classes {
-        let cls = cls.clone();
-        let cond = cond.clone();
-        let class_list = el.class_list();
-        let _ = Effect::new_in(scope, move || {
-            let active = cond();
-            let _ = class_list.toggle_with_force(&cls, active);
-        });
+    if set_static_attrs {
+        for (cls, cond) in &e.dyn_classes {
+            let cls = cls.clone();
+            let cond = cond.clone();
+            let el2 = el.clone();
+            let mut prev = false;
+            let _ = Effect::new_in(scope, move || {
+                let active = cond();
+                if active != prev {
+                    prev = active;
+                    let _ = el2.class_list().toggle_with_force(&cls, active);
+                }
+            });
+        }
+    } else {
+        for (cls, cond) in &e.dyn_classes {
+            let cls = cls.clone();
+            let cond = cond.clone();
+            let class_list = el.class_list();
+            let _ = Effect::new_in(scope, move || {
+                let active = cond();
+                let _ = class_list.toggle_with_force(&cls, active);
+            });
+        }
     }
 
     if !e.dyn_styles.is_empty() {
@@ -1097,14 +1509,7 @@ fn wire_element_bindings(
     }
 
     if let Some(handler) = &e.on_click {
-        let h = handler.clone();
-        let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web_sys::Event| {
-            if is_spa_link {
-                ev.prevent_default();
-            }
-            h();
-        }) as Box<dyn FnMut(web_sys::Event)>);
-        add_listener(scope, el, "click", cb);
+        delegated_click::register(&backend.doc, scope, el, is_spa_link, Rc::clone(handler));
     }
     if let Some(handler) = &e.on_input {
         let h = handler.clone();
@@ -1158,6 +1563,79 @@ fn wire_element_bindings(
 }
 
 #[cfg(target_arch = "wasm32")]
+fn build_web_into(view: &View, backend: &WebDom, scope: Scope, parent: &web_sys::Node) {
+    let doc = &backend.doc;
+    match view {
+        View::Empty => {}
+        View::Text(s) => {
+            let _ = parent.append_child(&doc.create_text_node(s));
+        }
+        View::StaticText(s) => {
+            let _ = parent.append_child(&doc.create_text_node(s));
+        }
+        View::Dynamic(sig) => {
+            let sig = *sig;
+            let node = sig.with_untracked(|s| doc.create_text_node(s));
+            let _ = parent.append_child(&node);
+            let mut first = true;
+            let _ = Effect::new_in(scope, move || {
+                if first {
+                    first = false;
+                    sig.with(|_| ());
+                    return;
+                }
+                sig.with(|s| node.set_data(s));
+            });
+        }
+        View::DynamicText(dt) => {
+            let dt = dt.clone();
+            let node = doc.create_text_node("");
+            let _ = parent.append_child(&node);
+            let mut buf = String::new();
+            let _ = Effect::new_in(scope, move || {
+                buf.clear();
+                dt.fmt_tracked(&mut buf);
+                if !buf.is_empty() || node.length() != 0 {
+                    node.set_data(&buf);
+                }
+            });
+        }
+        View::DynamicView(dv) => {
+            for n in mount_dynamic_view(backend, dv, scope) {
+                let _ = parent.append_child(&n);
+            }
+        }
+        View::Show(sv) => {
+            for n in mount_show(backend, sv, scope) {
+                let _ = parent.append_child(&n);
+            }
+        }
+        View::KeyedList(kl) => {
+            for n in mount_keyed_list(backend, kl, scope) {
+                let _ = parent.append_child(&n);
+            }
+        }
+        View::Portal { target, child } => {
+            backend.mount_portal(target, child, scope);
+        }
+        View::Fragment(children) => {
+            for c in children {
+                build_web_into(c, backend, scope, parent);
+            }
+        }
+        View::Element(e) => {
+            let el = doc.create_element(&e.tag).unwrap();
+            wire_element_bindings(backend, &el, e, scope, true);
+            let el_node: &web_sys::Node = el.as_ref();
+            for child in &e.children {
+                build_web_into(child, backend, scope, el_node);
+            }
+            let _ = parent.append_child(el_node);
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<web_sys::Node> {
     let doc = &backend.doc;
     match view {
@@ -1166,9 +1644,15 @@ fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<web_sys::Node> 
         View::StaticText(s) => vec![doc.create_text_node(s).into()],
         View::Dynamic(sig) => {
             let sig = *sig;
-            let node = doc.create_text_node("");
+            let node = sig.with_untracked(|s| doc.create_text_node(s));
             let text = node.clone();
+            let mut first = true;
             let _ = Effect::new_in(scope, move || {
+                if first {
+                    first = false;
+                    sig.with(|_| ());
+                    return;
+                }
                 sig.with(|s| text.set_data(s));
             });
             vec![node.into()]
@@ -1181,7 +1665,9 @@ fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<web_sys::Node> 
             let _ = Effect::new_in(scope, move || {
                 buf.clear();
                 dt.fmt_tracked(&mut buf);
-                text.set_data(&buf);
+                if !buf.is_empty() || text.length() != 0 {
+                    text.set_data(&buf);
+                }
             });
             vec![node.into()]
         }
@@ -1202,10 +1688,9 @@ fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<web_sys::Node> 
         View::Element(e) => {
             let el = doc.create_element(&e.tag).unwrap();
             wire_element_bindings(backend, &el, e, scope, true);
+            let el_node: &web_sys::Node = el.as_ref();
             for child in &e.children {
-                for n in build_web(child, backend, scope) {
-                    let _ = el.append_child(&n);
-                }
+                build_web_into(child, backend, scope, el_node);
             }
             vec![el.into()]
         }
@@ -1454,6 +1939,7 @@ mod tests {
 
     impl DomBackend for MockDom {
         type Node = MockNode;
+        type BatchFrag = ();
 
         fn create_text(&self, text: &str) -> Self::Node {
             self.alloc_text(text.to_string())
@@ -1500,6 +1986,43 @@ mod tests {
             if let Some(p) = st.nodes[node.0].parent.take() {
                 st.nodes[p].children.retain(|&id| id != node.0);
                 st.removals += 1;
+            }
+        }
+
+        fn clear_list_nodes(&self, rows: &[RowEntry<Self::Node>], _anchor: &Self::Node) {
+            for r in rows {
+                for n in &r.nodes {
+                    self.remove_node(n);
+                }
+            }
+        }
+
+        fn begin_batch_fragment(&self, _mounted: bool) -> Option<Self::BatchFrag> {
+            None
+        }
+
+        fn build_row_for_batch(
+            &self,
+            view: &View,
+            scope: Scope,
+            _frag: Option<&Self::BatchFrag>,
+        ) -> Vec<Self::Node> {
+            self.build_view(view, scope)
+        }
+
+        fn append_to_batch_fragment(&self, _frag: &Self::BatchFrag, _node: &Self::Node) {}
+
+        fn commit_batch_fragment(
+            &self,
+            _frag: Option<Self::BatchFrag>,
+            anchor: &Self::Node,
+            ref_node: &Self::Node,
+            rows: &[RowEntry<Self::Node>],
+        ) {
+            for r in rows {
+                for n in &r.nodes {
+                    self.insert_before_anchor(anchor, n, ref_node);
+                }
             }
         }
 
@@ -2017,6 +2540,64 @@ mod tests {
             dom.render_mock(&root),
             "<span>5</span><span>20</span><span>1</span><span>4</span><span>2</span><span>10</span><span>6</span>"
         );
+
+        scope.dispose();
+    }
+
+    #[test]
+    fn keyed_list_prefix_suffix_append_delete_clear_noop_and_dupes() {
+        let items = signal(vec![1u64, 2, 3]);
+        let builds = Rc::new(Cell::new(0usize));
+        let b = builds.clone();
+        let v = for_each(
+            items,
+            |&id| id,
+            move |id| {
+                b.set(b.get() + 1);
+                view! { <li>{id.to_string()}</li> }
+            },
+        );
+
+        let (dom, root) = MockDom::new();
+        let scope = Scope::new();
+        let mounted = scope.run(|| dom.build_view(&v, scope));
+        dom.append_to_root(&root, mounted);
+        assert_eq!(dom.render_mock(&root), "<li>1</li><li>2</li><li>3</li>");
+        assert_eq!(builds.get(), 3);
+
+        // Identical list: zero rebuilds, zero moves.
+        let moves0 = dom.state.borrow().insert_moves;
+        items.set_always(vec![1, 2, 3]);
+        assert_eq!(builds.get(), 3);
+        assert_eq!(dom.state.borrow().insert_moves, moves0);
+
+        // Pure append: only new items built.
+        items.set(vec![1, 2, 3, 4, 5]);
+        assert_eq!(builds.get(), 5);
+        assert_eq!(
+            dom.render_mock(&root),
+            "<li>1</li><li>2</li><li>3</li><li>4</li><li>5</li>"
+        );
+
+        // Pure middle insert between matching prefix & suffix.
+        items.set(vec![1, 2, 99, 3, 4, 5]);
+        assert_eq!(builds.get(), 6);
+        assert_eq!(
+            dom.render_mock(&root),
+            "<li>1</li><li>2</li><li>99</li><li>3</li><li>4</li><li>5</li>"
+        );
+
+        // Pure middle delete: prefix/suffix preserved, zero rebuilds.
+        items.set(vec![1, 2, 4, 5]);
+        assert_eq!(builds.get(), 6);
+        assert_eq!(
+            dom.render_mock(&root),
+            "<li>1</li><li>2</li><li>4</li><li>5</li>"
+        );
+
+        // Clear all.
+        items.set(Vec::new());
+        assert_eq!(dom.render_mock(&root), "");
 
         scope.dispose();
     }

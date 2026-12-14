@@ -21,8 +21,9 @@
 //! ```
 
 use std::any::{Any, TypeId};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, UnsafeCell};
 use std::marker::PhantomData;
+use std::mem::MaybeUninit;
 use std::rc::Rc;
 
 pub mod resource;
@@ -61,7 +62,29 @@ struct CompSlot {
     flags: u8,
     owner_scope: ScopeKey,
     run_scope: ScopeKey,
+    known_sigs: [u64; 4],
     body: Option<Box<dyn FnMut()>>,
+}
+
+impl CompSlot {
+    #[inline(always)]
+    fn has_known_sig(&self, sig_id: u64) -> bool {
+        let k = &self.known_sigs;
+        k[0] == sig_id || k[1] == sig_id || k[2] == sig_id || k[3] == sig_id
+    }
+
+    #[inline(always)]
+    fn record_known_sig(&mut self, sig_id: u64) {
+        if self.has_known_sig(sig_id) {
+            return;
+        }
+        for slot in &mut self.known_sigs {
+            if *slot == 0 {
+                *slot = sig_id;
+                return;
+            }
+        }
+    }
 }
 
 struct ScopeSlot {
@@ -114,9 +137,11 @@ impl CursorQueue {
 
 #[repr(C)]
 struct SignalHeader {
-    single_sub: Cell<CompKey>,
-    #[allow(clippy::box_collection)]
-    many_subs: RefCell<Option<Box<Vec<CompKey>>>>,
+    rt: *const Runtime,
+    sig_id: u64,
+    sub0: Cell<CompKey>,
+    sub1: Cell<CompKey>,
+    many_subs: UnsafeCell<Option<Vec<CompKey>>>,
 }
 
 #[repr(C)]
@@ -131,17 +156,34 @@ unsafe fn drop_signal_box<T>(ptr: *mut SignalHeader) {
     drop(Box::from_raw(ptr as *mut SignalBox<T>));
 }
 
+struct PropGuard<'a>(&'a Runtime);
+
+impl Drop for PropGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.prop_depth.set(self.0.prop_depth.get() - 1);
+        self.0.fast_blocked.set(self.0.fast_blocked.get() - 1);
+    }
+}
+
 struct Runtime {
+    current_comp: Cell<CompKey>,
+    current_scope: Cell<ScopeKey>,
+    ssr_scope: Cell<ScopeKey>,
+    notifying_sig: Cell<u64>,
+    notifying_comp: Cell<CompKey>,
+    next_sig_id: Cell<u64>,
     batch_depth: Cell<u32>,
     prop_depth: Cell<u32>,
     flushing: Cell<bool>,
-    comps: RefCell<Vec<CompSlot>>,
-    free_comps: RefCell<Vec<u32>>,
+    fast_blocked: Cell<u32>,
+    comps: UnsafeCell<Vec<CompSlot>>,
+    free_comps: UnsafeCell<Vec<u32>>,
     scopes: RefCell<Vec<ScopeSlot>>,
     free_scopes: RefCell<Vec<u32>>,
-    effect_queue: RefCell<CursorQueue>,
-    pending_computeds: RefCell<CursorQueue>,
-    pending_effects: RefCell<CursorQueue>,
+    effect_queue: UnsafeCell<CursorQueue>,
+    pending_computeds: UnsafeCell<CursorQueue>,
+    pending_effects: UnsafeCell<CursorQueue>,
     signal_drops: RefCell<Vec<Option<SignalDrop>>>,
     free_signal_drops: RefCell<Vec<usize>>,
 }
@@ -149,19 +191,33 @@ struct Runtime {
 impl Runtime {
     const fn new() -> Self {
         Self {
+            current_comp: Cell::new(NONE_KEY),
+            current_scope: Cell::new(NONE_KEY),
+            ssr_scope: Cell::new(NONE_KEY),
+            notifying_sig: Cell::new(0),
+            notifying_comp: Cell::new(NONE_KEY),
+            next_sig_id: Cell::new(1),
             batch_depth: Cell::new(0),
             prop_depth: Cell::new(0),
             flushing: Cell::new(false),
-            comps: RefCell::new(Vec::new()),
-            free_comps: RefCell::new(Vec::new()),
+            fast_blocked: Cell::new(0),
+            comps: UnsafeCell::new(Vec::new()),
+            free_comps: UnsafeCell::new(Vec::new()),
             scopes: RefCell::new(Vec::new()),
             free_scopes: RefCell::new(Vec::new()),
-            effect_queue: RefCell::new(CursorQueue::new()),
-            pending_computeds: RefCell::new(CursorQueue::new()),
-            pending_effects: RefCell::new(CursorQueue::new()),
+            effect_queue: UnsafeCell::new(CursorQueue::new()),
+            pending_computeds: UnsafeCell::new(CursorQueue::new()),
+            pending_effects: UnsafeCell::new(CursorQueue::new()),
             signal_drops: RefCell::new(Vec::new()),
             free_signal_drops: RefCell::new(Vec::new()),
         }
+    }
+
+    #[inline(always)]
+    fn enter_prop(&self) -> PropGuard<'_> {
+        self.prop_depth.set(self.prop_depth.get() + 1);
+        self.fast_blocked.set(self.fast_blocked.get() + 1);
+        PropGuard(self)
     }
 
     fn alloc_scope(&self) -> ScopeKey {
@@ -262,18 +318,18 @@ impl Runtime {
     }
 
     /// Resolve owner scope for a newly created computation when no explicit
-    /// scope was passed: explicit `CURRENT_SCOPE` (e.g. `scope.run(...)`)
+    /// scope was passed: explicit `current_scope` (e.g. `scope.run(...)`)
     /// takes precedence, else the running computation's per-run scope, else None.
     fn resolve_owner_scope(&self) -> Option<ScopeKey> {
-        let sc = CURRENT_SCOPE.with(|s| s.get());
+        let sc = self.current_scope.get();
         if sc != NONE_KEY {
             return Some(sc);
         }
-        let comp = CURRENT_COMP.with(|c| c.get());
+        let comp = self.current_comp.get();
         if comp != NONE_KEY {
             let (idx, gen) = unpack_key(comp);
-            let existing = {
-                let comps = self.comps.borrow();
+            let existing = unsafe {
+                let comps = &*self.comps.get();
                 comps
                     .get(idx)
                     .filter(|s| s.gen == gen)
@@ -291,14 +347,22 @@ impl Runtime {
                         sc_slot.parent = owner_sc;
                     }
                 }
-                let mut comps = self.comps.borrow_mut();
-                if let Some(slot) = comps.get_mut(idx) {
-                    if slot.gen == gen {
-                        slot.run_scope = new_sc;
-                        return Some(new_sc);
+                let attached = unsafe {
+                    let comps = &mut *self.comps.get();
+                    if let Some(slot) = comps.get_mut(idx) {
+                        if slot.gen == gen {
+                            slot.run_scope = new_sc;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
                     }
+                };
+                if attached {
+                    return Some(new_sc);
                 }
-                drop(comps);
                 self.dispose_scope(new_sc, false);
             }
         }
@@ -314,70 +378,96 @@ impl Runtime {
     ) -> CompKey {
         let flags = (if is_computed { FLAG_IS_COMPUTED } else { 0 })
             | (if scope_owned { FLAG_SCOPE_OWNED } else { 0 });
-        let mut comps = self.comps.borrow_mut();
-        if let Some(idx) = self.free_comps.borrow_mut().pop() {
-            let slot = &mut comps[idx as usize];
-            // Even -> odd active generation; skip 0 if wrapped.
-            let mut next_gen = slot.gen.wrapping_add(1);
-            if next_gen == 0 {
-                next_gen = 1;
+        unsafe {
+            let comps = &mut *self.comps.get();
+            if let Some(idx) = (*self.free_comps.get()).pop() {
+                let slot = &mut comps[idx as usize];
+                // Even -> odd active generation; skip 0 if wrapped.
+                let mut next_gen = slot.gen.wrapping_add(1);
+                if next_gen == 0 {
+                    next_gen = 1;
+                }
+                slot.gen = next_gen;
+                slot.flags = flags;
+                slot.owner_scope = owner_scope;
+                slot.run_scope = NONE_KEY;
+                slot.known_sigs = [0; 4];
+                slot.body = Some(body);
+                pack_key(idx, next_gen)
+            } else {
+                let idx_usize = comps.len();
+                assert!(idx_usize < u32::MAX as usize, "computation arena overflow");
+                let idx = idx_usize as u32;
+                let gen = 1;
+                comps.push(CompSlot {
+                    gen,
+                    flags,
+                    owner_scope,
+                    run_scope: NONE_KEY,
+                    known_sigs: [0; 4],
+                    body: Some(body),
+                });
+                pack_key(idx, gen)
             }
-            slot.gen = next_gen;
-            slot.flags = flags;
-            slot.owner_scope = owner_scope;
-            slot.run_scope = NONE_KEY;
-            slot.body = Some(body);
-            pack_key(idx, next_gen)
-        } else {
-            let idx_usize = comps.len();
-            assert!(idx_usize < u32::MAX as usize, "computation arena overflow");
-            let idx = idx_usize as u32;
-            let gen = 1;
-            comps.push(CompSlot {
-                gen,
-                flags,
-                owner_scope,
-                run_scope: NONE_KEY,
-                body: Some(body),
-            });
-            pack_key(idx, gen)
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn is_alive(&self, key: CompKey) -> bool {
         let (idx, gen) = unpack_key(key);
-        let comps = self.comps.borrow();
-        comps.get(idx).is_some_and(|s| s.gen == gen)
+        unsafe {
+            let comps = &*self.comps.get();
+            comps.get(idx).is_some_and(|s| s.gen == gen)
+        }
     }
 
-    fn run_taken(&self, key: CompKey, old_run_scope: ScopeKey, body: Box<dyn FnMut()>) {
+    fn run_taken(
+        &self,
+        key: CompKey,
+        old_run_scope: ScopeKey,
+        body: Box<dyn FnMut()>,
+        sig_id: u64,
+    ) {
         if old_run_scope != NONE_KEY {
             self.dispose_scope(old_run_scope, false);
         }
-        let prev_current = CURRENT_COMP.with(|c| c.replace(key));
-        let prev_scope = CURRENT_SCOPE.with(|s| s.replace(NONE_KEY));
+        let prev_current = self.current_comp.replace(key);
+        let prev_scope = self.current_scope.replace(NONE_KEY);
+        let prev_sig = self.notifying_sig.replace(sig_id);
+        let prev_comp = self.notifying_comp.replace(key);
         struct RunGuard<'a> {
             rt: &'a Runtime,
             key: CompKey,
             prev_current: CompKey,
             prev_scope: ScopeKey,
+            prev_sig: u64,
+            prev_comp: CompKey,
             body: Option<Box<dyn FnMut()>>,
         }
         impl Drop for RunGuard<'_> {
             fn drop(&mut self) {
-                CURRENT_SCOPE.with(|s| s.set(self.prev_scope));
-                CURRENT_COMP.with(|c| c.set(self.prev_current));
+                self.rt.notifying_comp.set(self.prev_comp);
+                self.rt.notifying_sig.set(self.prev_sig);
+                self.rt.current_scope.set(self.prev_scope);
+                self.rt.current_comp.set(self.prev_current);
                 let (idx, gen) = unpack_key(self.key);
-                let mut comps = self.rt.comps.borrow_mut();
-                let slot = &mut comps[idx];
-                slot.flags &= !FLAG_RUNNING;
-                if slot.gen == gen {
-                    slot.body = self.body.take();
-                } else {
-                    drop(comps);
-                    self.rt.free_comps.borrow_mut().push(idx as u32);
+                let mut dead_body = None;
+                let mut push_free = false;
+                unsafe {
+                    let comps = &mut *self.rt.comps.get();
+                    let slot = &mut comps[idx];
+                    slot.flags &= !FLAG_RUNNING;
+                    if slot.gen == gen {
+                        slot.body = self.body.take();
+                    } else {
+                        dead_body = self.body.take();
+                        push_free = true;
+                    }
                 }
+                if push_free {
+                    unsafe { (*self.rt.free_comps.get()).push(idx as u32) };
+                }
+                drop(dead_body);
             }
         }
         let mut guard = RunGuard {
@@ -385,6 +475,8 @@ impl Runtime {
             key,
             prev_current,
             prev_scope,
+            prev_sig,
+            prev_comp,
             body: Some(body),
         };
         if let Some(ref mut f) = guard.body {
@@ -398,20 +490,22 @@ impl Runtime {
             return;
         }
         let (idx, gen) = unpack_key(key);
-        let (old_run_scope, body) = {
-            let mut comps = self.comps.borrow_mut();
+        let Some((old_run_scope, body)) = (unsafe {
+            let comps = &mut *self.comps.get();
             let slot = &mut comps[idx];
             if slot.gen != gen || (slot.flags & FLAG_RUNNING) != 0 {
-                return;
+                None
+            } else {
+                slot.body.take().map(|body| {
+                    slot.flags |= FLAG_RUNNING;
+                    let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
+                    (old_run_scope, body)
+                })
             }
-            let Some(body) = slot.body.take() else {
-                return;
-            };
-            slot.flags |= FLAG_RUNNING;
-            let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
-            (old_run_scope, body)
+        }) else {
+            return;
         };
-        self.run_taken(key, old_run_scope, body);
+        self.run_taken(key, old_run_scope, body, 0);
     }
 
     fn dispose_comp(&self, key: CompKey) {
@@ -419,36 +513,39 @@ impl Runtime {
             return;
         }
         let (idx, gen) = unpack_key(key);
-        let (old_run_scope, body, was_running) = {
-            let mut comps = self.comps.borrow_mut();
-            let Some(slot) = comps.get_mut(idx) else {
-                return;
-            };
-            if slot.gen != gen {
-                return;
-            }
-            slot.gen = slot.gen.wrapping_add(1);
-            slot.flags &= !(FLAG_IN_EFFECT_QUEUE | FLAG_IN_PENDING_COMP | FLAG_IN_PENDING_EFFECT);
-            let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
-            let body = slot.body.take();
-            let was_running = (slot.flags & FLAG_RUNNING) != 0;
-            (old_run_scope, body, was_running)
+        let Some((old_run_scope, body, was_running)) = (unsafe {
+            let comps = &mut *self.comps.get();
+            comps.get_mut(idx).and_then(|slot| {
+                if slot.gen != gen {
+                    None
+                } else {
+                    slot.gen = slot.gen.wrapping_add(1);
+                    slot.flags &=
+                        !(FLAG_IN_EFFECT_QUEUE | FLAG_IN_PENDING_COMP | FLAG_IN_PENDING_EFFECT);
+                    let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
+                    let body = slot.body.take();
+                    let was_running = (slot.flags & FLAG_RUNNING) != 0;
+                    Some((old_run_scope, body, was_running))
+                }
+            })
+        }) else {
+            return;
         };
         if old_run_scope != NONE_KEY {
             self.dispose_scope(old_run_scope, false);
         }
         drop(body);
         if !was_running {
-            self.free_comps.borrow_mut().push(idx as u32);
+            unsafe { (*self.free_comps.get()).push(idx as u32) };
         }
     }
 
     /// Returns `false` if `key` was stale/disposed.
     #[inline]
-    fn notify_one(&self, key: CompKey) -> bool {
+    fn notify_one(&self, key: CompKey, sig_id: u64) -> bool {
         let (idx, gen) = unpack_key(key);
-        let (old_run_scope, body) = {
-            let mut comps = self.comps.borrow_mut();
+        let action = unsafe {
+            let comps = &mut *self.comps.get();
             let slot = &mut comps[idx];
             if slot.gen != gen {
                 return false;
@@ -457,7 +554,7 @@ impl Runtime {
                 if self.batch_depth.get() > 0 {
                     if (slot.flags & FLAG_IN_PENDING_COMP) == 0 {
                         slot.flags |= FLAG_IN_PENDING_COMP;
-                        self.pending_computeds.borrow_mut().push(key);
+                        (*self.pending_computeds.get()).push(key);
                     }
                     return true;
                 }
@@ -470,7 +567,7 @@ impl Runtime {
                 };
                 slot.flags |= FLAG_RUNNING;
                 let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
-                (old_run_scope, body)
+                Some((old_run_scope, body))
             } else {
                 if (slot.flags & FLAG_RUNNING) != 0 {
                     return true;
@@ -478,14 +575,14 @@ impl Runtime {
                 if self.batch_depth.get() > 0 {
                     if (slot.flags & FLAG_IN_PENDING_EFFECT) == 0 {
                         slot.flags |= FLAG_IN_PENDING_EFFECT;
-                        self.pending_effects.borrow_mut().push(key);
+                        (*self.pending_effects.get()).push(key);
                     }
                     return true;
                 }
                 if self.prop_depth.get() > 0 || self.flushing.get() {
                     if (slot.flags & FLAG_IN_EFFECT_QUEUE) == 0 {
                         slot.flags |= FLAG_IN_EFFECT_QUEUE;
-                        self.effect_queue.borrow_mut().push(key);
+                        (*self.effect_queue.get()).push(key);
                     }
                     return true;
                 }
@@ -494,34 +591,35 @@ impl Runtime {
                 };
                 slot.flags |= FLAG_RUNNING;
                 let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
-                (old_run_scope, body)
+                Some((old_run_scope, body))
             }
         };
-        self.run_taken(key, old_run_scope, body);
+        if let Some((old_run_scope, body)) = action {
+            self.run_taken(key, old_run_scope, body, sig_id);
+        }
         true
     }
 
     fn drain_effects(&self) {
-        loop {
-            let Some(key) = self.effect_queue.borrow_mut().pop() else {
-                break;
-            };
+        while let Some(key) = unsafe { (*self.effect_queue.get()).pop() } {
             let (idx, gen) = unpack_key(key);
-            let (old_run_scope, body) = {
-                let mut comps = self.comps.borrow_mut();
+            let Some((old_run_scope, body)) = (unsafe {
+                let comps = &mut *self.comps.get();
                 let slot = &mut comps[idx];
                 slot.flags &= !FLAG_IN_EFFECT_QUEUE;
                 if slot.gen != gen || (slot.flags & FLAG_RUNNING) != 0 {
-                    continue;
+                    None
+                } else if let Some(body) = slot.body.take() {
+                    slot.flags |= FLAG_RUNNING;
+                    let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
+                    Some((old_run_scope, body))
+                } else {
+                    None
                 }
-                let Some(body) = slot.body.take() else {
-                    continue;
-                };
-                slot.flags |= FLAG_RUNNING;
-                let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
-                (old_run_scope, body)
+            }) else {
+                continue;
             };
-            self.run_taken(key, old_run_scope, body);
+            self.run_taken(key, old_run_scope, body, 0);
         }
     }
 
@@ -533,9 +631,11 @@ impl Runtime {
         impl Drop for FlushGuard<'_> {
             fn drop(&mut self) {
                 self.0.flushing.set(false);
+                self.0.fast_blocked.set(self.0.fast_blocked.get() - 1);
             }
         }
         self.flushing.set(true);
+        self.fast_blocked.set(self.fast_blocked.get() + 1);
         let _guard = FlushGuard(self);
         self.drain_effects();
     }
@@ -544,197 +644,443 @@ impl Runtime {
         struct RestoreFlushing<'a>(&'a Runtime, bool);
         impl Drop for RestoreFlushing<'_> {
             fn drop(&mut self) {
-                self.0.flushing.set(self.1);
+                if !self.1 {
+                    self.0.flushing.set(false);
+                    self.0.fast_blocked.set(self.0.fast_blocked.get() - 1);
+                }
             }
         }
         let was_flushing = self.flushing.replace(true);
+        if !was_flushing {
+            self.fast_blocked.set(self.fast_blocked.get() + 1);
+        }
         let _guard = RestoreFlushing(self, was_flushing);
 
-        loop {
-            let Some(key) = self.pending_computeds.borrow_mut().pop() else {
-                break;
-            };
+        while let Some(key) = unsafe { (*self.pending_computeds.get()).pop() } {
             let (idx, gen) = unpack_key(key);
-            let (old_run_scope, body) = {
-                let mut comps = self.comps.borrow_mut();
+            let Some((old_run_scope, body)) = (unsafe {
+                let comps = &mut *self.comps.get();
                 let slot = &mut comps[idx];
                 if slot.gen != gen || (slot.flags & FLAG_IN_PENDING_COMP) == 0 {
-                    continue;
+                    None
+                } else {
+                    slot.flags &= !FLAG_IN_PENDING_COMP;
+                    if (slot.flags & FLAG_RUNNING) != 0 {
+                        None
+                    } else if let Some(body) = slot.body.take() {
+                        slot.flags |= FLAG_RUNNING;
+                        let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
+                        Some((old_run_scope, body))
+                    } else {
+                        None
+                    }
                 }
-                slot.flags &= !FLAG_IN_PENDING_COMP;
-                if (slot.flags & FLAG_RUNNING) != 0 {
-                    continue;
-                }
-                let Some(body) = slot.body.take() else {
+            }) else {
+                continue;
+            };
+            self.run_taken(key, old_run_scope, body, 0);
+        }
+
+        if !was_flushing && self.prop_depth.get() == 0 {
+            while let Some(key) = unsafe { (*self.pending_effects.get()).pop() } {
+                let (idx, gen) = unpack_key(key);
+                let Some((old_run_scope, body)) = (unsafe {
+                    let comps = &mut *self.comps.get();
+                    let slot = &mut comps[idx];
+                    slot.flags &= !FLAG_IN_PENDING_EFFECT;
+                    if slot.gen != gen || (slot.flags & (FLAG_IN_EFFECT_QUEUE | FLAG_RUNNING)) != 0
+                    {
+                        None
+                    } else if let Some(body) = slot.body.take() {
+                        slot.flags |= FLAG_RUNNING;
+                        let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
+                        Some((old_run_scope, body))
+                    } else {
+                        None
+                    }
+                }) else {
                     continue;
                 };
+                self.run_taken(key, old_run_scope, body, 0);
+            }
+            if unsafe { !(*self.effect_queue.get()).is_empty() } {
+                self.drain_effects();
+            }
+        } else {
+            while let Some(key) = unsafe { (*self.pending_effects.get()).pop() } {
+                let (idx, gen) = unpack_key(key);
+                unsafe {
+                    let comps = &mut *self.comps.get();
+                    let slot = &mut comps[idx];
+                    slot.flags &= !FLAG_IN_PENDING_EFFECT;
+                    if slot.gen != gen {
+                        continue;
+                    }
+                    if (slot.flags & (FLAG_IN_EFFECT_QUEUE | FLAG_RUNNING)) == 0 {
+                        slot.flags |= FLAG_IN_EFFECT_QUEUE;
+                        (*self.effect_queue.get()).push(key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns: 0 = dead/stale, 1 = ran or already running, 2 = is Computed (use general path).
+    #[inline(always)]
+    fn run_leaf_fast(&self, key: CompKey) -> u8 {
+        let (idx, gen) = unpack_key(key);
+        let Some((old_run_scope, body)) = (unsafe {
+            let comps = &mut *self.comps.get();
+            let slot = &mut comps[idx];
+            if slot.gen != gen {
+                return 0;
+            }
+            if (slot.flags & FLAG_IS_COMPUTED) != 0 {
+                return 2;
+            }
+            if (slot.flags & FLAG_RUNNING) != 0 {
+                return 1;
+            }
+            slot.body.take().map(|body| {
                 slot.flags |= FLAG_RUNNING;
                 let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
                 (old_run_scope, body)
-            };
-            self.run_taken(key, old_run_scope, body);
+            })
+        }) else {
+            return 1;
+        };
+
+        if old_run_scope != NONE_KEY {
+            self.dispose_scope(old_run_scope, false);
         }
 
-        loop {
-            let Some(key) = self.pending_effects.borrow_mut().pop() else {
-                break;
-            };
-            let (idx, gen) = unpack_key(key);
-            let mut comps = self.comps.borrow_mut();
+        struct LeafFastGuard<'a> {
+            rt: &'a Runtime,
+            key: CompKey,
+            prev_current: CompKey,
+            prev_scope: ScopeKey,
+            body: Option<Box<dyn FnMut()>>,
+        }
+        impl Drop for LeafFastGuard<'_> {
+            fn drop(&mut self) {
+                self.rt.current_scope.set(self.prev_scope);
+                self.rt.current_comp.set(self.prev_current);
+                let (idx, gen) = unpack_key(self.key);
+                let mut dead_body = None;
+                let mut push_free = false;
+                unsafe {
+                    let comps = &mut *self.rt.comps.get();
+                    let slot = &mut comps[idx];
+                    slot.flags &= !FLAG_RUNNING;
+                    if slot.gen == gen {
+                        slot.body = self.body.take();
+                    } else {
+                        dead_body = self.body.take();
+                        push_free = true;
+                    }
+                }
+                if push_free {
+                    unsafe { (*self.rt.free_comps.get()).push(idx as u32) };
+                }
+                drop(dead_body);
+                self.rt.flushing.set(false);
+                self.rt.fast_blocked.set(self.rt.fast_blocked.get() - 1);
+            }
+        }
+
+        self.flushing.set(true);
+        self.fast_blocked.set(self.fast_blocked.get() + 1);
+        let prev_current = self.current_comp.replace(key);
+        let prev_scope = self.current_scope.replace(NONE_KEY);
+        let mut guard = LeafFastGuard {
+            rt: self,
+            key,
+            prev_current,
+            prev_scope,
+            body: Some(body),
+        };
+        if let Some(ref mut f) = guard.body {
+            f();
+        }
+        self.current_scope.set(guard.prev_scope);
+        self.current_comp.set(guard.prev_current);
+        let body = guard.body.take();
+        std::mem::forget(guard);
+        let mut dead_body = None;
+        let mut push_free = false;
+        unsafe {
+            let comps = &mut *self.comps.get();
             let slot = &mut comps[idx];
-            slot.flags &= !FLAG_IN_PENDING_EFFECT;
-            if slot.gen != gen {
-                continue;
-            }
-            if (slot.flags & (FLAG_IN_EFFECT_QUEUE | FLAG_RUNNING)) == 0 {
-                slot.flags |= FLAG_IN_EFFECT_QUEUE;
-                self.effect_queue.borrow_mut().push(key);
+            slot.flags &= !FLAG_RUNNING;
+            if slot.gen == gen {
+                slot.body = body;
+            } else {
+                dead_body = body;
+                push_free = true;
             }
         }
+        if push_free {
+            unsafe { (*self.free_comps.get()).push(idx as u32) };
+        }
+        drop(dead_body);
+        if unsafe { !(*self.effect_queue.get()).is_empty() } {
+            self.drain_effects();
+        }
+        self.flushing.set(false);
+        self.fast_blocked.set(self.fast_blocked.get() - 1);
+        1
+    }
 
-        drop(_guard);
-        if !was_flushing && self.prop_depth.get() == 0 {
+    #[inline(always)]
+    fn notify_signal(&self, header: &SignalHeader, sub0: CompKey) {
+        if sub0 != SPILLED_KEY {
+            let sub1 = header.sub1.get();
+            if sub1 == NONE_KEY {
+                if self.fast_blocked.get() == 0 {
+                    match self.run_leaf_fast(sub0) {
+                        0 => {
+                            header.sub0.set(NONE_KEY);
+                            return;
+                        }
+                        1 => return,
+                        _ => {}
+                    }
+                } else if self.batch_depth.get() > 0 {
+                    let (idx, gen) = unpack_key(sub0);
+                    unsafe {
+                        let comps = &mut *self.comps.get();
+                        let slot = &mut comps[idx];
+                        if slot.gen != gen {
+                            header.sub0.set(NONE_KEY);
+                            return;
+                        }
+                        if (slot.flags & FLAG_IS_COMPUTED) != 0 {
+                            if (slot.flags & FLAG_IN_PENDING_COMP) == 0 {
+                                slot.flags |= FLAG_IN_PENDING_COMP;
+                                (*self.pending_computeds.get()).push(sub0);
+                            }
+                        } else if (slot.flags & (FLAG_RUNNING | FLAG_IN_PENDING_EFFECT)) == 0 {
+                            slot.flags |= FLAG_IN_PENDING_EFFECT;
+                            (*self.pending_effects.get()).push(sub0);
+                        }
+                    }
+                    return;
+                }
+
+                let _prop = self.enter_prop();
+                let alive = self.notify_one(sub0, header.sig_id);
+                if !alive && header.sub0.get() == sub0 {
+                    header.sub0.set(NONE_KEY);
+                }
+                drop(_prop);
+                if self.fast_blocked.get() == 0 {
+                    self.flush_effects();
+                }
+                return;
+            }
+
+            self.notify_two(header, sub0, sub1);
+            return;
+        }
+
+        self.notify_spilled(header);
+    }
+
+    #[inline(never)]
+    fn notify_two(&self, header: &SignalHeader, sub0: CompKey, sub1: CompKey) {
+        {
+            let _prop = self.enter_prop();
+            let alive0 = self.notify_one(sub0, header.sig_id);
+            let alive1 = self.notify_one(sub1, header.sig_id);
+            if (!alive0 || !alive1) && header.sub0.get() != SPILLED_KEY {
+                match (alive0, alive1) {
+                    (true, true) => {}
+                    (true, false) => header.sub1.set(NONE_KEY),
+                    (false, true) => {
+                        header.sub0.set(sub1);
+                        header.sub1.set(NONE_KEY);
+                    }
+                    (false, false) => {
+                        header.sub0.set(NONE_KEY);
+                        header.sub1.set(NONE_KEY);
+                    }
+                }
+            }
+        }
+        if self.fast_blocked.get() == 0 {
             self.flush_effects();
         }
     }
 
-    fn notify_signal(&self, header: &SignalHeader, sub: CompKey) {
-        if sub != SPILLED_KEY {
-            // Ultra-fast path: single leaf effect at top level outside batch/flush.
-            if self.batch_depth.get() == 0 && self.prop_depth.get() == 0 && !self.flushing.get() {
-                let (idx, gen) = unpack_key(sub);
-                let mut comps = self.comps.borrow_mut();
-                let slot = &mut comps[idx];
-                if slot.gen != gen {
-                    header.single_sub.set(NONE_KEY);
-                    return;
-                }
-                if (slot.flags & FLAG_RUNNING) != 0 {
-                    return;
-                }
-                if (slot.flags & FLAG_IS_COMPUTED) == 0 {
-                    let Some(body) = slot.body.take() else {
-                        return;
-                    };
-                    slot.flags |= FLAG_RUNNING;
-                    let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
-                    drop(comps);
+    #[inline(never)]
+    fn notify_spilled(&self, header: &SignalHeader) {
+        const STACK_CAP: usize = 128;
+        let mut stack_buf: [MaybeUninit<CompKey>; STACK_CAP] =
+            [const { MaybeUninit::uninit() }; STACK_CAP];
+        let mut heap_buf: Option<Vec<CompKey>> = None;
+        let len = unsafe {
+            let opt = &*header.many_subs.get();
+            let Some(subs) = opt.as_ref() else {
+                header.sub0.set(NONE_KEY);
+                header.sub1.set(NONE_KEY);
+                return;
+            };
+            let len = subs.len();
+            if len <= STACK_CAP {
+                std::ptr::copy_nonoverlapping(
+                    subs.as_ptr(),
+                    stack_buf.as_mut_ptr() as *mut CompKey,
+                    len,
+                );
+            } else {
+                heap_buf = Some(subs.clone());
+            }
+            len
+        };
+        let slice: &[CompKey] = match heap_buf.as_deref() {
+            Some(v) => v,
+            None => unsafe {
+                std::slice::from_raw_parts(stack_buf.as_ptr() as *const CompKey, len)
+            },
+        };
 
-                    if old_run_scope != NONE_KEY {
-                        self.dispose_scope(old_run_scope, false);
+        // Direct leaf-effect loop when top-level and no Computed subscribers.
+        if self.fast_blocked.get() == 0 {
+            let (any_computed, any_dead) = unsafe {
+                let comps = &*self.comps.get();
+                let mut has_comp = false;
+                let mut has_dead = false;
+                for &k in slice {
+                    let (idx, gen) = unpack_key(k);
+                    let slot = &comps[idx];
+                    if slot.gen != gen {
+                        has_dead = true;
+                    } else if (slot.flags & FLAG_IS_COMPUTED) != 0 {
+                        has_comp = true;
+                        break;
                     }
+                }
+                (has_comp, has_dead)
+            };
 
-                    struct LeafFastGuard<'a> {
-                        rt: &'a Runtime,
-                        key: CompKey,
-                        prev_current: CompKey,
-                        prev_scope: ScopeKey,
-                        body: Option<Box<dyn FnMut()>>,
+            if !any_computed {
+                struct DirectFlushGuard<'a> {
+                    rt: &'a Runtime,
+                    prev_current: CompKey,
+                    prev_scope: ScopeKey,
+                    prev_sig: u64,
+                    prev_comp: CompKey,
+                }
+                impl Drop for DirectFlushGuard<'_> {
+                    fn drop(&mut self) {
+                        self.rt.notifying_comp.set(self.prev_comp);
+                        self.rt.notifying_sig.set(self.prev_sig);
+                        self.rt.current_scope.set(self.prev_scope);
+                        self.rt.current_comp.set(self.prev_current);
+                        self.rt.flushing.set(false);
+                        self.rt.fast_blocked.set(self.rt.fast_blocked.get() - 1);
                     }
-                    impl Drop for LeafFastGuard<'_> {
-                        fn drop(&mut self) {
-                            CURRENT_SCOPE.with(|s| s.set(self.prev_scope));
-                            CURRENT_COMP.with(|c| c.set(self.prev_current));
-                            let (idx, gen) = unpack_key(self.key);
-                            let mut comps = self.rt.comps.borrow_mut();
+                }
+                struct BodyGuard<'a> {
+                    rt: &'a Runtime,
+                    key: CompKey,
+                    body: Option<Box<dyn FnMut()>>,
+                }
+                impl Drop for BodyGuard<'_> {
+                    fn drop(&mut self) {
+                        let (idx, gen) = unpack_key(self.key);
+                        let mut dead_body = None;
+                        let mut push_free = false;
+                        unsafe {
+                            let comps = &mut *self.rt.comps.get();
                             let slot = &mut comps[idx];
                             slot.flags &= !FLAG_RUNNING;
                             if slot.gen == gen {
                                 slot.body = self.body.take();
                             } else {
-                                drop(comps);
-                                self.rt.free_comps.borrow_mut().push(idx as u32);
+                                dead_body = self.body.take();
+                                push_free = true;
                             }
-                            self.rt.flushing.set(false);
                         }
+                        if push_free {
+                            unsafe { (*self.rt.free_comps.get()).push(idx as u32) };
+                        }
+                        drop(dead_body);
                     }
+                }
+                self.flushing.set(true);
+                self.fast_blocked.set(self.fast_blocked.get() + 1);
+                let prev_current = self.current_comp.get();
+                let prev_scope = self.current_scope.replace(NONE_KEY);
+                let prev_sig = self.notifying_sig.replace(header.sig_id);
+                let prev_comp = self.notifying_comp.get();
+                let _fg = DirectFlushGuard {
+                    rt: self,
+                    prev_current,
+                    prev_scope,
+                    prev_sig,
+                    prev_comp,
+                };
 
-                    self.flushing.set(true);
-                    let prev_current = CURRENT_COMP.with(|c| c.replace(sub));
-                    let prev_scope = CURRENT_SCOPE.with(|s| s.replace(NONE_KEY));
-                    let mut guard = LeafFastGuard {
+                for &k in slice {
+                    let (idx, gen) = unpack_key(k);
+                    let Some((old_run_scope, body)) = (unsafe {
+                        let comps = &mut *self.comps.get();
+                        let slot = &mut comps[idx];
+                        if slot.gen != gen || (slot.flags & FLAG_RUNNING) != 0 {
+                            None
+                        } else if let Some(body) = slot.body.take() {
+                            slot.flags |= FLAG_RUNNING;
+                            let old_run_scope = std::mem::replace(&mut slot.run_scope, NONE_KEY);
+                            Some((old_run_scope, body))
+                        } else {
+                            None
+                        }
+                    }) else {
+                        continue;
+                    };
+                    if old_run_scope != NONE_KEY {
+                        self.dispose_scope(old_run_scope, false);
+                    }
+                    self.current_comp.set(k);
+                    self.notifying_comp.set(k);
+                    let mut bg = BodyGuard {
                         rt: self,
-                        key: sub,
-                        prev_current,
-                        prev_scope,
+                        key: k,
                         body: Some(body),
                     };
-                    if let Some(ref mut f) = guard.body {
+                    if let Some(ref mut f) = bg.body {
                         f();
                     }
-                    CURRENT_SCOPE.with(|s| s.set(guard.prev_scope));
-                    CURRENT_COMP.with(|c| c.set(guard.prev_current));
-                    let body = guard.body.take();
-                    std::mem::forget(guard);
-                    {
-                        let mut comps = self.comps.borrow_mut();
-                        let slot = &mut comps[idx];
-                        slot.flags &= !FLAG_RUNNING;
-                        if slot.gen == gen {
-                            slot.body = body;
-                        } else {
-                            drop(comps);
-                            drop(body);
-                            self.free_comps.borrow_mut().push(idx as u32);
-                        }
-                    }
-                    if !self.effect_queue.borrow().is_empty() {
-                        self.drain_effects();
-                    }
-                    self.flushing.set(false);
-                    return;
+                    drop(bg);
                 }
-            }
 
-            self.prop_depth.set(self.prop_depth.get() + 1);
-            let alive = self.notify_one(sub);
-            if !alive {
-                header.single_sub.set(NONE_KEY);
+                if unsafe { !(*self.effect_queue.get()).is_empty() } {
+                    self.notifying_comp.set(prev_comp);
+                    self.notifying_sig.set(prev_sig);
+                    self.current_comp.set(prev_current);
+                    self.drain_effects();
+                }
+                drop(_fg);
+                if any_dead {
+                    self.prune_many_subs(header);
+                }
+                return;
             }
-            let depth = self.prop_depth.get() - 1;
-            self.prop_depth.set(depth);
-            if depth == 0 && self.batch_depth.get() == 0 && !self.flushing.get() {
-                self.flush_effects();
-            }
-            return;
         }
 
-        // Multiple subscribers: stack-copy up to 128 keys without heap allocation.
-        const STACK_CAP: usize = 128;
-        let mut stack_buf = [NONE_KEY; STACK_CAP];
-        let mut heap_buf: Option<Vec<CompKey>> = None;
-        let len = {
-            let opt = header.many_subs.borrow();
-            let Some(subs) = opt.as_ref() else {
-                header.single_sub.set(NONE_KEY);
-                return;
-            };
-            let len = subs.len();
-            if len <= STACK_CAP {
-                stack_buf[..len].copy_from_slice(subs);
-            } else {
-                heap_buf = Some((**subs).clone());
-            }
-            len
-        };
-
-        let prop_depth = self.prop_depth.get() + 1;
-        self.prop_depth.set(prop_depth);
+        let prop_guard = self.enter_prop();
         let batch_depth = self.batch_depth.get();
         let mut any_dead = false;
-        let slice: &[CompKey] = match heap_buf.as_deref() {
-            Some(v) => v,
-            None => &stack_buf[..len],
-        };
-
-        let mut computeds_buf = [NONE_KEY; 32];
+        let mut computeds_buf: [MaybeUninit<CompKey>; 32] = [const { MaybeUninit::uninit() }; 32];
         let mut computeds_len = 0usize;
         let mut computeds_heap: Option<Vec<CompKey>> = None;
-        {
-            let mut comps = self.comps.borrow_mut();
+
+        unsafe {
+            let comps = &mut *self.comps.get();
             if batch_depth > 0 {
-                let mut pc = self.pending_computeds.borrow_mut();
-                let mut pe = self.pending_effects.borrow_mut();
+                let pc = &mut *self.pending_computeds.get();
+                let pe = &mut *self.pending_effects.get();
                 for &k in slice {
                     let (idx, gen) = unpack_key(k);
                     let slot = &mut comps[idx];
@@ -753,7 +1099,7 @@ impl Runtime {
                     }
                 }
             } else {
-                let mut eq = self.effect_queue.borrow_mut();
+                let eq = &mut *self.effect_queue.get();
                 for &k in slice {
                     let (idx, gen) = unpack_key(k);
                     let slot = &mut comps[idx];
@@ -767,11 +1113,15 @@ impl Runtime {
                             if let Some(ref mut v) = computeds_heap {
                                 v.push(k);
                             } else if computeds_len < 32 {
-                                computeds_buf[computeds_len] = k;
+                                computeds_buf[computeds_len].write(k);
                                 computeds_len += 1;
                             } else {
                                 let mut v = Vec::with_capacity(48);
-                                v.extend_from_slice(&computeds_buf);
+                                let cur_slice = std::slice::from_raw_parts(
+                                    computeds_buf.as_ptr() as *const CompKey,
+                                    32,
+                                );
+                                v.extend_from_slice(cur_slice);
                                 v.push(k);
                                 computeds_heap = Some(v);
                             }
@@ -786,16 +1136,32 @@ impl Runtime {
 
         let comp_slice: &[CompKey] = match computeds_heap.as_deref() {
             Some(v) => v,
-            None => &computeds_buf[..computeds_len],
+            None => unsafe {
+                std::slice::from_raw_parts(computeds_buf.as_ptr() as *const CompKey, computeds_len)
+            },
         };
         for &k in comp_slice {
             self.run_comp(k);
         }
 
         if any_dead {
-            let mut opt = header.many_subs.borrow_mut();
+            self.prune_many_subs(header);
+        }
+        drop(prop_guard);
+        if self.fast_blocked.get() == 0 {
+            self.flush_effects();
+        }
+    }
+
+    #[cold]
+    fn prune_many_subs(&self, header: &SignalHeader) {
+        if header.sub0.get() != SPILLED_KEY {
+            return;
+        }
+        unsafe {
+            let opt = &mut *header.many_subs.get();
             if let Some(subs) = opt.as_mut() {
-                let comps = self.comps.borrow();
+                let comps = &*self.comps.get();
                 subs.retain(|&k| {
                     let (idx, gen) = unpack_key(k);
                     comps.get(idx).is_some_and(|s| s.gen == gen)
@@ -803,21 +1169,25 @@ impl Runtime {
                 match subs.len() {
                     0 => {
                         *opt = None;
-                        header.single_sub.set(NONE_KEY);
+                        header.sub0.set(NONE_KEY);
+                        header.sub1.set(NONE_KEY);
                     }
                     1 => {
                         let only = subs[0];
                         *opt = None;
-                        header.single_sub.set(only);
+                        header.sub0.set(only);
+                        header.sub1.set(NONE_KEY);
+                    }
+                    2 => {
+                        let s0 = subs[0];
+                        let s1 = subs[1];
+                        *opt = None;
+                        header.sub0.set(s0);
+                        header.sub1.set(s1);
                     }
                     _ => {}
                 }
             }
-        }
-        let depth = self.prop_depth.get() - 1;
-        self.prop_depth.set(depth);
-        if depth == 0 && self.batch_depth.get() == 0 && !self.flushing.get() {
-            self.flush_effects();
         }
     }
 }
@@ -830,7 +1200,7 @@ impl Drop for Runtime {
                 cb();
             }
         }
-        let comps = std::mem::take(&mut *self.comps.borrow_mut());
+        let comps = std::mem::take(self.comps.get_mut());
         for mut slot in comps {
             drop(slot.body.take());
         }
@@ -842,37 +1212,72 @@ impl Drop for Runtime {
 }
 
 thread_local! {
-    static CURRENT_COMP: Cell<CompKey> = const { Cell::new(NONE_KEY) };
-    static CURRENT_SCOPE: Cell<ScopeKey> = const { Cell::new(NONE_KEY) };
-    static SSR_SCOPE: Cell<ScopeKey> = const { Cell::new(NONE_KEY) };
     static RT: Runtime = const { Runtime::new() };
 }
 
 #[cold]
-fn subscribe_slow(header: &SignalHeader, cur: CompKey) {
-    let single = header.single_sub.get();
-    if single == NONE_KEY {
-        header.single_sub.set(cur);
+fn subscribe_slow(header: &SignalHeader, rt: &Runtime, cur: CompKey) {
+    let sub0 = header.sub0.get();
+    if sub0 == NONE_KEY {
+        header.sub0.set(cur);
         return;
     }
-    if single != SPILLED_KEY {
-        let alive = RT.with(|rt| rt.is_alive(single));
-        if !alive {
-            header.single_sub.set(cur);
+    if sub0 != SPILLED_KEY {
+        let sub1 = header.sub1.get();
+        if sub1 == NONE_KEY {
+            if !rt.is_alive(sub0) {
+                header.sub0.set(cur);
+            } else {
+                header.sub1.set(cur);
+            }
             return;
         }
-        *header.many_subs.borrow_mut() = Some(Box::new(vec![single, cur]));
-        header.single_sub.set(SPILLED_KEY);
+        if !rt.is_alive(sub0) {
+            header.sub0.set(sub1);
+            header.sub1.set(cur);
+            return;
+        }
+        if !rt.is_alive(sub1) {
+            header.sub1.set(cur);
+            return;
+        }
+        unsafe {
+            *header.many_subs.get() = Some(vec![sub0, sub1, cur]);
+        }
+        header.sub0.set(SPILLED_KEY);
+        header.sub1.set(NONE_KEY);
+        let (c_idx, c_gen) = unpack_key(cur);
+        unsafe {
+            let comps = &mut *rt.comps.get();
+            if let Some(slot) = comps.get_mut(c_idx) {
+                if slot.gen == c_gen {
+                    slot.record_known_sig(header.sig_id);
+                }
+            }
+        }
         return;
     }
 
-    let mut opt = header.many_subs.borrow_mut();
-    let vec = opt.as_mut().expect("spilled signal without subscriber vec");
-    if vec.last() == Some(&cur) || vec.contains(&cur) {
-        return;
-    }
-    RT.with(|rt| {
-        let comps = rt.comps.borrow();
+    let (c_idx, c_gen) = unpack_key(cur);
+    unsafe {
+        let comps = &*rt.comps.get();
+        if let Some(slot) = comps.get(c_idx) {
+            if slot.gen == c_gen && slot.has_known_sig(header.sig_id) {
+                return;
+            }
+        }
+        let opt = &mut *header.many_subs.get();
+        let vec = opt.as_mut().expect("spilled signal without subscriber vec");
+        if vec.last() == Some(&cur) || vec.contains(&cur) {
+            let comps = &mut *rt.comps.get();
+            if let Some(slot) = comps.get_mut(c_idx) {
+                if slot.gen == c_gen {
+                    slot.record_known_sig(header.sig_id);
+                }
+            }
+            return;
+        }
+        let comps = &mut *rt.comps.get();
         let pos = vec.iter().position(|&k| {
             let (idx, gen) = unpack_key(k);
             !comps.get(idx).is_some_and(|s| s.gen == gen)
@@ -882,7 +1287,12 @@ fn subscribe_slow(header: &SignalHeader, cur: CompKey) {
         } else {
             vec.push(cur);
         }
-    });
+        if let Some(slot) = comps.get_mut(c_idx) {
+            if slot.gen == c_gen {
+                slot.record_known_sig(header.sig_id);
+            }
+        }
+    }
 }
 
 /// Hierarchical owner for effects, computeds, and cleanup callbacks.
@@ -923,7 +1333,20 @@ impl Scope {
             }
             if let Some(slot) = scopes.get_mut(idx) {
                 if slot.gen == gen {
-                    slot.children.push(child_key);
+                    if slot.children.len() == slot.children.capacity() && slot.children.len() >= 16
+                    {
+                        let mut existing = std::mem::take(&mut slot.children);
+                        existing.retain(|&c| {
+                            let (ci, cg) = unpack_key(c);
+                            scopes.get(ci).is_some_and(|s| s.gen == cg)
+                        });
+                        if let Some(slot) = scopes.get_mut(idx) {
+                            slot.children = existing;
+                        }
+                    }
+                    if let Some(slot) = scopes.get_mut(idx) {
+                        slot.children.push(child_key);
+                    }
                 }
             }
             Self { key: child_key }
@@ -935,10 +1358,10 @@ impl Scope {
         struct RestoreScope(ScopeKey);
         impl Drop for RestoreScope {
             fn drop(&mut self) {
-                let _ = CURRENT_SCOPE.try_with(|s| s.set(self.0));
+                let _ = RT.try_with(|rt| rt.current_scope.set(self.0));
             }
         }
-        let prev = CURRENT_SCOPE.with(|s| s.replace(self.key));
+        let prev = RT.with(|rt| rt.current_scope.replace(self.key));
         let _guard = RestoreScope(prev);
         f()
     }
@@ -1031,37 +1454,34 @@ impl Scope {
 /// Return the active [`Scope`] if currently inside `scope.run(...)`, or the
 /// owning scope of the currently executing effect/computed, if any.
 pub fn current_scope() -> Option<Scope> {
-    let sc = CURRENT_SCOPE.with(|s| s.get());
-    if sc != NONE_KEY {
-        return RT
-            .try_with(|rt| rt.is_scope_alive(sc).then_some(Scope { key: sc }))
-            .ok()
-            .flatten();
-    }
-    let comp = CURRENT_COMP.with(|c| c.get());
-    if comp != NONE_KEY {
-        return RT
-            .try_with(|rt| {
-                let (idx, gen) = unpack_key(comp);
-                let owner = rt
-                    .comps
-                    .borrow()
+    RT.try_with(|rt| {
+        let sc = rt.current_scope.get();
+        if sc != NONE_KEY {
+            return rt.is_scope_alive(sc).then_some(Scope { key: sc });
+        }
+        let comp = rt.current_comp.get();
+        if comp != NONE_KEY {
+            let (idx, gen) = unpack_key(comp);
+            let owner = unsafe {
+                let comps = &*rt.comps.get();
+                comps
                     .get(idx)
                     .filter(|s| s.gen == gen)
                     .map(|s| s.owner_scope)
-                    .unwrap_or(NONE_KEY);
-                (owner != NONE_KEY && rt.is_scope_alive(owner)).then_some(Scope { key: owner })
-            })
-            .ok()
-            .flatten();
-    }
-    None
+                    .unwrap_or(NONE_KEY)
+            };
+            return (owner != NONE_KEY && rt.is_scope_alive(owner)).then_some(Scope { key: owner });
+        }
+        None
+    })
+    .ok()
+    .flatten()
 }
 
 /// Provide a typed context value in the currently active [`Scope`].
 /// No-op if called outside any active `Scope`.
 pub fn provide_context<T: 'static>(val: T) {
-    let sc = CURRENT_SCOPE.with(|s| s.get());
+    let sc = RT.with(|rt| rt.current_scope.get());
     if sc != NONE_KEY {
         Scope { key: sc }.provide_context(val);
     }
@@ -1084,11 +1504,11 @@ pub fn with_ssr_scope<R>(f: impl FnOnce() -> R) -> R {
     }
     impl Drop for SsrGuard {
         fn drop(&mut self) {
-            let _ = SSR_SCOPE.try_with(|s| s.set(self.prev_ssr));
+            let _ = RT.try_with(|rt| rt.ssr_scope.set(self.prev_ssr));
             self.scope.dispose_all();
         }
     }
-    let prev_ssr = SSR_SCOPE.with(|s| s.replace(scope.key));
+    let prev_ssr = RT.with(|rt| rt.ssr_scope.replace(scope.key));
     let _guard = SsrGuard { scope, prev_ssr };
     scope.run(f)
 }
@@ -1104,13 +1524,17 @@ pub fn batch(f: impl FnOnce()) {
                 let d = rt.batch_depth.get();
                 let next = d.saturating_sub(1);
                 rt.batch_depth.set(next);
+                rt.fast_blocked.set(rt.fast_blocked.get().saturating_sub(1));
                 if next == 0 {
                     rt.flush_batch();
                 }
             });
         }
     }
-    RT.with(|rt| rt.batch_depth.set(rt.batch_depth.get() + 1));
+    RT.with(|rt| {
+        rt.batch_depth.set(rt.batch_depth.get() + 1);
+        rt.fast_blocked.set(rt.fast_blocked.get() + 1);
+    });
     let _guard = BatchGuard;
     f();
 }
@@ -1121,10 +1545,10 @@ pub fn untrack<R>(f: impl FnOnce() -> R) -> R {
     struct RestoreCurrent(CompKey);
     impl Drop for RestoreCurrent {
         fn drop(&mut self) {
-            let _ = CURRENT_COMP.try_with(|c| c.set(self.0));
+            let _ = RT.try_with(|rt| rt.current_comp.set(self.0));
         }
     }
-    let prev = CURRENT_COMP.with(|c| c.replace(NONE_KEY));
+    let prev = RT.with(|rt| rt.current_comp.replace(NONE_KEY));
     let _guard = RestoreCurrent(prev);
     f()
 }
@@ -1149,18 +1573,24 @@ impl<T> Signal<T> {
     #[inline(always)]
     fn subscribe_current(&self) {
         let sb = unsafe { &*self.ptr };
-        let cur = CURRENT_COMP.with(|c| c.get());
-        if cur != NONE_KEY && sb.header.single_sub.get() != cur {
-            subscribe_slow(&sb.header, cur);
+        let rt = unsafe { &*sb.header.rt };
+        let cur = rt.current_comp.get();
+        if cur != NONE_KEY
+            && sb.header.sub0.get() != cur
+            && sb.header.sub1.get() != cur
+            && !(rt.notifying_comp.get() == cur && rt.notifying_sig.get() == sb.header.sig_id)
+        {
+            subscribe_slow(&sb.header, rt, cur);
         }
     }
 
     #[inline(always)]
     fn notify_all(&self) {
         let sb = unsafe { &*self.ptr };
-        let sub = sb.header.single_sub.get();
-        if sub != NONE_KEY {
-            RT.with(|rt| rt.notify_signal(&sb.header, sub));
+        let sub0 = sb.header.sub0.get();
+        if sub0 != NONE_KEY {
+            let rt = unsafe { &*sb.header.rt };
+            rt.notify_signal(&sb.header, sub0);
         }
     }
 
@@ -1235,24 +1665,31 @@ impl<T: PartialEq> Signal<T> {
             }
             *val = v;
         }
-        let sub = sb.header.single_sub.get();
-        if sub != NONE_KEY {
-            RT.with(|rt| rt.notify_signal(&sb.header, sub));
+        let sub0 = sb.header.sub0.get();
+        if sub0 != NONE_KEY {
+            let rt = unsafe { &*sb.header.rt };
+            rt.notify_signal(&sb.header, sub0);
         }
     }
 }
 
 /// Create a signal: `let count = signal(0);`
 pub fn signal<T: 'static>(initial: T) -> Signal<T> {
-    let boxed = Box::new(SignalBox {
-        header: SignalHeader {
-            single_sub: Cell::new(NONE_KEY),
-            many_subs: RefCell::new(None),
-        },
-        value: RefCell::new(initial),
-    });
-    let ptr = Box::into_raw(boxed);
-    RT.with(|rt| {
+    let ptr = RT.with(|rt| {
+        let sig_id = rt.next_sig_id.get();
+        let next_id = sig_id.wrapping_add(1);
+        rt.next_sig_id.set(if next_id == 0 { 1 } else { next_id });
+        let boxed = Box::new(SignalBox {
+            header: SignalHeader {
+                rt: rt as *const Runtime,
+                sig_id,
+                sub0: Cell::new(NONE_KEY),
+                sub1: Cell::new(NONE_KEY),
+                many_subs: UnsafeCell::new(None),
+            },
+            value: RefCell::new(initial),
+        });
+        let ptr = Box::into_raw(boxed);
         let entry = Some((
             ptr as *mut SignalHeader,
             drop_signal_box::<T> as unsafe fn(*mut SignalHeader),
@@ -1267,11 +1704,11 @@ pub fn signal<T: 'static>(initial: T) -> Signal<T> {
             idx
         };
         let owner_sc = {
-            let sc = CURRENT_SCOPE.with(|s| s.get());
+            let sc = rt.current_scope.get();
             if sc != NONE_KEY {
                 sc
             } else {
-                SSR_SCOPE.with(|s| s.get())
+                rt.ssr_scope.get()
             }
         };
         if owner_sc != NONE_KEY {
@@ -1283,6 +1720,7 @@ pub fn signal<T: 'static>(initial: T) -> Signal<T> {
                 }
             }
         }
+        ptr
     });
     Signal {
         ptr,
@@ -1448,8 +1886,8 @@ impl Drop for Effect {
         }
         let _ = RT.try_with(|rt| {
             let (idx, gen) = unpack_key(self.key);
-            let should_dispose = {
-                let comps = rt.comps.borrow();
+            let should_dispose = unsafe {
+                let comps = &*rt.comps.get();
                 comps
                     .get(idx)
                     .is_some_and(|s| s.gen == gen && (s.flags & FLAG_SCOPE_OWNED) == 0)

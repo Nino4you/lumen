@@ -30,10 +30,13 @@ impl Locale {
     /// `_` is accepted as a separator too. Unknown or empty
     /// input is `None` — the caller picks the fallback.
     pub fn parse(tag: &str) -> Option<Locale> {
-        match language_of(tag)?.as_str() {
-            "en" => Some(Locale::En),
-            "de" => Some(Locale::De),
-            _ => None,
+        let primary = tag.trim().split(['-', '_']).next().unwrap_or("");
+        if primary.eq_ignore_ascii_case("en") {
+            Some(Locale::En)
+        } else if primary.eq_ignore_ascii_case("de") {
+            Some(Locale::De)
+        } else {
+            None
         }
     }
 
@@ -43,15 +46,6 @@ impl Locale {
             Locale::En => "en",
             Locale::De => "de",
         }
-    }
-}
-
-fn language_of(tag: &str) -> Option<String> {
-    let primary = tag.trim().split(['-', '_']).next().unwrap_or("");
-    if primary.is_empty() {
-        None
-    } else {
-        Some(primary.to_ascii_lowercase())
     }
 }
 
@@ -88,32 +82,33 @@ impl std::str::FromStr for Locale {
 /// is no brace escaping: `{` always starts a placeholder.
 pub fn interpolate_tpl(tpl: &str, params: &[(&str, String)]) -> String {
     let mut out = String::with_capacity(tpl.len());
-    let bytes = tpl.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'{' {
-            match tpl[i + 1..].find('}') {
-                Some(rel) => {
-                    let name = &tpl[i + 1..i + 1 + rel];
-                    match params.iter().find(|(n, _)| *n == name) {
-                        Some((_, value)) => out.push_str(value),
-                        None => out.push_str(&tpl[i..=i + 1 + rel]),
-                    }
-                    i += rel + 2;
+    while i < tpl.len() {
+        match tpl[i..].find('{') {
+            Some(rel_open) => {
+                if rel_open > 0 {
+                    out.push_str(&tpl[i..i + rel_open]);
                 }
-                None => {
-                    out.push_str(&tpl[i..]);
-                    break;
+                let brace_pos = i + rel_open;
+                match tpl[brace_pos + 1..].find('}') {
+                    Some(rel_close) => {
+                        let name = &tpl[brace_pos + 1..brace_pos + 1 + rel_close];
+                        match params.iter().find(|(n, _)| *n == name) {
+                            Some((_, value)) => out.push_str(value),
+                            None => out.push_str(&tpl[brace_pos..=brace_pos + 1 + rel_close]),
+                        }
+                        i = brace_pos + rel_close + 2;
+                    }
+                    None => {
+                        out.push_str(&tpl[brace_pos..]);
+                        break;
+                    }
                 }
             }
-        } else {
-            let ch = tpl[i..]
-                .chars()
-                .next()
-                .expect("byte index on char boundary");
-            let end = i + ch.len_utf8();
-            out.push_str(&tpl[i..end]);
-            i = end;
+            None => {
+                out.push_str(&tpl[i..]);
+                break;
+            }
         }
     }
     out
@@ -186,36 +181,36 @@ impl I18n {
     /// Resolution: active -> fallback -> the key itself verbatim.
     /// Never panics on missing data.
     pub fn t(&self, key: &str) -> String {
-        self.lookup(self.current_locale(), key)
+        self.lookup_str(self.current_locale(), key).to_owned()
     }
 
     /// Tracked lookup for use inside an effect/computed: reads
     /// the locale signal with `get()`, so the caller re-runs when
     /// the locale switches. Same fallback chain as [`I18n::t`].
     pub fn t_tracked(&self, key: &str) -> String {
-        self.lookup(self.locale.get(), key)
+        self.lookup_str(self.locale.get(), key).to_owned()
     }
 
     /// Untracked lookup plus [`interpolate_tpl`] over the template.
     pub fn t_with(&self, key: &str, params: &[(&str, String)]) -> String {
-        interpolate_tpl(&self.t(key), params)
+        interpolate_tpl(self.lookup_str(self.current_locale(), key), params)
     }
 
     /// Tracked lookup plus [`interpolate_tpl`].
     pub fn t_tracked_with(&self, key: &str, params: &[(&str, String)]) -> String {
-        interpolate_tpl(&self.t_tracked(key), params)
+        interpolate_tpl(self.lookup_str(self.locale.get(), key), params)
     }
 
-    fn lookup(&self, locale: Locale, key: &str) -> String {
+    fn lookup_str<'a>(&self, locale: Locale, key: &'a str) -> &'a str {
         if let Some(tpl) = self.raw(locale, key) {
-            return tpl.to_owned();
+            return tpl;
         }
         if locale != self.fallback {
             if let Some(tpl) = self.raw(self.fallback, key) {
-                return tpl.to_owned();
+                return tpl;
             }
         }
-        key.to_owned()
+        key
     }
 
     fn raw(&self, locale: Locale, key: &str) -> Option<&'static str> {

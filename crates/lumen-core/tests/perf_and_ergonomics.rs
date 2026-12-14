@@ -173,3 +173,57 @@ fn effect_creating_inner_effect_runs_cleanly() {
     trigger.set(5);
     assert_eq!(seen.get(), 25);
 }
+
+#[test]
+fn spilled_multi_signal_fanout_and_inner_effect_same_signal() {
+    let s1 = signal(1u32);
+    let s2 = signal(10u32);
+    let sum = Rc::new(Cell::new(0u32));
+    let _effects: Vec<_> = (0..200)
+        .map(|_| {
+            let sum = sum.clone();
+            effect(move || {
+                sum.set(sum.get() + s1.get() + s2.get());
+            })
+        })
+        .collect();
+    assert_eq!(sum.get(), 200 * 11);
+
+    sum.set(0);
+    s1.set(2);
+    assert_eq!(sum.get(), 200 * 12);
+
+    sum.set(0);
+    batch(|| {
+        s1.set(3);
+        s2.set(20);
+    });
+    assert_eq!(sum.get(), 200 * 23);
+
+    // Inner effect in an external Scope created during a notified effect reading the
+    // same signal must still subscribe (both on single-sub and spilled paths).
+    let outer_scope = lumen_core::Scope::new();
+    let src = signal(1u32);
+    let inner_seen = Rc::new(Cell::new(0u32));
+    let spawned = Rc::new(Cell::new(false));
+    let _outer = effect({
+        let inner_seen = inner_seen.clone();
+        let spawned = spawned.clone();
+        move || {
+            let v = src.get();
+            if v == 2 && !spawned.get() {
+                spawned.set(true);
+                let is2 = inner_seen.clone();
+                let _ = lumen_core::Effect::new_in(outer_scope, move || {
+                    is2.set(src.get() * 10);
+                });
+            }
+        }
+    });
+    assert_eq!(inner_seen.get(), 0);
+    src.set(2);
+    assert_eq!(inner_seen.get(), 20);
+    src.set(5);
+    assert_eq!(inner_seen.get(), 50);
+    outer_scope.dispose();
+}

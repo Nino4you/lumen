@@ -116,3 +116,36 @@ fn hydrated_resource_preserves_server_tag_and_consumes_client_payload() {
     });
     client_scope.dispose();
 }
+
+#[test]
+fn ssr_data_large_payload_roundtrip_with_unicode_and_escapes() {
+    let data = SsrData::new();
+    for i in 0..200 {
+        let key = format!("k_{i:03}_café");
+        let val = format!(
+            "payload-{i}: \"quotes\" & <tag> \\ backslash \n newline \t tab 𝄞 ümlaut {}",
+            "x".repeat(60)
+        );
+        data.insert(key, val);
+    }
+    let tag = data.to_script_tag();
+    let prefix = format!("<script id=\"{SSR_DATA_SCRIPT_ID}\" type=\"application/json\">");
+    assert!(tag.starts_with(&prefix));
+    assert!(tag.ends_with("</script>"));
+    let json = &tag[prefix.len()..tag.len() - "</script>".len()];
+    assert!(json.len() > 20_000);
+    assert!(!json.contains('<'));
+    assert!(!json.contains('>'));
+    assert!(!json.contains('&'));
+
+    let parsed = SsrData::from_json(json).expect("large valid JSON");
+    assert_eq!(parsed.len(), 200);
+    for i in 0..200 {
+        let key = format!("k_{i:03}_café");
+        let expected = format!(
+            "payload-{i}: \"quotes\" & <tag> \\ backslash \n newline \t tab 𝄞 ümlaut {}",
+            "x".repeat(60)
+        );
+        assert_eq!(parsed.get(&key).as_deref(), Some(expected.as_str()));
+    }
+}

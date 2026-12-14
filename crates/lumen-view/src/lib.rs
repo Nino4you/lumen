@@ -22,6 +22,7 @@ use lumen_core::{current_scope, untrack, Computed, Resource, ResourceState, Scop
 use std::any::Any;
 use std::cell::RefCell;
 use std::fmt::{self, Write as _};
+use std::mem::MaybeUninit;
 use std::rc::Rc;
 
 pub use each::each;
@@ -261,6 +262,8 @@ pub type KeyedRowBuilder = Box<dyn FnOnce() -> View>;
 
 trait KeyedListSource {
     fn snapshot_tracked(&self) -> Vec<(Key, KeyedRowBuilder)>;
+    fn keys_tracked(&self, out: &mut Vec<Key>);
+    fn build_row_at(&self, index: usize) -> View;
     fn for_each_ssr(&self, f: &mut dyn FnMut(View));
     fn len_untracked(&self) -> usize;
 }
@@ -273,6 +276,17 @@ impl KeyedListView {
     /// Tracked snapshot of `(key, lazy_row_builder)` pairs for DOM reconciliation.
     pub fn snapshot_tracked(&self) -> Vec<(Key, KeyedRowBuilder)> {
         self.0.snapshot_tracked()
+    }
+
+    /// Tracked scan filling `out` with the list's keys in order without
+    /// cloning items or boxing row builders.
+    pub fn keys_tracked(&self, out: &mut Vec<Key>) {
+        self.0.keys_tracked(out);
+    }
+
+    /// Build the row `View` at `index` (read untracked from backing list).
+    pub fn build_row_at(&self, index: usize) -> View {
+        self.0.build_row_at(index)
     }
 
     /// Untracked iteration of rendered row views for SSR.
@@ -312,6 +326,23 @@ where
                 })
                 .collect()
         })
+    }
+
+    fn keys_tracked(&self, out: &mut Vec<Key>) {
+        out.clear();
+        self.items.with(|vec| {
+            out.reserve(vec.len());
+            untrack(|| {
+                for item in vec {
+                    out.push((self.key)(item).into());
+                }
+            });
+        });
+    }
+
+    fn build_row_at(&self, index: usize) -> View {
+        let item = self.items.with_untracked(|vec| vec[index].clone());
+        (self.render)(item)
     }
 
     fn for_each_ssr(&self, f: &mut dyn FnMut(View)) {
@@ -370,6 +401,23 @@ where
                 })
                 .collect()
         })
+    }
+
+    fn keys_tracked(&self, out: &mut Vec<Key>) {
+        out.clear();
+        self.source.with(|vec| {
+            out.reserve(vec.len());
+            untrack(|| {
+                for &row_sig in vec {
+                    out.push(row_sig.with_untracked(|t| (self.key)(t).into()));
+                }
+            });
+        });
+    }
+
+    fn build_row_at(&self, index: usize) -> View {
+        let row_sig = self.source.with_untracked(|vec| vec[index]);
+        (self.row)(row_sig)
     }
 
     fn for_each_ssr(&self, f: &mut dyn FnMut(View)) {
@@ -1083,21 +1131,89 @@ pub fn when(cond: bool, f: impl FnOnce() -> View) -> Option<View> {
     cond.then(f)
 }
 
+#[inline(always)]
+fn swar_has_special(word: u64) -> u64 {
+    #[inline(always)]
+    fn has_byte(w: u64, b: u8) -> u64 {
+        let x = w ^ (0x0101_0101_0101_0101u64 * (b as u64));
+        x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
+    }
+    has_byte(word, b'&')
+        | has_byte(word, b'<')
+        | has_byte(word, b'>')
+        | has_byte(word, b'"')
+        | has_byte(word, b'\'')
+}
+
+#[inline]
+fn find_html_special(bytes: &[u8]) -> Option<usize> {
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    unsafe {
+        use std::arch::x86_64::{
+            __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128,
+            _mm_set1_epi8,
+        };
+        let v_amp = _mm_set1_epi8(b'&' as i8);
+        let v_lt = _mm_set1_epi8(b'<' as i8);
+        let v_gt = _mm_set1_epi8(b'>' as i8);
+        let v_quot = _mm_set1_epi8(b'"' as i8);
+        let v_apos = _mm_set1_epi8(b'\'' as i8);
+        let ptr = bytes.as_ptr();
+        while i + 16 <= len {
+            let chunk = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+            let m = _mm_or_si128(
+                _mm_or_si128(_mm_cmpeq_epi8(chunk, v_amp), _mm_cmpeq_epi8(chunk, v_lt)),
+                _mm_or_si128(
+                    _mm_or_si128(_mm_cmpeq_epi8(chunk, v_gt), _mm_cmpeq_epi8(chunk, v_quot)),
+                    _mm_cmpeq_epi8(chunk, v_apos),
+                ),
+            );
+            let mask = _mm_movemask_epi8(m);
+            if mask != 0 {
+                return Some(i + mask.trailing_zeros() as usize);
+            }
+            i += 16;
+        }
+    }
+
+    #[cfg(target_endian = "little")]
+    while i + 8 <= len {
+        let word = u64::from_ne_bytes(unsafe { *(bytes.as_ptr().add(i) as *const [u8; 8]) });
+        let hit = swar_has_special(word);
+        if hit != 0 {
+            return Some(i + (hit.trailing_zeros() as usize >> 3));
+        }
+        i += 8;
+    }
+
+    while i < len {
+        match bytes[i] {
+            b'&' | b'<' | b'>' | b'"' | b'\'' => return Some(i),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 #[inline]
 fn escape_html_str(s: &str, out: &mut String) {
-    let mut start = 0;
-    for (i, &b) in s.as_bytes().iter().enumerate() {
-        let entity = match b {
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    while let Some(rel) = find_html_special(&bytes[start..]) {
+        let i = start + rel;
+        if start < i {
+            out.push_str(&s[start..i]);
+        }
+        let entity = match bytes[i] {
             b'&' => "&amp;",
             b'<' => "&lt;",
             b'>' => "&gt;",
             b'"' => "&quot;",
-            b'\'' => "&#39;",
-            _ => continue,
+            _ => "&#39;",
         };
-        if start < i {
-            out.push_str(&s[start..i]);
-        }
         out.push_str(entity);
         start = i + 1;
     }
@@ -1112,19 +1228,20 @@ fn escape_html_to<F: FnMut(&str) -> std::io::Result<()>>(
     s: &str,
     push: &mut F,
 ) -> std::io::Result<()> {
-    let mut start = 0;
-    for (i, &b) in s.as_bytes().iter().enumerate() {
-        let entity = match b {
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    while let Some(rel) = find_html_special(&bytes[start..]) {
+        let i = start + rel;
+        if start < i {
+            push(&s[start..i])?;
+        }
+        let entity = match bytes[i] {
             b'&' => "&amp;",
             b'<' => "&lt;",
             b'>' => "&gt;",
             b'"' => "&quot;",
-            b'\'' => "&#39;",
-            _ => continue,
+            _ => "&#39;",
         };
-        if start < i {
-            push(&s[start..i])?;
-        }
         push(entity)?;
         start = i + 1;
     }
@@ -1134,47 +1251,21 @@ fn escape_html_to<F: FnMut(&str) -> std::io::Result<()>>(
     Ok(())
 }
 
-/// Length of `s` after escaping, without allocating.
-/// Byte scan is UTF-8-safe: all specials are ASCII, continuation
-/// bytes are >= 0x80 and never match.
-#[inline]
-fn escaped_len(s: &str) -> usize {
-    let mut len = s.len();
-    for &b in s.as_bytes() {
-        len += match b {
-            b'&' => 4,        // &amp;  (5 - 1)
-            b'<' | b'>' => 3, // &lt; / &gt; (4 - 1)
-            b'"' => 5,        // &quot; (6 - 1)
-            b'\'' => 4,       // &#39;  (5 - 1)
-            _ => 0,
-        };
-    }
-    len
-}
-
 /// Void elements render without a closing tag.
-#[inline]
+#[inline(always)]
 fn is_void_tag(tag: &str) -> bool {
-    matches!(
-        tag,
-        "area"
-            | "base"
-            | "br"
-            | "col"
-            | "embed"
-            | "hr"
-            | "img"
-            | "input"
-            | "link"
-            | "meta"
-            | "source"
-            | "track"
-            | "wbr"
-    )
+    let b = tag.as_bytes();
+    match b.len() {
+        2 => b == b"br" || b == b"hr",
+        3 => b == b"col" || b == b"img" || b == b"wbr",
+        4 => b == b"area" || b == b"base" || b == b"link" || b == b"meta",
+        5 => b == b"embed" || b == b"input" || b == b"track",
+        6 => b == b"source",
+        _ => false,
+    }
 }
 
-/// Cheap capacity estimate for [`render_to_string`]:
-/// exact for static parts and `Signal<String>`, without any allocation.
+/// Cheap capacity estimate for [`render_into_buf`].
 fn estimate_capacity(view: &View) -> usize {
     match view {
         View::Empty => 0,
@@ -1194,19 +1285,16 @@ fn estimate_capacity(view: &View) -> usize {
                 n = n.saturating_add(match value {
                     AttrValue::Static(s) => 1usize
                         .saturating_add(name.len())
-                        .saturating_add(2)
-                        .saturating_add(escaped_len(s))
-                        .saturating_add(1),
+                        .saturating_add(3)
+                        .saturating_add(escaped_len(s)),
                     AttrValue::StaticStr(s) => 1usize
                         .saturating_add(name.len())
-                        .saturating_add(2)
-                        .saturating_add(escaped_len(s))
-                        .saturating_add(1),
+                        .saturating_add(3)
+                        .saturating_add(escaped_len(s)),
                     AttrValue::Bound(sig) => 1usize
                         .saturating_add(name.len())
-                        .saturating_add(2)
-                        .saturating_add(sig.with_untracked(|s| escaped_len(s)))
-                        .saturating_add(1),
+                        .saturating_add(3)
+                        .saturating_add(sig.with_untracked(|s| escaped_len(s))),
                     AttrValue::BoundBool(sig) => {
                         if sig.get_untracked() {
                             1usize.saturating_add(name.len())
@@ -1230,6 +1318,211 @@ fn estimate_capacity(view: &View) -> usize {
             }
             n
         }
+    }
+}
+
+#[inline]
+fn escaped_len(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let Some(first) = find_html_special(bytes) else {
+        return s.len();
+    };
+    let mut len = s.len();
+    let mut pos = first;
+    while let Some(rel) = find_html_special(&bytes[pos..]) {
+        let i = pos + rel;
+        len += match bytes[i] {
+            b'&' | b'\'' => 4,
+            b'<' | b'>' => 3,
+            b'"' => 5,
+            _ => 0,
+        };
+        pos = i + 1;
+    }
+    len
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const SSR_STACK_CAP: usize = 8192;
+#[cfg(target_arch = "wasm32")]
+const SSR_STACK_CAP: usize = 4096;
+
+struct SsrBuf {
+    stack_ptr: *mut u8,
+    len: usize,
+    heap: Option<String>,
+}
+
+impl SsrBuf {
+    #[inline(always)]
+    fn new(stack_ptr: *mut u8) -> Self {
+        Self {
+            stack_ptr,
+            len: 0,
+            heap: None,
+        }
+    }
+
+    #[cold]
+    fn spill_and_push(&mut self, s: &str) {
+        let need = self.len.saturating_add(s.len());
+        let cap = need.next_power_of_two().max(SSR_STACK_CAP * 2);
+        let mut vec = Vec::with_capacity(cap);
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.stack_ptr, vec.as_mut_ptr(), self.len);
+            vec.set_len(self.len);
+        }
+        let mut h = unsafe { String::from_utf8_unchecked(vec) };
+        h.push_str(s);
+        self.heap = Some(h);
+    }
+
+    #[inline(always)]
+    fn push_str_fast(&mut self, s: &str) {
+        if let Some(ref mut h) = self.heap {
+            h.push_str(s);
+            return;
+        }
+        let bytes = s.as_bytes();
+        let add = bytes.len();
+        if let Some(nl) = self.len.checked_add(add) {
+            if nl <= SSR_STACK_CAP {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        bytes.as_ptr(),
+                        self.stack_ptr.add(self.len),
+                        add,
+                    );
+                }
+                self.len = nl;
+                return;
+            }
+        }
+        self.spill_and_push(s);
+    }
+
+    #[inline(always)]
+    fn push_byte_fast(&mut self, b: u8) {
+        if let Some(ref mut h) = self.heap {
+            h.push(b as char);
+            return;
+        }
+        if self.len < SSR_STACK_CAP {
+            unsafe {
+                *self.stack_ptr.add(self.len) = b;
+            }
+            self.len += 1;
+            return;
+        }
+        let arr = [b];
+        let s = unsafe { std::str::from_utf8_unchecked(&arr) };
+        self.spill_and_push(s);
+    }
+
+    #[inline]
+    fn escape_str_fast(&mut self, s: &str) {
+        let bytes = s.as_bytes();
+        let Some(first) = find_html_special(bytes) else {
+            self.push_str_fast(s);
+            return;
+        };
+        if first > 0 {
+            self.push_str_fast(&s[..first]);
+        }
+        let mut start = first;
+        while let Some(rel) = find_html_special(&bytes[start..]) {
+            let i = start + rel;
+            if start < i {
+                self.push_str_fast(&s[start..i]);
+            }
+            let entity = match bytes[i] {
+                b'&' => "&amp;",
+                b'<' => "&lt;",
+                b'>' => "&gt;",
+                b'"' => "&quot;",
+                _ => "&#39;",
+            };
+            self.push_str_fast(entity);
+            start = i + 1;
+        }
+        if start < s.len() {
+            self.push_str_fast(&s[start..]);
+        }
+    }
+
+    #[inline]
+    fn into_string(self) -> String {
+        if let Some(h) = self.heap {
+            return h;
+        }
+        if self.len == 0 {
+            return String::new();
+        }
+        let mut vec = Vec::with_capacity(self.len);
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.stack_ptr, vec.as_mut_ptr(), self.len);
+            vec.set_len(self.len);
+            String::from_utf8_unchecked(vec)
+        }
+    }
+}
+
+impl fmt::Write for SsrBuf {
+    #[inline]
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.escape_str_fast(s);
+        Ok(())
+    }
+}
+
+trait HtmlSink {
+    fn push_str(&mut self, s: &str);
+    fn push_byte(&mut self, b: u8);
+    fn escape_str(&mut self, s: &str);
+    fn write_dt(&mut self, dt: &DynamicText);
+}
+
+impl HtmlSink for String {
+    #[inline(always)]
+    fn push_str(&mut self, s: &str) {
+        String::push_str(self, s);
+    }
+
+    #[inline(always)]
+    fn push_byte(&mut self, b: u8) {
+        String::push(self, b as char);
+    }
+
+    #[inline]
+    fn escape_str(&mut self, s: &str) {
+        escape_html_str(s, self);
+    }
+
+    #[inline]
+    fn write_dt(&mut self, dt: &DynamicText) {
+        let _ = dt.fmt_untracked(&mut EscapingStrWriter(self));
+    }
+}
+
+impl HtmlSink for SsrBuf {
+    #[inline(always)]
+    fn push_str(&mut self, s: &str) {
+        self.push_str_fast(s);
+    }
+
+    #[inline(always)]
+    fn push_byte(&mut self, b: u8) {
+        self.push_byte_fast(b);
+    }
+
+    #[inline]
+    fn escape_str(&mut self, s: &str) {
+        self.escape_str_fast(s);
+    }
+
+    #[inline]
+    fn write_dt(&mut self, dt: &DynamicText) {
+        let _ = dt.fmt_untracked(self);
     }
 }
 
@@ -1258,39 +1551,37 @@ impl<F: FnMut(&str) -> std::io::Result<()>> fmt::Write for EscapingIoWriter<'_, 
     }
 }
 
-fn render_into_string(view: &View, out: &mut String) {
+fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
     match view {
         View::Empty => {}
-        View::Text(s) => escape_html_str(s, out),
-        View::StaticText(s) => escape_html_str(s, out),
-        View::Dynamic(sig) => sig.with_untracked(|s| escape_html_str(s, out)),
-        View::DynamicText(dt) => {
-            let _ = dt.fmt_untracked(&mut EscapingStrWriter(out));
-        }
+        View::Text(s) => out.escape_str(s),
+        View::StaticText(s) => out.escape_str(s),
+        View::Dynamic(sig) => sig.with_untracked(|s| out.escape_str(s)),
+        View::DynamicText(dt) => out.write_dt(dt),
         View::DynamicView(dv) => {
             let sub = dv.build_untracked();
-            render_into_string(&sub, out);
+            render_into_sink(&sub, out);
         }
         View::Show(sv) => {
             let branch = sv.eval_cond_untracked();
             let sub = untrack(|| sv.build_branch(branch));
-            render_into_string(&sub, out);
+            render_into_sink(&sub, out);
         }
         View::KeyedList(kl) => {
             kl.for_each_ssr(&mut |row_view| {
-                render_into_string(&row_view, out);
+                render_into_sink(&row_view, out);
             });
         }
         View::Portal { child, .. } => {
-            render_into_string(child, out);
+            render_into_sink(child, out);
         }
         View::Fragment(children) => {
             for c in children {
-                render_into_string(c, out);
+                render_into_sink(c, out);
             }
         }
         View::Element(e) => {
-            out.push('<');
+            out.push_byte(b'<');
             out.push_str(&e.tag);
             let has_dyn_class = !e.dyn_classes.is_empty();
             let has_dyn_style = !e.dyn_styles.is_empty();
@@ -1305,20 +1596,20 @@ fn render_into_string(view: &View, out: &mut String) {
                     match value {
                         AttrValue::Static(s) => {
                             if !s.is_empty() {
-                                escape_html_str(s, out);
+                                out.escape_str(s);
                                 has_any = true;
                             }
                         }
                         AttrValue::StaticStr(s) => {
                             if !s.is_empty() {
-                                escape_html_str(s, out);
+                                out.escape_str(s);
                                 has_any = true;
                             }
                         }
                         AttrValue::Bound(sig) => {
                             sig.with_untracked(|s| {
                                 if !s.is_empty() {
-                                    escape_html_str(s, out);
+                                    out.escape_str(s);
                                     has_any = true;
                                 }
                             });
@@ -1328,13 +1619,13 @@ fn render_into_string(view: &View, out: &mut String) {
                     for (cls, cond) in &e.dyn_classes {
                         if untrack(|| cond()) {
                             if has_any {
-                                out.push(' ');
+                                out.push_byte(b' ');
                             }
-                            escape_html_str(cls, out);
+                            out.escape_str(cls);
                             has_any = true;
                         }
                     }
-                    out.push('"');
+                    out.push_byte(b'"');
                     continue;
                 }
                 if has_dyn_style && !dyn_style_done && name == "style" {
@@ -1345,14 +1636,14 @@ fn render_into_string(view: &View, out: &mut String) {
                     match value {
                         AttrValue::Static(s) => {
                             if !s.is_empty() {
-                                escape_html_str(s, out);
+                                out.escape_str(s);
                                 has_any = true;
                                 ends_semi = s.trim_end().ends_with(';');
                             }
                         }
                         AttrValue::StaticStr(s) => {
                             if !s.is_empty() {
-                                escape_html_str(s, out);
+                                out.escape_str(s);
                                 has_any = true;
                                 ends_semi = s.trim_end().ends_with(';');
                             }
@@ -1360,7 +1651,7 @@ fn render_into_string(view: &View, out: &mut String) {
                         AttrValue::Bound(sig) => {
                             sig.with_untracked(|s| {
                                 if !s.is_empty() {
-                                    escape_html_str(s, out);
+                                    out.escape_str(s);
                                     has_any = true;
                                     ends_semi = s.trim_end().ends_with(';');
                                 }
@@ -1372,45 +1663,45 @@ fn render_into_string(view: &View, out: &mut String) {
                         let v = untrack(|| val_fn());
                         if !v.is_empty() {
                             if has_any && !ends_semi {
-                                out.push(';');
+                                out.push_byte(b';');
                             }
-                            escape_html_str(prop, out);
-                            out.push(':');
-                            escape_html_str(&v, out);
+                            out.escape_str(prop);
+                            out.push_byte(b':');
+                            out.escape_str(&v);
                             has_any = true;
                             ends_semi = false;
                         }
                     }
-                    out.push('"');
+                    out.push_byte(b'"');
                     continue;
                 }
                 match value {
                     AttrValue::BoundBool(sig) => {
                         if sig.get_untracked() {
-                            out.push(' ');
+                            out.push_byte(b' ');
                             out.push_str(name);
                         }
                     }
                     AttrValue::Static(s) => {
-                        out.push(' ');
+                        out.push_byte(b' ');
                         out.push_str(name);
                         out.push_str("=\"");
-                        escape_html_str(s, out);
-                        out.push('"');
+                        out.escape_str(s);
+                        out.push_byte(b'"');
                     }
                     AttrValue::StaticStr(s) => {
-                        out.push(' ');
+                        out.push_byte(b' ');
                         out.push_str(name);
                         out.push_str("=\"");
-                        escape_html_str(s, out);
-                        out.push('"');
+                        out.escape_str(s);
+                        out.push_byte(b'"');
                     }
                     AttrValue::Bound(sig) => {
-                        out.push(' ');
+                        out.push_byte(b' ');
                         out.push_str(name);
                         out.push_str("=\"");
-                        sig.with_untracked(|s| escape_html_str(s, out));
-                        out.push('"');
+                        sig.with_untracked(|s| out.escape_str(s));
+                        out.push_byte(b'"');
                     }
                 }
             }
@@ -1423,13 +1714,13 @@ fn render_into_string(view: &View, out: &mut String) {
                             out.push_str(" class=\"");
                             opened = true;
                         } else {
-                            out.push(' ');
+                            out.push_byte(b' ');
                         }
-                        escape_html_str(cls, out);
+                        out.escape_str(cls);
                     }
                 }
                 if opened {
-                    out.push('"');
+                    out.push_byte(b'"');
                 }
             }
             if has_dyn_style && !dyn_style_done {
@@ -1441,26 +1732,26 @@ fn render_into_string(view: &View, out: &mut String) {
                             out.push_str(" style=\"");
                             opened = true;
                         } else {
-                            out.push(';');
+                            out.push_byte(b';');
                         }
-                        escape_html_str(prop, out);
-                        out.push(':');
-                        escape_html_str(&v, out);
+                        out.escape_str(prop);
+                        out.push_byte(b':');
+                        out.escape_str(&v);
                     }
                 }
                 if opened {
-                    out.push('"');
+                    out.push_byte(b'"');
                 }
             }
 
-            out.push('>');
+            out.push_byte(b'>');
             if !is_void_tag(&e.tag) {
                 for c in &e.children {
-                    render_into_string(c, out);
+                    render_into_sink(c, out);
                 }
                 out.push_str("</");
                 out.push_str(&e.tag);
-                out.push('>');
+                out.push_byte(b'>');
             }
         }
     }
@@ -1469,16 +1760,18 @@ fn render_into_string(view: &View, out: &mut String) {
 /// Append rendered HTML into a caller-owned reusable `String` buffer.
 pub fn render_into_buf(view: &View, out: &mut String) {
     out.reserve(estimate_capacity(view));
-    render_into_string(view, out);
+    render_into_sink(view, out);
 }
 
 /// Server rendering: walk the tree once, current signal values included.
 /// This is also the native-test path for every component.
 /// Output is byte-identical to [`render_to_writer`] on the same tree.
 pub fn render_to_string(view: &View) -> String {
-    let mut out = String::with_capacity(estimate_capacity(view));
-    render_into_string(view, &mut out);
-    out
+    let mut stack: [MaybeUninit<u8>; SSR_STACK_CAP] =
+        [const { MaybeUninit::uninit() }; SSR_STACK_CAP];
+    let mut buf = SsrBuf::new(stack.as_mut_ptr() as *mut u8);
+    render_into_sink(view, &mut buf);
+    buf.into_string()
 }
 
 /// Streaming SSR: walk once, writing pieces straight to `w`

@@ -134,3 +134,28 @@ fn equal_specificity_keeps_registration_order() {
     assert_eq!(pattern, "/:a/static");
     assert_eq!(params["a"], "x");
 }
+
+#[test]
+fn trie_backtracks_when_static_branch_misses_deeper() {
+    let r = router(&["/users/:id/settings", "/:section/new/other"]);
+    let (pattern, params) = r.resolve("/users/new/other").unwrap();
+    assert_eq!(pattern, "/:section/new/other");
+    assert_eq!(params["section"], "users");
+    assert!(!params.contains_key("id"));
+}
+
+#[test]
+fn large_500_route_table_hits_and_misses_accurately() {
+    let patterns: Vec<String> = (0..500)
+        .map(|i| format!("/section-{i}/item/:id/detail"))
+        .collect();
+    let refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
+    let r = router(&refs);
+
+    let (pat, params) = r.resolve("/section-387/item/99/detail").unwrap();
+    assert_eq!(pat, "/section-387/item/:id/detail");
+    assert_eq!(params["id"], "99");
+
+    assert!(r.resolve("/section-500/item/99/detail").is_none());
+    assert!(r.resolve("/no/such/route").is_none());
+}

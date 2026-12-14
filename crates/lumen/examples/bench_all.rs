@@ -2,7 +2,7 @@
 //! Run: cargo run -p lumen --example bench_all --release
 
 use lumen::router::Router;
-use lumen::{batch, el, fragment, render_to_string, signal, Computed, Effect, View};
+use lumen::{batch, el, fragment, render_to_string, signal, Computed, Effect, SsrData, View};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;
@@ -371,6 +371,118 @@ fn bench_router_partial_miss_10() {
     );
 }
 
+fn bench_signal_fanout_1000() {
+    const FANOUT: usize = 1_000;
+    const WARMUP: u32 = 1_000;
+    const N: u32 = 10_000;
+    let s = signal(0u32);
+    let runs = Rc::new(Cell::new(0usize));
+    let _effects: Vec<_> = (0..FANOUT)
+        .map(|_| {
+            let runs = runs.clone();
+            Effect::new(move || {
+                black_box(s.get());
+                runs.set(runs.get() + 1);
+            })
+        })
+        .collect();
+    for i in 1..=WARMUP {
+        s.set(black_box(i));
+    }
+    let mut samples = Vec::with_capacity(RUNS);
+    for r in 0..RUNS {
+        let base = WARMUP + r as u32 * N;
+        let t = Instant::now();
+        for i in 1..=N {
+            s.set(black_box(base + i));
+        }
+        samples.push(t.elapsed().as_nanos() as f64 / N as f64);
+    }
+    println!("signal_fanout_1000: median={:.3} ns/set", median(samples));
+}
+
+fn bench_router_miss_500() {
+    const ITERS: usize = 50_000;
+    let patterns: Vec<String> = (0..500)
+        .map(|i| format!("/section-{i}/item/:id/detail"))
+        .collect();
+    let pat_refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
+    let router = Router::with_path(&pat_refs, "/");
+    let path = "/no/such/page/here";
+
+    for _ in 0..1_000 {
+        black_box(router.resolve(black_box(path)));
+    }
+    reset_allocs();
+    let res = router.resolve(black_box(path));
+    let (allocs, bytes) = read_allocs();
+    assert!(res.is_none());
+
+    let mut samples = Vec::with_capacity(RUNS);
+    for _ in 0..RUNS {
+        let t = Instant::now();
+        for _ in 0..ITERS {
+            black_box(router.resolve(black_box(path)));
+        }
+        samples.push(t.elapsed().as_nanos() as f64 / ITERS as f64);
+    }
+    println!(
+        "router_miss_500: median={:.3} ns/resolve | allocs={allocs} bytes={bytes}",
+        median(samples)
+    );
+}
+
+fn bench_router_hit_50() {
+    const ITERS: usize = 50_000;
+    let patterns: Vec<String> = (0..50)
+        .map(|i| format!("/section-{i}/item/:id/detail"))
+        .collect();
+    let pat_refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
+    let router = Router::with_path(&pat_refs, "/");
+    let path = "/section-47/item/42/detail";
+
+    for _ in 0..1_000 {
+        black_box(router.resolve(black_box(path)));
+    }
+    assert!(router.resolve(path).is_some());
+
+    let mut samples = Vec::with_capacity(RUNS);
+    for _ in 0..RUNS {
+        let t = Instant::now();
+        for _ in 0..ITERS {
+            black_box(router.resolve(black_box(path)));
+        }
+        samples.push(t.elapsed().as_nanos() as f64 / ITERS as f64);
+    }
+    println!("router_hit_50: median={:.3} ns/resolve", median(samples));
+}
+
+fn bench_ssr_data_json_100() {
+    const ITERS: usize = 2_000;
+    let data = SsrData::new();
+    for i in 0..100 {
+        data.insert(
+            format!("item_{i:03}"),
+            format!("value-{i}-payload-with-text-and-unicode-café"),
+        );
+    }
+    let json = data.to_json();
+    let mut samples = Vec::with_capacity(RUNS);
+    for _ in 0..RUNS {
+        let t = Instant::now();
+        for _ in 0..ITERS {
+            let parsed = SsrData::from_json(black_box(&json)).unwrap();
+            let out = parsed.to_script_tag();
+            black_box(out);
+        }
+        samples.push(t.elapsed().as_nanos() as f64 / ITERS as f64);
+    }
+    println!(
+        "ssr_data_json_100: median={:.3} ns/roundtrip",
+        median(samples)
+    );
+}
+
 fn main() {
     println!("== lumen bench_all ==");
     bench_signal_single();
@@ -382,4 +494,8 @@ fn main() {
     bench_ssr_100_dynamic();
     bench_router_miss_50();
     bench_router_partial_miss_10();
+    bench_signal_fanout_1000();
+    bench_router_miss_500();
+    bench_router_hit_50();
+    bench_ssr_data_json_100();
 }
