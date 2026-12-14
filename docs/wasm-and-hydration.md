@@ -28,7 +28,7 @@ Skip duplicate initial client fetches after SSR by serializing preloaded payload
   - `on:mount` fires after elements are attached to the container/parent; `Scope::dispose()` clears `NodeRef`.
 - **Portals**: `portal("#modal-root", child)` mounts `child` into the matching selector (or `body`), flushes its `on_mount` hooks, and removes portaled nodes when the owning `Scope` disposes.
 - **Controlled Elements**:
-  - `<input>`, `<textarea>`, `<select>` support `value` two-way sync via a bound `value` attribute plus `on:input` / `on:change` handlers, or `bind:value={sig}` (`<input>`/`<textarea>`, `Signal<String>` only), which writes the signal on each input event and syncs the `value` property on updates.
+  - `<input>`, `<textarea>`, `<select>` support `value` two-way sync via a bound `value` attribute plus `on:input` / `on:change` handlers, or `bind:value={sig}` (`<input>`/`<textarea>`/`<select>`, `Signal<String>` only), which writes the signal on each input event and syncs the `value` property on updates.
   - `<input type="checkbox">` supports `bind:checked={sig}` (`Signal<bool>` only): the signal drives the `checked` attribute and the `checked` property, and each `change` event toggles the signal. A bound `checked` attribute (`checked={sig}`) also syncs the `checked` property on every update, so programmatic changes apply after user interaction and after `form.reset()`.
   - `<dialog>` with `BoundBool` `"open"` syncs via `showModal()` / `close()`.
   - `<a data-lumen-link>` (from `lumen::router::link` / `nav_link`) automatically calls `prevent_default()` on click.
@@ -52,5 +52,7 @@ cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 ```
 
 Passing `--release` uses `[profile.wasm-release]` (`opt-level = "z"`, `lto = true`, `strip = true`, `panic = "abort"` — shrinking `lumen_demo_bg.wasm` to **87,341 bytes raw / 32,482 bytes gzip**) and automatically runs `wasm-opt -Oz` with before/after byte savings when installed on `PATH` (pass `--no-opt` to skip). `lumen dev` uses Server-Sent Events (`/__lumen_events` with `/__lumen_version` polling fallback) for instant browser reload after rebuilds.
+
+`lumen build` and `lumen dev` copy static assets into the output folder: files next to `index.html` with an asset extension (`style.css`, images, fonts, `.webmanifest`, `.txt`, `.xml`) and everything in a `public/` folder, keeping its subfolders. Link them as usual, e.g. `<link rel="stylesheet" href="style.css">`; changes to them trigger a live reload.
 
 The standalone Python wrapper (`scripts/dev_server.py`, `scripts/dev.ps1`, `scripts/dev.sh`) remains available with the same `--example`, `--port`, and `--release` flags.

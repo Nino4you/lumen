@@ -601,8 +601,77 @@ fn build_once(opts: &BuildOpts, manifest: &Path, live_reload: bool) -> Result<Pa
         fs::write(dist_dir.join("index.html"), final_html)
             .map_err(|e| format!("write dist index.html: {e}"))?;
     }
+    let copied = copy_static_assets(app_dir, &dist_dir)?;
+    if copied > 0 {
+        println!("[lumen] copied {copied} static asset(s)");
+    }
 
     Ok(dist_dir)
+}
+
+/// Extensions of files next to `index.html` that `build` copies to dist
+/// (stylesheets, images, fonts, manifests).
+const ASSET_EXTS: &[&str] = &[
+    "css",
+    "svg",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "avif",
+    "ico",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "webmanifest",
+    "txt",
+    "xml",
+];
+
+fn is_asset(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ASSET_EXTS.iter().any(|a| a.eq_ignore_ascii_case(e)))
+}
+
+/// Copies static assets into `dist`: every file in `public/` (keeping its
+/// folders) and asset files next to `index.html`, e.g. `style.css`.
+/// Returns how many files were copied.
+fn copy_static_assets(app_dir: &Path, dist_dir: &Path) -> Result<usize, String> {
+    let mut copied = 0;
+    if let Ok(entries) = fs::read_dir(app_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() && is_asset(&p) {
+                fs::copy(&p, dist_dir.join(entry.file_name()))
+                    .map_err(|e| format!("copy {}: {e}", p.display()))?;
+                copied += 1;
+            }
+        }
+    }
+    let public = app_dir.join("public");
+    let mut stack = vec![public.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let rel = p.strip_prefix(&public).unwrap_or(&p);
+            if p.is_dir() {
+                fs::create_dir_all(dist_dir.join(rel))
+                    .map_err(|e| format!("create {}: {e}", rel.display()))?;
+                stack.push(p);
+            } else {
+                fs::copy(&p, dist_dir.join(rel))
+                    .map_err(|e| format!("copy {}: {e}", p.display()))?;
+                copied += 1;
+            }
+        }
+    }
+    Ok(copied)
 }
 
 fn scan_mtimes(roots: &[PathBuf]) -> BTreeMap<PathBuf, SystemTime> {
@@ -621,8 +690,9 @@ fn scan_mtimes(roots: &[PathBuf]) -> BTreeMap<PathBuf, SystemTime> {
                 }
             } else if matches!(
                 p.extension().and_then(|e| e.to_str()),
-                Some("rs" | "toml" | "html" | "css")
-            ) {
+                Some("rs" | "toml" | "html")
+            ) || is_asset(&p)
+            {
                 if let Ok(mtime) = entry.metadata().and_then(|m| m.modified()) {
                     map.insert(p, mtime);
                 }
@@ -889,6 +959,36 @@ mod tests {
         assert!(injected.contains("/__lumen_version"));
         assert!(safe_rel_path("/../secret").is_none());
         assert_eq!(safe_rel_path("/app.js"), Some(PathBuf::from("app.js")));
+    }
+
+    #[test]
+    fn copies_assets_next_to_index_and_public_dir() {
+        let base = env::temp_dir().join(format!("lumen_cli_assets_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let app = base.join("app");
+        let dist = base.join("dist");
+        fs::create_dir_all(app.join("public/fonts")).unwrap();
+        fs::create_dir_all(&dist).unwrap();
+        fs::write(app.join("style.css"), "body{}").unwrap();
+        fs::write(app.join("logo.SVG"), "<svg/>").unwrap();
+        fs::write(app.join("Cargo.toml"), "[package]").unwrap();
+        fs::write(app.join("notes.md"), "x").unwrap();
+        fs::write(app.join("public/robots.txt"), "User-agent: *").unwrap();
+        fs::write(app.join("public/fonts/a.woff2"), "x").unwrap();
+        fs::write(app.join("public/data.bin"), "x").unwrap();
+
+        assert_eq!(copy_static_assets(&app, &dist).unwrap(), 5);
+        assert_eq!(
+            fs::read_to_string(dist.join("style.css")).unwrap(),
+            "body{}"
+        );
+        assert!(dist.join("logo.SVG").exists());
+        assert!(dist.join("robots.txt").exists());
+        assert!(dist.join("fonts/a.woff2").exists());
+        assert!(dist.join("data.bin").exists(), "public/ is copied as is");
+        assert!(!dist.join("Cargo.toml").exists());
+        assert!(!dist.join("notes.md").exists());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

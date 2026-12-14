@@ -77,6 +77,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `lumen::EventSource` for test doubles, and `lumen::current_event()` for the
   fixed-shape handlers. `Element` gains the field `events`.
 - `bind:value` works on `<select>`.
+- `lumen build` / `lumen dev` copy static assets to the output folder: asset
+  files next to `index.html` (`style.css`, images, fonts, ...) and the whole
+  `public/` folder. Changes to them trigger a live reload.
 
 ### Removed
 
