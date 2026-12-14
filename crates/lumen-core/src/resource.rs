@@ -1,0 +1,175 @@
+//! Asynchronous / deferred resource loading with stale-write protection.
+
+use crate::{dispose_comp_key, signal, spawn_computation_key, untrack, CompKey, Signal};
+
+/// State of an async or deferred [`Resource`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResourceState<T, E = String> {
+    Loading,
+    Ready(T),
+    Error(E),
+}
+
+/// Write handle passed to the fetcher closure of [`create_resource`].
+/// Automatically ignores completions from superseded fetches (race-condition safe).
+pub struct ResourceSetter<T, E = String> {
+    state: Signal<ResourceState<T, E>>,
+    version: Signal<u64>,
+    my_version: u64,
+}
+
+impl<T, E> Copy for ResourceSetter<T, E> {}
+
+impl<T, E> Clone for ResourceSetter<T, E> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: 'static, E: 'static> ResourceSetter<T, E> {
+    /// Returns `true` if a newer fetch or optimistic write has superseded this request.
+    #[inline]
+    pub fn is_stale(&self) -> bool {
+        self.version.get_untracked() != self.my_version
+    }
+
+    /// Transition the resource to [`ResourceState::Ready`] if this request is still current.
+    pub fn resolve(&self, value: T) {
+        if !self.is_stale() {
+            self.state.set_always(ResourceState::Ready(value));
+        }
+    }
+
+    /// Transition the resource to [`ResourceState::Error`] if this request is still current.
+    pub fn reject(&self, err: E) {
+        if !self.is_stale() {
+            self.state.set_always(ResourceState::Error(err));
+        }
+    }
+}
+
+/// Reactive resource handle (`Copy`), automatically re-fetching when dependencies
+/// read in `source` change or when [`Resource::refetch`] is called.
+pub struct Resource<T, E = String> {
+    state: Signal<ResourceState<T, E>>,
+    refetch_tick: Signal<u64>,
+    version: Signal<u64>,
+    comp: CompKey,
+}
+
+impl<T, E> Copy for Resource<T, E> {}
+
+impl<T, E> Clone for Resource<T, E> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: 'static, E: 'static> Resource<T, E> {
+    /// Borrow the current [`ResourceState`] reactively.
+    #[inline]
+    pub fn with_state<R>(&self, f: impl FnOnce(&ResourceState<T, E>) -> R) -> R {
+        self.state.with(f)
+    }
+
+    /// Reactive loading check (`true` while in [`ResourceState::Loading`]).
+    #[inline]
+    pub fn loading(&self) -> bool {
+        self.state.with(|s| matches!(s, ResourceState::Loading))
+    }
+
+    /// Underlying reactive state signal.
+    #[inline]
+    pub fn signal(&self) -> Signal<ResourceState<T, E>> {
+        self.state
+    }
+
+    /// Trigger a manual reload using the current source value.
+    pub fn refetch(&self) {
+        self.refetch_tick.update(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Optimistically set a ready value and invalidate any in-flight fetches.
+    pub fn set(&self, value: T) {
+        self.version.update(|v| *v = v.wrapping_add(1));
+        self.state.set_always(ResourceState::Ready(value));
+    }
+
+    /// Stop watching the source and drop the underlying computation.
+    pub fn dispose(&self) {
+        dispose_comp_key(self.comp);
+    }
+}
+
+impl<T: Clone + 'static, E: Clone + 'static> Resource<T, E> {
+    /// Read the current [`ResourceState`] reactively.
+    #[inline]
+    pub fn state(&self) -> ResourceState<T, E> {
+        self.state.get()
+    }
+}
+
+impl<T: Clone + 'static, E: 'static> Resource<T, E> {
+    /// Reactive `Some(T)` when [`ResourceState::Ready`], else `None`.
+    pub fn ready(&self) -> Option<T> {
+        self.state.with(|s| match s {
+            ResourceState::Ready(v) => Some(v.clone()),
+            _ => None,
+        })
+    }
+}
+
+impl<T: 'static, E: Clone + 'static> Resource<T, E> {
+    /// Reactive `Some(E)` when [`ResourceState::Error`], else `None`.
+    pub fn error(&self) -> Option<E> {
+        self.state.with(|s| match s {
+            ResourceState::Error(e) => Some(e.clone()),
+            _ => None,
+        })
+    }
+}
+
+/// Create a reactive resource driven by `source()`. Whenever signals read inside
+/// `source()` change (or `refetch()` is called), the resource enters `Loading` and
+/// invokes `fetcher(src, setter)`.
+pub fn create_resource<S, T, E>(
+    source: impl Fn() -> S + 'static,
+    fetcher: impl Fn(S, ResourceSetter<T, E>) + 'static,
+) -> Resource<T, E>
+where
+    S: 'static,
+    T: 'static,
+    E: 'static,
+{
+    let state = signal(ResourceState::Loading);
+    let refetch_tick = signal(0u64);
+    let version = signal(0u64);
+
+    let comp = spawn_computation_key(move || {
+        let _ = refetch_tick.get();
+        let src = source();
+        let mut next_ver = 0u64;
+        untrack(|| {
+            version.update(|v| {
+                *v = v.wrapping_add(1);
+                next_ver = *v;
+            });
+            state.set_always(ResourceState::Loading);
+        });
+        let setter = ResourceSetter {
+            state,
+            version,
+            my_version: next_ver,
+        };
+        untrack(|| fetcher(src, setter));
+    });
+
+    Resource {
+        state,
+        refetch_tick,
+        version,
+        comp,
+    }
+}
