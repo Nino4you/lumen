@@ -29,9 +29,17 @@ Options for `build`:
 | `--out <dir>` | `website/dist` | Output folder (only the default one is wiped before a build) |
 | `--site-url https://...` | none | Absolute URL for canonical links, `sitemap.xml` and `robots.txt` |
 
+In Git Bash, `--base /lumen/` is rewritten into a Windows path; write
+`--base lumen` there (the build refuses a base that looks like a path).
+
 The output is plain files: `index.html` per page, fingerprinted assets in
 `assets/`, `404.html`, `robots.txt` and, with `--site-url`, `sitemap.xml`.
 Any static host works.
+
+## Deployment
+
+`.github/workflows/pages.yml` builds the site on every push to `main` and
+publishes it with GitHub Pages at https://nino4you.github.io/lumen/.
 
 ## Layout
 
