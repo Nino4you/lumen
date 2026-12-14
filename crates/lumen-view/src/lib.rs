@@ -1096,6 +1096,42 @@ pub mod __view_convert {
             Rc::new(self.0.take().expect("style expr taken once"))
         }
     }
+
+    pub fn bind_value_signal(s: Signal<String>) -> Signal<String> {
+        s
+    }
+
+    pub fn bind_checked_signal(s: Signal<bool>) -> Signal<bool> {
+        s
+    }
+
+    pub fn bind_value(sig: Signal<String>) -> Rc<dyn Fn(String)> {
+        Rc::new(move |v: String| sig.set(v))
+    }
+
+    pub fn bind_value_with(
+        sig: Signal<String>,
+        user: impl Fn(String) + 'static,
+    ) -> Rc<dyn Fn(String)> {
+        Rc::new(move |v: String| {
+            sig.set(v.clone());
+            user(v);
+        })
+    }
+
+    pub fn bind_checked(sig: Signal<bool>) -> Rc<dyn Fn(String)> {
+        Rc::new(move |_: String| sig.update(|b| *b = !*b))
+    }
+
+    pub fn bind_checked_with(
+        sig: Signal<bool>,
+        user: impl Fn(String) + 'static,
+    ) -> Rc<dyn Fn(String)> {
+        Rc::new(move |v: String| {
+            sig.update(|b| *b = !*b);
+            user(v);
+        })
+    }
 }
 
 /// Readable builder: `el("button").class("filled").onclick(|| ..).child("OK")`.
@@ -1114,6 +1150,8 @@ pub struct ElementBuilder {
     on_keydown: Option<Rc<dyn Fn(String)>>,
     on_blur: Option<Rc<dyn Fn()>>,
     on_focus: Option<Rc<dyn Fn()>>,
+    bound_value: Option<Signal<String>>,
+    bound_checked: Option<Signal<bool>>,
 }
 
 pub fn el(tag: &str) -> ElementBuilder {
@@ -1132,6 +1170,8 @@ pub fn el(tag: &str) -> ElementBuilder {
         on_keydown: None,
         on_blur: None,
         on_focus: None,
+        bound_value: None,
+        bound_checked: None,
     }
 }
 
@@ -1219,6 +1259,31 @@ impl ElementBuilder {
         self.attr(name, AttrValue::BoundBool(sig))
     }
 
+    /// Two-way-bind the `value` attribute to a signal: renders the
+    /// signal's current value and writes input events back into it.
+    /// Supported on `<input>` and `<textarea>` (on a `<textarea>` the
+    /// value renders as text content). Composes with `oninput` /
+    /// `on_input` regardless of call order: the signal is written
+    /// before the user handler runs.
+    pub fn bind_value(mut self, sig: Signal<String>) -> Self {
+        self.attrs
+            .push(("value".to_string(), AttrValue::Bound(sig)));
+        self.bound_value = Some(sig);
+        self
+    }
+
+    /// Two-way-bind the `checked` attribute of a checkbox to a signal:
+    /// renders presence from the signal and toggles it on change
+    /// events. Supported on `<input type="checkbox">` only. Composes
+    /// with `on_change` regardless of call order: the signal is
+    /// toggled before the user handler runs.
+    pub fn bind_checked(mut self, sig: Signal<bool>) -> Self {
+        self.attrs
+            .push(("checked".to_string(), AttrValue::BoundBool(sig)));
+        self.bound_checked = Some(sig);
+        self
+    }
+
     /// Snake-case alias for [`onclick`](Self::onclick) (docs/api-naming.md F3).
     pub fn on_click(self, f: impl Fn() + 'static) -> Self {
         self.onclick(f)
@@ -1288,6 +1353,24 @@ impl ElementBuilder {
     }
 
     pub fn build(self) -> View {
+        let on_input = match (self.bound_value, self.on_input) {
+            (Some(sig), Some(user)) => {
+                Some(__view_convert::bind_value_with(sig, move |v: String| {
+                    user(v)
+                }))
+            }
+            (Some(sig), None) => Some(__view_convert::bind_value(sig)),
+            (None, user) => user,
+        };
+        let on_change = match (self.bound_checked, self.on_change) {
+            (Some(sig), Some(user)) => {
+                Some(__view_convert::bind_checked_with(sig, move |v: String| {
+                    user(v)
+                }))
+            }
+            (Some(sig), None) => Some(__view_convert::bind_checked(sig)),
+            (None, user) => user,
+        };
         View::Element(Element {
             tag: self.tag,
             attrs: self.attrs,
@@ -1297,9 +1380,9 @@ impl ElementBuilder {
             node_ref: self.node_ref,
             on_mount: self.on_mount,
             on_click: self.on_click,
-            on_input: self.on_input,
+            on_input,
             on_submit: self.on_submit,
-            on_change: self.on_change,
+            on_change,
             on_keydown: self.on_keydown,
             on_blur: self.on_blur,
             on_focus: self.on_focus,
@@ -1837,12 +1920,18 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
         View::Element(e) => {
             out.push_byte(b'<');
             out.push_str(&e.tag);
+            let is_textarea = e.tag == "textarea";
+            let mut textarea_value: Option<&AttrValue> = None;
             let has_dyn_class = !e.dyn_classes.is_empty();
             let has_dyn_style = !e.dyn_styles.is_empty();
             let mut dyn_class_done = false;
             let mut dyn_style_done = false;
 
             for (name, value) in &e.attrs {
+                if is_textarea && name == "value" {
+                    textarea_value = Some(value);
+                    continue;
+                }
                 if has_dyn_class && !dyn_class_done && name == "class" {
                     dyn_class_done = true;
                     let mut has_any = false;
@@ -2024,6 +2113,29 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
 
             out.push_byte(b'>');
             if !is_void_tag(&e.tag) {
+                if let Some(value) = textarea_value {
+                    match value {
+                        AttrValue::Static(s) => {
+                            out.push_byte(b'\n');
+                            out.escape_str(s);
+                        }
+                        AttrValue::StaticStr(s) => {
+                            out.push_byte(b'\n');
+                            out.escape_str(s);
+                        }
+                        AttrValue::Bound(sig) => {
+                            out.push_byte(b'\n');
+                            sig.with_untracked(|s| out.escape_str(s));
+                        }
+                        AttrValue::Dynamic(dt) => {
+                            out.push_byte(b'\n');
+                            out.write_dt(dt);
+                        }
+                        AttrValue::BoundBool(_)
+                        | AttrValue::DynamicBool(_)
+                        | AttrValue::StaticBool(_) => {}
+                    }
+                }
                 for c in &e.children {
                     render_into_sink(c, out);
                 }
@@ -2104,12 +2216,18 @@ fn render_into<F: FnMut(&str) -> std::io::Result<()>>(
         View::Element(e) => {
             push("<")?;
             push(&e.tag)?;
+            let is_textarea = e.tag == "textarea";
+            let mut textarea_value: Option<&AttrValue> = None;
             let has_dyn_class = !e.dyn_classes.is_empty();
             let has_dyn_style = !e.dyn_styles.is_empty();
             let mut dyn_class_done = false;
             let mut dyn_style_done = false;
 
             for (name, value) in &e.attrs {
+                if is_textarea && name == "value" {
+                    textarea_value = Some(value);
+                    continue;
+                }
                 if has_dyn_class && !dyn_class_done && name == "class" {
                     dyn_class_done = true;
                     let mut has_any = false;
@@ -2295,6 +2413,31 @@ fn render_into<F: FnMut(&str) -> std::io::Result<()>>(
 
             push(">")?;
             if !is_void_tag(&e.tag) {
+                if let Some(value) = textarea_value {
+                    match value {
+                        AttrValue::Static(s) => {
+                            push("\n")?;
+                            escape_html_to(s, push)?;
+                        }
+                        AttrValue::StaticStr(s) => {
+                            push("\n")?;
+                            escape_html_to(s, push)?;
+                        }
+                        AttrValue::Bound(sig) => {
+                            push("\n")?;
+                            sig.with_untracked(|s| escape_html_to(s, push))?;
+                        }
+                        AttrValue::Dynamic(dt) => {
+                            push("\n")?;
+                            let mut writer = EscapingIoWriter(push, Ok(()));
+                            let _ = dt.fmt_untracked(&mut writer);
+                            writer.1?;
+                        }
+                        AttrValue::BoundBool(_)
+                        | AttrValue::DynamicBool(_)
+                        | AttrValue::StaticBool(_) => {}
+                    }
+                }
                 for c in &e.children {
                     render_into(c, push)?;
                 }
