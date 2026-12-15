@@ -1,9 +1,9 @@
 use super::bridge;
 use super::event::{with_dom_event, WebEvent};
 use super::hooks;
-use lumivy_core::Scope;
+use lumivy_core::{__Buf, __FastCell, Scope};
 use lumivy_view::EventHandler;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use wasm_bindgen::closure::Closure;
 
@@ -47,15 +47,15 @@ struct ClickSlot {
 }
 
 struct ClickRegistry {
-    entries: Vec<ClickSlot>,
-    free: Vec<u32>,
+    entries: __Buf<ClickSlot>,
+    free: __Buf<u32>,
 }
 
 impl ClickRegistry {
     const fn new() -> Self {
         Self {
-            entries: Vec::new(),
-            free: Vec::new(),
+            entries: __Buf::new(),
+            free: __Buf::new(),
         }
     }
 }
@@ -70,15 +70,15 @@ pub(super) enum DirectHandler {
 }
 
 struct DirectRegistry {
-    entries: Vec<Option<DirectHandler>>,
-    free: Vec<u32>,
+    entries: __Buf<Option<DirectHandler>>,
+    free: __Buf<u32>,
 }
 
 impl DirectRegistry {
     const fn new() -> Self {
         Self {
-            entries: Vec::new(),
-            free: Vec::new(),
+            entries: __Buf::new(),
+            free: __Buf::new(),
         }
     }
 }
@@ -90,10 +90,10 @@ lumivy_core::__local_storage! {
     static CLICK_INSTALLED: Cell<bool> = const { Cell::new(false) };
 }
 lumivy_core::__local_storage! {
-    static REGISTRY: RefCell<ClickRegistry> = const { RefCell::new(ClickRegistry::new()) };
+    static REGISTRY: __FastCell<ClickRegistry> = const { __FastCell::new(ClickRegistry::new()) };
 }
 lumivy_core::__local_storage! {
-    static DIRECT: RefCell<DirectRegistry> = const { RefCell::new(DirectRegistry::new()) };
+    static DIRECT: __FastCell<DirectRegistry> = const { __FastCell::new(DirectRegistry::new()) };
 }
 
 fn dispatch_click(packed: u32) {
@@ -221,7 +221,7 @@ fn alloc_slot(
             handler,
         });
         if let Some(idx) = reg.free.pop() {
-            let slot = &mut reg.entries[idx as usize];
+            let slot = unsafe { reg.entries.get_unchecked_mut(idx as usize) };
             slot.next_in_owner = next_in_owner;
             slot.entry = entry;
             (pack_id(idx, slot.gen), idx)

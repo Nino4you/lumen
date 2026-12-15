@@ -5,10 +5,54 @@ mod subscribe;
 pub(crate) use slots::*;
 pub(crate) use subscribe::subscribe_slow;
 
+use crate::{__Buf, __FastCell};
 use std::any::{Any, TypeId};
-use std::cell::{Cell, RefCell, UnsafeCell};
+#[cfg(not(target_arch = "wasm32"))]
+use std::cell::RefCell;
+use std::cell::{Cell, UnsafeCell};
 use std::ptr::null_mut;
 use std::rc::Rc;
+
+#[cfg(target_arch = "wasm32")]
+crate::__local_storage! {
+    static CONTEXT_DROP_HOOK: Cell<Option<fn(&Runtime, u32)>> = const { Cell::new(None) };
+}
+#[cfg(target_arch = "wasm32")]
+crate::__local_storage! {
+    static BATCH_ENQUEUE_HOOK: Cell<Option<fn(&Runtime, CompKey, bool)>> = const { Cell::new(None) };
+}
+#[cfg(target_arch = "wasm32")]
+crate::__local_storage! {
+    static RUN_SCOPE_DISPOSE_HOOK: Cell<Option<fn(&Runtime, ScopeKey)>> = const { Cell::new(None) };
+}
+#[cfg(target_arch = "wasm32")]
+crate::__local_storage! {
+    static COMP_DISPOSED_HOOK: Cell<Option<fn(&Runtime, usize)>> = const { Cell::new(None) };
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn enable_context_hook() {
+    CONTEXT_DROP_HOOK.with(|c| c.set(Some(Runtime::drop_contexts_impl)));
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn enable_batch_hook() {
+    BATCH_ENQUEUE_HOOK.with(|c| c.set(Some(Runtime::enqueue_batch_impl)));
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn enable_run_scope_dispose_hook() {
+    RUN_SCOPE_DISPOSE_HOOK.with(|c| c.set(Some(Runtime::dispose_scope::<false>)));
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn enable_comp_disposed_hook() {
+    COMP_DISPOSED_HOOK.with(|c| c.set(Some(Runtime::finish_disposed_running_impl)));
+}
 
 unsafe fn call_closure<F: FnMut()>(ptr: *mut ()) {
     (&mut *(ptr as *mut F))()
@@ -26,7 +70,7 @@ pub(crate) struct Runtime {
     pub(crate) state: Cell<u32>,
     pub(crate) current_comp: Cell<CompKey>,
     pub(crate) current_scope: Cell<ScopeKey>,
-    pub(crate) comps: UnsafeCell<Vec<CompSlot>>,
+    pub(crate) comps: UnsafeCell<__Buf<CompSlot>>,
     // --- Hot cache line 2 ---
     pub(crate) effect_queue: UnsafeCell<CursorQueue>,
     pub(crate) notifying_comp: Cell<CompKey>,
@@ -36,17 +80,20 @@ pub(crate) struct Runtime {
     // --- Cold metadata ---
     pub(crate) ssr_scope: Cell<ScopeKey>,
     pub(crate) next_sig_id: Cell<u64>,
-    pub(crate) comp_meta: UnsafeCell<Vec<CompMeta>>,
-    pub(crate) free_comps: UnsafeCell<Vec<u32>>,
-    pub(crate) scopes: RefCell<Vec<ScopeSlot>>,
-    pub(crate) free_scopes: RefCell<Vec<u32>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) comp_meta: UnsafeCell<__Buf<CompMeta>>,
+    pub(crate) free_comps: UnsafeCell<__Buf<u32>>,
+    pub(crate) scopes: __FastCell<__Buf<ScopeSlot>>,
+    pub(crate) free_scopes: __FastCell<__Buf<u32>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) scratch_subs: UnsafeCell<Vec<CompKey>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) scratch_in_use: Cell<bool>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) signal_drops: RefCell<Vec<Option<SignalDrop>>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) free_signal_drops: RefCell<Vec<usize>>,
-    pub(crate) contexts: RefCell<Vec<ContextEntry>>,
+    pub(crate) contexts: __FastCell<__Buf<ContextEntry>>,
     pub(crate) free_context: Cell<u32>,
 }
 
@@ -56,7 +103,7 @@ impl Runtime {
             state: Cell::new(0),
             current_comp: Cell::new(NONE_KEY),
             current_scope: Cell::new(NONE_KEY),
-            comps: UnsafeCell::new(Vec::new()),
+            comps: UnsafeCell::new(__Buf::new()),
             effect_queue: UnsafeCell::new(CursorQueue::new()),
             notifying_comp: Cell::new(NONE_KEY),
             notifying_sig: Cell::new(0),
@@ -64,17 +111,20 @@ impl Runtime {
             pending_effects: UnsafeCell::new(CursorQueue::new()),
             ssr_scope: Cell::new(NONE_KEY),
             next_sig_id: Cell::new(1),
-            comp_meta: UnsafeCell::new(Vec::new()),
-            free_comps: UnsafeCell::new(Vec::new()),
-            scopes: RefCell::new(Vec::new()),
-            free_scopes: RefCell::new(Vec::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            comp_meta: UnsafeCell::new(__Buf::new()),
+            free_comps: UnsafeCell::new(__Buf::new()),
+            scopes: __FastCell::new(__Buf::new()),
+            free_scopes: __FastCell::new(__Buf::new()),
+            #[cfg(not(target_arch = "wasm32"))]
             scratch_subs: UnsafeCell::new(Vec::new()),
+            #[cfg(not(target_arch = "wasm32"))]
             scratch_in_use: Cell::new(false),
             #[cfg(not(target_arch = "wasm32"))]
             signal_drops: RefCell::new(Vec::new()),
             #[cfg(not(target_arch = "wasm32"))]
             free_signal_drops: RefCell::new(Vec::new()),
-            contexts: RefCell::new(Vec::new()),
+            contexts: __FastCell::new(__Buf::new()),
             free_context: Cell::new(0),
         }
     }
@@ -90,9 +140,9 @@ impl Runtime {
         self.alloc_scope_locked(&mut scopes)
     }
 
-    pub(crate) fn alloc_scope_locked(&self, scopes: &mut Vec<ScopeSlot>) -> ScopeKey {
+    pub(crate) fn alloc_scope_locked(&self, scopes: &mut __Buf<ScopeSlot>) -> ScopeKey {
         if let Some(idx) = self.free_scopes.borrow_mut().pop() {
-            let slot = &mut scopes[idx as usize];
+            let slot = unsafe { scopes.get_unchecked_mut(idx as usize) };
             let mut next_gen = slot.gen.wrapping_add(1);
             if next_gen == 0 {
                 next_gen = 1;
@@ -127,10 +177,10 @@ impl Runtime {
                 #[cfg(not(target_arch = "wasm32"))]
                 inline_comps: [NONE_KEY; 4],
                 parent: NONE_KEY,
-                comps: Vec::new(),
-                children: Vec::new(),
-                cleanups: Vec::new(),
-                signals: Vec::new(),
+                comps: __Buf::new(),
+                children: __Buf::new(),
+                cleanups: __Buf::new(),
+                signals: __Buf::new(),
             });
             pack_key(idx, gen)
         }
@@ -145,7 +195,7 @@ impl Runtime {
         self.scopes.borrow().get(idx).is_some_and(|s| s.gen == gen)
     }
 
-    pub(crate) fn dispose_scope(&self, key: ScopeKey, free_signals: bool) {
+    pub(crate) fn dispose_scope<const FREE_SIGNALS: bool>(&self, key: ScopeKey) {
         if key == NONE_KEY {
             return;
         }
@@ -167,7 +217,7 @@ impl Runtime {
                     && slot.comps.is_empty()
                     && slot.cleanups.is_empty()
                     && slot.ctx_head == 0
-                    && (!free_signals || slot.signals.is_empty())
+                    && (!FREE_SIGNALS || slot.signals.is_empty())
                 {
                     slot.gen = slot.gen.wrapping_add(1);
                     slot.parent = NONE_KEY;
@@ -210,33 +260,44 @@ impl Runtime {
             let children = std::mem::take(&mut slot.children);
             let comps = std::mem::take(&mut slot.comps);
             let cleanups = std::mem::take(&mut slot.cleanups);
-            let signals = if free_signals {
+            let signals = if FREE_SIGNALS {
                 std::mem::take(&mut slot.signals)
             } else {
                 slot.signals.clear();
-                Vec::new()
+                __Buf::new()
             };
             let ctx_head = std::mem::take(&mut slot.ctx_head);
             (
                 inline_arr, inline_len, children, comps, cleanups, signals, ctx_head,
             )
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let contexts = self.take_contexts(ctx_head);
 
         for c in children.into_iter().rev() {
-            self.dispose_scope(c, free_signals);
+            self.dispose_scope::<FREE_SIGNALS>(c);
         }
         for k in comps.into_iter().rev() {
             self.dispose_comp(k);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         for &k in inline_arr[..inline_len].iter().rev() {
             self.dispose_comp(k);
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (inline_arr, inline_len);
         for cb in cleanups.into_iter().rev() {
             cb();
         }
+        #[cfg(not(target_arch = "wasm32"))]
         drop(contexts);
-        if free_signals {
+        #[cfg(target_arch = "wasm32")]
+        if ctx_head != 0 {
+            if let Some(f) = CONTEXT_DROP_HOOK.with(Cell::get) {
+                f(self, ctx_head);
+            }
+        }
+        if FREE_SIGNALS {
             #[cfg(target_arch = "wasm32")]
             for (ptr, drop_fn) in signals {
                 unsafe { drop_fn(ptr) };
@@ -257,15 +318,21 @@ impl Runtime {
         self.free_scopes.borrow_mut().push(idx as u32);
     }
 
-    /// Free a scope's context chain. Values are returned so they drop outside the borrow.
-    fn take_contexts(&self, mut head: u32) -> Vec<Rc<dyn Any>> {
-        let mut out = Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    fn take_contexts(&self, head: u32) -> Vec<Rc<dyn Any>> {
         if head == 0 {
-            return out;
+            return Vec::new();
         }
+        self.take_contexts_impl(head)
+    }
+
+    /// Free a scope's context chain. Values are returned so they drop outside the borrow.
+    fn take_contexts_impl(&self, mut head: u32) -> __Buf<Rc<dyn Any>> {
+        let mut out = __Buf::new();
         let mut all = self.contexts.borrow_mut();
         while head != 0 {
-            let e = &mut all[head as usize - 1];
+            let e = unsafe { all.get_unchecked_mut(head as usize - 1) };
             if let Some(v) = e.val.take() {
                 out.push(v);
             }
@@ -276,9 +343,33 @@ impl Runtime {
         out
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn drop_contexts_impl(&self, head: u32) {
+        drop(self.take_contexts_impl(head));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(super) fn enqueue_batch(&self, key: CompKey, is_computed: bool) {
+        if let Some(f) = BATCH_ENQUEUE_HOOK.with(Cell::get) {
+            f(self, key, is_computed);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn enqueue_batch_impl(&self, key: CompKey, is_computed: bool) {
+        unsafe {
+            if is_computed {
+                (&mut *self.pending_computeds.get()).push(key);
+            } else {
+                (&mut *self.pending_effects.get()).push(key);
+            }
+        }
+    }
+
     /// Store `val` in a free context entry linked before `next`. Returns its handle.
     pub(crate) fn alloc_context(
-        all: &mut Vec<ContextEntry>,
+        all: &mut __Buf<ContextEntry>,
         free: &Cell<u32>,
         tid: TypeId,
         val: Rc<dyn Any>,
@@ -301,6 +392,23 @@ impl Runtime {
         }
     }
 
+    #[inline]
+    pub(super) fn dispose_run_scope(&self, key: ScopeKey) {
+        if key == NONE_KEY {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(f) = RUN_SCOPE_DISPOSE_HOOK.with(Cell::get) {
+                f(self, key);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.dispose_scope::<false>(key);
+        }
+    }
+
     /// Resolve owner scope for a newly created computation when no explicit
     /// scope was passed: explicit `current_scope` (e.g. `scope.run(...)`)
     /// takes precedence, else the running computation's per-run scope, else None.
@@ -314,11 +422,21 @@ impl Runtime {
             let (idx, gen) = unpack_key(comp);
             let existing = unsafe {
                 let comps = &*self.comps.get();
-                let meta = &*self.comp_meta.get();
-                comps
-                    .get(idx)
-                    .filter(|s| s.gen == gen)
-                    .map(|s| (s.run_scope, meta[idx].owner_scope))
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let meta = &*self.comp_meta.get();
+                    comps
+                        .get(idx)
+                        .filter(|s| s.gen == gen)
+                        .map(|s| (s.run_scope, meta[idx].owner_scope))
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    comps
+                        .get(idx)
+                        .filter(|s| s.gen == gen)
+                        .map(|s| (s.run_scope, s.owner_scope))
+                }
             };
             if let Some((run_sc, owner_sc)) = existing {
                 if run_sc != NONE_KEY {
@@ -348,42 +466,55 @@ impl Runtime {
                 if attached {
                     return Some(new_sc);
                 }
-                self.dispose_scope(new_sc, false);
+                self.dispose_scope::<false>(new_sc);
             }
         }
         None
     }
 
-    pub(crate) fn create_effect_with_owner<F: FnMut() + 'static>(
+    pub(crate) fn create_effect_in_scope<F: FnMut() + 'static>(
         &self,
-        explicit_owner: Option<ScopeKey>,
+        sc_key: ScopeKey,
         f: F,
     ) -> CompKey {
         let data = Box::into_raw(Box::new(f)) as *mut ();
-        self.create_effect_erased(explicit_owner, call_closure::<F>, data, drop_closure::<F>)
+        self.create_effect_in_scope_erased(sc_key, call_closure::<F>, data, drop_closure::<F>)
     }
 
-    fn create_effect_erased(
+    pub(crate) fn create_effect_auto<F: FnMut() + 'static>(&self, f: F) -> CompKey {
+        let data = Box::into_raw(Box::new(f)) as *mut ();
+        self.create_effect_auto_erased(call_closure::<F>, data, drop_closure::<F>)
+    }
+
+    fn create_effect_in_scope_erased(
         &self,
-        explicit_owner: Option<ScopeKey>,
+        sc_key: ScopeKey,
         call: unsafe fn(*mut ()),
         data: *mut (),
         drop_fn: unsafe fn(*mut ()),
     ) -> CompKey {
-        let owner = explicit_owner.or_else(|| self.resolve_owner_scope());
-        if let Some(sc_key) = owner {
-            let (idx, gen) = unpack_key(sc_key);
-            let mut scopes = self.scopes.borrow_mut();
-            if sc_key == NONE_KEY || !scopes.get(idx).is_some_and(|s| s.gen == gen) {
-                drop(scopes);
-                unsafe { drop_fn(data) };
-                return NONE_KEY;
-            }
-            let key = self.alloc_comp_erased(call, data, drop_fn, false, true, sc_key);
-            scopes[idx].push_comp(key);
+        let (idx, gen) = unpack_key(sc_key);
+        let mut scopes = self.scopes.borrow_mut();
+        if sc_key == NONE_KEY || !scopes.get(idx).is_some_and(|s| s.gen == gen) {
             drop(scopes);
-            self.run_comp(key);
-            return key;
+            unsafe { drop_fn(data) };
+            return NONE_KEY;
+        }
+        let key = self.alloc_comp_erased(call, data, drop_fn, false, true, sc_key);
+        unsafe { scopes.get_unchecked_mut(idx) }.push_comp(key);
+        drop(scopes);
+        self.run_comp(key);
+        key
+    }
+
+    fn create_effect_auto_erased(
+        &self,
+        call: unsafe fn(*mut ()),
+        data: *mut (),
+        drop_fn: unsafe fn(*mut ()),
+    ) -> CompKey {
+        if let Some(sc_key) = self.resolve_owner_scope() {
+            return self.create_effect_in_scope_erased(sc_key, call, data, drop_fn);
         }
         let key = self.alloc_comp_erased(call, data, drop_fn, false, false, NONE_KEY);
         self.run_comp(key);
@@ -423,7 +554,7 @@ impl Runtime {
                 return NONE_KEY;
             }
             let key = self.alloc_comp_erased(call, data, drop_fn, false, true, scope_key);
-            scopes[idx].push_comp(key);
+            unsafe { scopes.get_unchecked_mut(idx) }.push_comp(key);
             key
         };
         if header.sub0.get() == NONE_KEY {
@@ -508,7 +639,6 @@ impl Runtime {
         let cur = self.current_comp.get();
         if cur != NONE_KEY
             && header.sub0.get() != cur
-            && header.sub1.get() != cur
             && !(self.notifying_comp.get() == cur && self.notifying_sig.get() == header.sig_id)
         {
             subscribe_slow(header, self, cur);
@@ -556,6 +686,7 @@ impl Runtime {
             | (if scope_owned { FLAG_SCOPE_OWNED } else { 0 });
         unsafe {
             let comps = &mut *self.comps.get();
+            #[cfg(not(target_arch = "wasm32"))]
             let meta = &mut *self.comp_meta.get();
             if let Some(idx) = (&mut *self.free_comps.get()).pop() {
                 let slot = comps.get_unchecked_mut(idx as usize);
@@ -568,10 +699,18 @@ impl Runtime {
                 slot.run_scope = NONE_KEY;
                 slot.call = Some(call);
                 slot.data = data;
-                let m = meta.get_unchecked_mut(idx as usize);
-                m.owner_scope = owner_scope;
-                m.drop_fn = Some(drop_fn);
-                m.known_sigs = [0; 4];
+                #[cfg(target_arch = "wasm32")]
+                {
+                    slot.owner_scope = owner_scope;
+                    slot.drop_fn = Some(drop_fn);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let m = meta.get_unchecked_mut(idx as usize);
+                    m.owner_scope = owner_scope;
+                    m.drop_fn = Some(drop_fn);
+                    m.known_sigs = [0; 4];
+                }
                 pack_key(idx, next_gen)
             } else {
                 let idx_usize = comps.len();
@@ -589,7 +728,12 @@ impl Runtime {
                     run_scope: NONE_KEY,
                     gen,
                     flags,
+                    #[cfg(target_arch = "wasm32")]
+                    owner_scope,
+                    #[cfg(target_arch = "wasm32")]
+                    drop_fn: Some(drop_fn),
                 });
+                #[cfg(not(target_arch = "wasm32"))]
                 meta.push(CompMeta {
                     owner_scope,
                     drop_fn: Some(drop_fn),
@@ -609,15 +753,33 @@ impl Runtime {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(super) fn finish_disposed_running(&self, idx: usize) {
+        if let Some(f) = COMP_DISPOSED_HOOK.with(Cell::get) {
+            f(self, idx);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[cold]
     #[inline(never)]
     pub(super) fn finish_disposed_running(&self, idx: usize) {
+        self.finish_disposed_running_impl(idx);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_disposed_running_impl(&self, idx: usize) {
         let dead = unsafe {
             let comps = &mut *self.comps.get();
             let slot = comps.get_unchecked_mut(idx);
             slot.call = None;
             let data = slot.data;
             slot.data = null_mut();
+            #[cfg(target_arch = "wasm32")]
+            let drop_fn = slot.drop_fn.take();
+            #[cfg(not(target_arch = "wasm32"))]
             let drop_fn = (&mut *self.comp_meta.get())
                 .get_unchecked_mut(idx)
                 .drop_fn
@@ -642,9 +804,7 @@ impl Runtime {
         data: *mut (),
         sig_id: u64,
     ) {
-        if old_run_scope != NONE_KEY {
-            self.dispose_scope(old_run_scope, false);
-        }
+        self.dispose_run_scope(old_run_scope);
         let prev_current = self.current_comp.replace(key);
         let prev_scope = self.current_scope.replace(NONE_KEY);
         let prev_sig = self.notifying_sig.replace(sig_id);
@@ -739,6 +899,9 @@ impl Runtime {
                         slot.call = None;
                         let data = slot.data;
                         slot.data = null_mut();
+                        #[cfg(target_arch = "wasm32")]
+                        let drop_fn = slot.drop_fn.take();
+                        #[cfg(not(target_arch = "wasm32"))]
                         let drop_fn = (&mut *self.comp_meta.get())
                             .get_unchecked_mut(idx)
                             .drop_fn
@@ -751,9 +914,7 @@ impl Runtime {
         }) else {
             return;
         };
-        if old_run_scope != NONE_KEY {
-            self.dispose_scope(old_run_scope, false);
-        }
+        self.dispose_run_scope(old_run_scope);
         if let Some((drop_fn, data)) = dead {
             unsafe { drop_fn(data) };
         }
@@ -774,10 +935,21 @@ impl Drop for Runtime {
             }
         }
         let comps = std::mem::take(self.comps.get_mut());
-        let meta = std::mem::take(self.comp_meta.get_mut());
-        for (slot, mut m) in comps.into_iter().zip(meta) {
-            if let Some(drop_fn) = m.drop_fn.take() {
-                unsafe { drop_fn(slot.data) };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let meta = std::mem::take(self.comp_meta.get_mut());
+            for (slot, mut m) in comps.into_iter().zip(meta) {
+                if let Some(drop_fn) = m.drop_fn.take() {
+                    unsafe { drop_fn(slot.data) };
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            for mut slot in comps {
+                if let Some(drop_fn) = slot.drop_fn.take() {
+                    unsafe { drop_fn(slot.data) };
+                }
             }
         }
         #[cfg(not(target_arch = "wasm32"))]

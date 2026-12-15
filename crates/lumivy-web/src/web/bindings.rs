@@ -4,7 +4,7 @@ use super::hooks;
 use super::WebDom;
 use crate::backend::DomBackend;
 use lumivy_core::{Effect, Scope};
-use lumivy_view::{AttrValue, Element};
+use lumivy_view::{is_aria_bool_attr, AttrValue, Element};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -57,20 +57,35 @@ impl DynAttrReapply {
         }
     }
 
-    fn apply(&self, el_id: u32, name: &str, v: &str, is_first: bool) {
-        if bridge::set_attr(el_id, name, v, is_first) {
-            if let Some(state) = &self.class_state {
-                for (cls, active) in state.borrow().iter() {
-                    if *active {
-                        bridge::toggle_class(el_id, cls, true);
-                    }
+    fn reapply_extras(&self, el_id: u32) {
+        if let Some(state) = &self.class_state {
+            for (cls, active) in state.borrow().iter() {
+                if *active {
+                    bridge::toggle_class(el_id, cls, true);
                 }
             }
-            if let Some(state) = &self.style_state {
-                for (prop, val) in state.borrow().iter() {
-                    if !val.is_empty() {
-                        bridge::set_style(el_id, prop, val);
-                    }
+        }
+        if let Some(state) = &self.style_state {
+            for (prop, val) in state.borrow().iter() {
+                if !val.is_empty() {
+                    bridge::set_style(el_id, prop, val);
+                }
+            }
+        }
+    }
+
+    fn apply(&self, el_id: u32, name: &str, v: &str, is_first: bool) {
+        if bridge::set_attr(el_id, name, v, is_first) {
+            self.reapply_extras(el_id);
+        }
+    }
+
+    fn apply_opt(&self, el_id: u32, name: &str, v: Option<&str>, is_first: bool) {
+        match v {
+            Some(s) => self.apply(el_id, name, s, is_first),
+            None => {
+                if bridge::remove_attr(el_id, name) {
+                    self.reapply_extras(el_id);
                 }
             }
         }
@@ -105,8 +120,8 @@ pub(super) fn wire_element_bindings(
                 AttrValue::StaticStr(s) => {
                     bridge::set_attr(el_id, name, s, false);
                 }
-                AttrValue::StaticBool(true) => {
-                    bridge::set_bool_attr(el_id, name, true, false);
+                AttrValue::StaticBool(on) if *on || is_aria_bool_attr(name) => {
+                    bridge::set_bool_attr(el_id, name, *on, false);
                 }
                 _ => {}
             }
@@ -127,9 +142,11 @@ pub(super) fn wire_rich_bindings_impl(
     set_static_attrs: bool,
 ) {
     let is_dyn_attr = |n: &str, v: &AttrValue| {
-        matches!(v, AttrValue::Bound(_) | AttrValue::Dynamic(_))
-            && ((n == "class" && !e.dyn_classes.is_empty())
-                || (n == "style" && !e.dyn_styles.is_empty()))
+        matches!(
+            v,
+            AttrValue::Bound(_) | AttrValue::Dynamic(_) | AttrValue::DynamicOption(_)
+        ) && ((n == "class" && !e.dyn_classes.is_empty())
+            || (n == "style" && !e.dyn_styles.is_empty()))
     };
     let has_dyn_class = e
         .attrs
@@ -194,7 +211,23 @@ pub(super) fn wire_rich_bindings_impl(
                     reapply.apply(el2.id(), &name, &buf, is_first);
                 });
             }
-            AttrValue::Static(_) | AttrValue::StaticStr(_) | AttrValue::StaticBool(_) => {}
+            AttrValue::DynamicOption(f) => {
+                let f = f.clone();
+                let el2 = el.clone();
+                let name = name.clone();
+                let reapply = DynAttrReapply::for_attr(&name, &dyn_class_state, &dyn_style_state);
+                let mut first = !set_static_attrs;
+                let _ = Effect::new_in(scope, move || {
+                    let is_first = first;
+                    first = false;
+                    let val = f();
+                    reapply.apply_opt(el2.id(), &name, val.as_deref(), is_first);
+                });
+            }
+            AttrValue::Static(_)
+            | AttrValue::StaticStr(_)
+            | AttrValue::StaticBool(_)
+            | AttrValue::Omitted => {}
         }
     }
 

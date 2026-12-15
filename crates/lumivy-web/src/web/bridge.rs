@@ -3,9 +3,9 @@
 //! Eliminates per-node `web-sys` FFI crossings and externref churn across the
 //! entire browser renderer.
 
-use super::delegated;
+use super::hooks;
 use super::template::FastEl;
-use std::cell::RefCell;
+use lumivy_core::{__Buf, __FastCell};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
@@ -40,6 +40,38 @@ function run_ops(ops, strsBytes, frag) {
     let ip = 0;
     let sOff = 0;
     const opsLen = ops.length;
+    function walk_one(root, walk) {
+        let cur = root;
+        const wl = walk.length;
+        for (let wi = 0; wi < wl; wi++) {
+            const w = walk[wi];
+            switch (w) {
+                case 0: cur = cur.firstChild; break;
+                case 1: cur = cur.nextSibling; break;
+                case 2: cur = cur.parentNode; break;
+                case 3: NODES[ops[ip++]] = cur; break;
+                case 4: { const l = ops[ip++]; cur.data = str.slice(sOff, sOff += l); break; }
+                case 5: { const id = ops[ip++]; const l = ops[ip++]; NODES[id] = cur; cur.data = str.slice(sOff, sOff += l); break; }
+                case 6: cur.__lc = ops[ip++]; break;
+                case 7: { const nl = ops[ip++]; const vl = ops[ip++]; cur.setAttribute(str.slice(sOff, sOff += nl), str.slice(sOff, sOff += vl)); break; }
+                case 8: { const l = ops[ip++]; cur.firstChild.data = str.slice(sOff, sOff += l); break; }
+                case 9: { const id = ops[ip++]; const l = ops[ip++]; const t = cur.firstChild; NODES[id] = t; t.data = str.slice(sOff, sOff += l); break; }
+                case 10: cur.firstChild.__lc = ops[ip++]; break;
+                case 11: cur = cur.parentNode.nextSibling; break;
+                case 12:
+                case 14: {
+                    const n = w === 14 ? cur.firstChild : cur;
+                    const tag = ops[ip++];
+                    if (tag === 0) { const l = ops[ip++]; n.data = str.slice(sOff, sOff += l); }
+                    else if (tag === 1) { const id = ops[ip++]; const l = ops[ip++]; NODES[id] = n; n.data = str.slice(sOff, sOff += l); }
+                    else if (tag === 2) { n.data = ''; }
+                    else { NODES[ops[ip++]] = n; }
+                    break;
+                }
+                case 13: wi += 2; cur = cur.nextSibling.nextSibling; break;
+            }
+        }
+    }
     while (ip < opsLen) {
         const op = ops[ip++];
         if (op === 1) {
@@ -47,26 +79,9 @@ function run_ops(ops, strsBytes, frag) {
             let count = ops[ip++];
             const tpl = TEMPLATES[tplId];
             const walk = WALKS[tplId];
-            const wl = walk.length;
             while (count-- > 0) {
                 const root = tpl.cloneNode(true);
-                let cur = root;
-                for (let wi = 0; wi < wl; wi++) {
-                    switch (walk[wi]) {
-                        case 0: cur = cur.firstChild; break;
-                        case 1: cur = cur.nextSibling; break;
-                        case 2: cur = cur.parentNode; break;
-                        case 3: NODES[ops[ip++]] = cur; break;
-                        case 4: { const l = ops[ip++]; cur.data = str.slice(sOff, sOff += l); break; }
-                        case 5: { const id = ops[ip++]; const l = ops[ip++]; NODES[id] = cur; cur.data = str.slice(sOff, sOff += l); break; }
-                        case 6: cur.__lc = ops[ip++]; break;
-                        case 7: { const nl = ops[ip++]; const vl = ops[ip++]; cur.setAttribute(str.slice(sOff, sOff += nl), str.slice(sOff, sOff += vl)); break; }
-                        case 8: { const l = ops[ip++]; cur.firstChild.data = str.slice(sOff, sOff += l); break; }
-                        case 9: { const id = ops[ip++]; const l = ops[ip++]; const t = cur.firstChild; NODES[id] = t; t.data = str.slice(sOff, sOff += l); break; }
-                        case 10: cur.firstChild.__lc = ops[ip++]; break;
-                        case 11: cur = cur.parentNode.nextSibling; break;
-                    }
-                }
+                walk_one(root, walk);
                 if (frag) frag.appendChild(root);
             }
         } else if (op === 2) {
@@ -81,6 +96,14 @@ function run_ops(ops, strsBytes, frag) {
         } else if (op === 6) {
             const id = ops[ip++];
             if (frag) frag.appendChild(NODES[id]);
+        } else if (op === 7) {
+            const tplId = ops[ip++];
+            const rc = ops[ip++];
+            const root = TEMPLATES[tplId].cloneNode(true);
+            const ch = root.childNodes;
+            for (let k = 0; k < rc; k++) NODES[ops[ip++]] = ch[k];
+            walk_one(root, WALKS[tplId]);
+            if (frag) frag.appendChild(root);
         }
     }
 }
@@ -93,7 +116,7 @@ export function lumivy_reg_tpl(html, walkOps) {
     const t = document.createElement('template');
     t.innerHTML = html;
     const id = TEMPLATES.length;
-    TEMPLATES.push(t.content.firstChild);
+    TEMPLATES.push(t.content.childNodes.length === 1 ? t.content.firstChild : t.content);
     WALKS.push(walkOps.slice());
     return id;
 }
@@ -102,8 +125,9 @@ export function lumivy_flush(ops, strsBytes, anchorId, refId) {
     const anchor = anchorId ? NODES[anchorId] : null;
     const frag = anchor ? document.createDocumentFragment() : null;
     if (ops.length) run_ops(ops, strsBytes, frag);
-    if (anchor && frag && anchor.parentNode) {
-        anchor.parentNode.insertBefore(frag, (refId ? NODES[refId] : null) || anchor);
+    if (anchor && frag) {
+        if (refId === 0xFFFFFFFF) anchor.appendChild(frag);
+        else if (anchor.parentNode) anchor.parentNode.insertBefore(frag, (refId ? NODES[refId] : null) || anchor);
     }
 }
 
@@ -152,7 +176,7 @@ export function lumivy_op(op, a, b, c) {
         case 11: {
             const t = NODES[a];
             if (!t || t.nodeType !== 3) return 0;
-            const rest = t.splitText(b) || t.nextSibling;
+            const rest = b < t.data.length ? t.splitText(b) : t.nextSibling;
             if (!rest) return 0;
             NODES[c] = rest;
             return 1;
@@ -238,6 +262,11 @@ export function lumivy_str_op(op, id, a, b) {
         const e = NODES[id];
         if (!e) return 0;
         const on = b.length > 0, guard = op === 4;
+        if (a.length > 5 && a.slice(0, 5).toLowerCase() === 'aria-') {
+            const v = on ? 'true' : 'false';
+            if (!(guard && e.getAttribute(a) === v)) e.setAttribute(a, v);
+            return 0;
+        }
         if (on) { if (!(guard && e.getAttribute(a) === '')) e.setAttribute(a, ''); }
         else { if (!(guard && !e.hasAttribute(a))) e.removeAttribute(a); }
         if (a === 'checked' && e.tagName === 'INPUT' && e.checked !== on) e.checked = on;
@@ -285,6 +314,12 @@ export function lumivy_str_op(op, id, a, b) {
     if (op === 17) {
         if (CUR_EV instanceof DragEvent && CUR_EV.dataTransfer) CUR_EV.dataTransfer.setData(a, b);
         return 0;
+    }
+    if (op === 18) {
+        const e = NODES[id];
+        if (!e || !e.hasAttribute(a)) return 0;
+        e.removeAttribute(a);
+        return 1;
     }
     return 0;
 }
@@ -340,6 +375,7 @@ pub(super) const OP_INSTANTIATE_N: u32 = 1;
 pub(super) const OP_TOGGLE_CLASS: u32 = 2;
 pub(super) const OP_SET_TEXT: u32 = 3;
 pub(super) const OP_APPEND_ID: u32 = 6;
+pub(super) const OP_INSTANTIATE_MULTI: u32 = 7;
 
 pub(super) const WALK_FIRST_CHILD: u8 = 0;
 pub(super) const WALK_NEXT_SIBLING: u8 = 1;
@@ -363,15 +399,16 @@ pub(super) struct CachedTemplate {
 }
 
 pub(super) struct BridgeState {
-    pub(super) ref_counts: Vec<u16>,
-    pub(super) click_heads: Vec<u32>,
-    free_ids: Vec<u32>,
-    pending_frees: Vec<u32>,
+    pub(super) ref_counts: __Buf<u16>,
+    pub(super) click_heads: __Buf<u32>,
+    free_ids: __Buf<u32>,
+    pending_frees: __Buf<u32>,
     batch_depth: u32,
-    pub(super) ops: Vec<u32>,
-    pub(super) strs: Vec<u8>,
+    pub(super) ops: __Buf<u32>,
+    pub(super) strs: __Buf<u8>,
     pub(super) last_inst: Option<(u32, usize, usize)>,
     pub(super) templates: Vec<CachedTemplate>,
+    pub(super) static_templates: __Buf<(usize, usize, u32)>,
     pub(super) interned_classes: Vec<Rc<str>>,
     pub(super) scratch_html: String,
     pub(super) scratch_walk: Vec<u8>,
@@ -380,15 +417,16 @@ pub(super) struct BridgeState {
 impl BridgeState {
     const fn new() -> Self {
         Self {
-            ref_counts: Vec::new(),
-            click_heads: Vec::new(),
-            free_ids: Vec::new(),
-            pending_frees: Vec::new(),
+            ref_counts: __Buf::new(),
+            click_heads: __Buf::new(),
+            free_ids: __Buf::new(),
+            pending_frees: __Buf::new(),
             batch_depth: 0,
-            ops: Vec::new(),
-            strs: Vec::new(),
+            ops: __Buf::new(),
+            strs: __Buf::new(),
             last_inst: None,
             templates: Vec::new(),
+            static_templates: __Buf::new(),
             interned_classes: Vec::new(),
             scratch_html: String::new(),
             scratch_walk: Vec::new(),
@@ -418,8 +456,10 @@ impl BridgeState {
             self.click_heads.push(0);
         }
         let id = if let Some(id) = self.free_ids.pop() {
-            self.ref_counts[id as usize] = 1;
-            self.click_heads[id as usize] = 0;
+            unsafe {
+                *self.ref_counts.get_unchecked_mut(id as usize) = 1;
+                *self.click_heads.get_unchecked_mut(id as usize) = 0;
+            }
             id
         } else {
             let id = self.ref_counts.len() as u32;
@@ -432,7 +472,7 @@ impl BridgeState {
 
     #[inline]
     pub(super) fn clone_id_ref(&mut self, r: &ArenaRef) -> ArenaRef {
-        let rc = &mut self.ref_counts[r.0 as usize];
+        let rc = unsafe { self.ref_counts.get_unchecked_mut(r.0 as usize) };
         *rc = rc.saturating_add(1);
         ArenaRef(r.0)
     }
@@ -446,6 +486,23 @@ impl BridgeState {
         let rc: Rc<str> = Rc::from(cls);
         self.interned_classes.push(Rc::clone(&rc));
         rc
+    }
+
+    pub(super) fn lookup_or_register_static_tpl(
+        &mut self,
+        html: &'static str,
+        walk: &'static [u8],
+    ) -> u32 {
+        let hp = html.as_ptr() as usize;
+        let wp = walk.as_ptr() as usize;
+        for &(eh, ew, id) in self.static_templates.as_slice() {
+            if eh == hp && ew == wp {
+                return id;
+            }
+        }
+        let id = lumivy_reg_tpl(html, walk);
+        self.static_templates.push((hp, wp, id));
+        id
     }
 
     pub(super) fn lookup_or_register_template(&mut self, hash: u64, fast: Option<FastEl>) -> u32 {
@@ -465,6 +522,12 @@ impl BridgeState {
         tpl_id
     }
 
+    pub(super) fn set_click_head(&mut self, id: u32, head: u32) {
+        if let Some(slot) = self.click_heads.get_mut(id as usize) {
+            *slot = head;
+        }
+    }
+
     fn flush_pending_frees_inner(&mut self) {
         if self.pending_frees.is_empty() {
             return;
@@ -476,7 +539,7 @@ impl BridgeState {
 }
 
 lumivy_core::__local_storage! {
-    pub(super) static BRIDGE: RefCell<BridgeState> = const { RefCell::new(BridgeState::new()) };
+    pub(super) static BRIDGE: __FastCell<BridgeState> = const { __FastCell::new(BridgeState::new()) };
 }
 
 /// 4-byte refcounted handle to a JS DOM node in `NODES`.
@@ -510,14 +573,17 @@ impl Drop for ArenaRef {
         let click_head = BRIDGE.with(|b| {
             let mut b = b.borrow_mut();
             let idx = self.0 as usize;
-            let rc = &mut b.ref_counts[idx];
+            let rc = unsafe { b.ref_counts.get_unchecked_mut(idx) };
             if *rc > 1 {
                 *rc -= 1;
                 return 0;
             }
             *rc = 0;
-            let head = b.click_heads[idx];
-            b.click_heads[idx] = 0;
+            let head = unsafe {
+                let h = *b.click_heads.get_unchecked(idx);
+                *b.click_heads.get_unchecked_mut(idx) = 0;
+                h
+            };
             b.pending_frees.push(self.0);
             if b.pending_frees.len() >= 1024 && b.batch_depth == 0 {
                 b.flush_pending_frees_inner();
@@ -525,7 +591,7 @@ impl Drop for ArenaRef {
             head
         });
         if click_head != 0 {
-            delegated::release_owned_chain(click_head);
+            hooks::call_release_owned_chain(click_head);
         }
     }
 }
@@ -559,6 +625,10 @@ pub(super) fn end_batch_commit(anchor_id: u32, ref_id: u32) {
             b.last_inst = None;
         }
     });
+}
+
+pub(super) fn flush_ops_direct(ops: &[u32], strs: &[u8], anchor_id: u32, ref_id: u32) {
+    lumivy_flush(ops, strs, anchor_id, ref_id);
 }
 
 pub(super) fn flush_pending_frees() {
@@ -670,6 +740,11 @@ pub(super) fn set_text_checked(id: u32, text: &str) {
 #[inline]
 pub(super) fn set_attr(id: u32, name: &str, val: &str, guard_first: bool) -> bool {
     lumivy_str_op(if guard_first { 2 } else { 1 }, id, name, val) != 0
+}
+
+#[inline]
+pub(super) fn remove_attr(id: u32, name: &str) -> bool {
+    lumivy_str_op(18, id, name, "") != 0
 }
 
 #[inline]

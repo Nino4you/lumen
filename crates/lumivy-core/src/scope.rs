@@ -32,7 +32,7 @@ impl Scope {
             if !alive {
                 drop(scopes);
                 let dead = rt.alloc_scope();
-                rt.dispose_scope(dead, false);
+                rt.dispose_scope::<false>(dead);
                 return Self { key: dead };
             }
             let child_key = rt.alloc_scope_locked(&mut scopes);
@@ -80,13 +80,17 @@ impl Scope {
     /// Dispose this scope, child scopes, owned effects/computeds, and cleanups.
     /// Idempotent. Signals created inside remain readable.
     pub fn dispose(&self) {
-        let _ = RT.try_with(|rt| rt.dispose_scope(self.key, false));
+        #[cfg(target_arch = "wasm32")]
+        crate::runtime::enable_comp_disposed_hook();
+        let _ = RT.try_with(|rt| rt.dispose_scope::<false>(self.key));
     }
 
     /// Dispose this scope and also free all `Signal` allocations created
     /// while this scope (or `with_ssr_scope`) was active.
     pub fn dispose_all(&self) {
-        let _ = RT.try_with(|rt| rt.dispose_scope(self.key, true));
+        #[cfg(target_arch = "wasm32")]
+        crate::runtime::enable_comp_disposed_hook();
+        let _ = RT.try_with(|rt| rt.dispose_scope::<true>(self.key));
     }
 
     #[inline]
@@ -98,6 +102,8 @@ impl Scope {
     /// Provide a typed context value on this scope for descendant scopes and computations.
     /// Providing the same type again on the same scope replaces the previous value.
     pub fn provide_context<T: 'static>(&self, val: T) {
+        #[cfg(target_arch = "wasm32")]
+        crate::runtime::enable_context_hook();
         let tid = TypeId::of::<T>();
         let boxed: Rc<dyn Any> = Rc::new(val);
         let key = self.key;
@@ -171,12 +177,23 @@ pub fn current_scope() -> Option<Scope> {
             let (idx, gen) = unpack_key(comp);
             let owner = unsafe {
                 let comps = &*rt.comps.get();
-                let meta = &*rt.comp_meta.get();
-                comps
-                    .get(idx)
-                    .filter(|s| s.gen == gen)
-                    .map(|_| meta[idx].owner_scope)
-                    .unwrap_or(NONE_KEY)
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let meta = &*rt.comp_meta.get();
+                    comps
+                        .get(idx)
+                        .filter(|s| s.gen == gen)
+                        .map(|_| meta[idx].owner_scope)
+                        .unwrap_or(NONE_KEY)
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    comps
+                        .get(idx)
+                        .filter(|s| s.gen == gen)
+                        .map(|s| s.owner_scope)
+                        .unwrap_or(NONE_KEY)
+                }
             };
             return (owner != NONE_KEY && rt.is_scope_alive(owner)).then_some(Scope { key: owner });
         }
@@ -225,6 +242,8 @@ pub fn with_ssr_scope<R>(f: impl FnOnce() -> R) -> R {
 /// Coalesces bursts (e.g. a store update touching many signals) into
 /// one effect run per effect. At flush, computeds settle before effects.
 pub fn batch(f: impl FnOnce()) {
+    #[cfg(target_arch = "wasm32")]
+    crate::runtime::enable_batch_hook();
     struct BatchGuard;
     impl Drop for BatchGuard {
         fn drop(&mut self) {

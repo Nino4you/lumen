@@ -1,4 +1,4 @@
-use crate::runtime::{unpack_key, CompKey, ScopeKey, FLAG_SCOPE_OWNED, NONE_KEY, RT};
+use crate::runtime::{unpack_key, CompKey, FLAG_SCOPE_OWNED, NONE_KEY, RT};
 use crate::scope::Scope;
 
 /// A running side-effect. Keeps the computation alive (unless owned by a
@@ -10,17 +10,30 @@ pub struct Effect {
 
 impl Effect {
     pub fn new(f: impl FnMut() + 'static) -> Self {
-        Self::create_with_owner(None, f)
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::runtime::enable_run_scope_dispose_hook();
+            crate::runtime::enable_comp_disposed_hook();
+        }
+        let key = RT.with(|rt| rt.create_effect_auto(f));
+        Self { key }
     }
 
     /// Create an effect explicitly owned by `scope`.
     pub fn new_in(scope: Scope, f: impl FnMut() + 'static) -> Self {
-        Self::create_with_owner(Some(scope.key), f)
+        let key = RT.with(|rt| rt.create_effect_in_scope(scope.key, f));
+        Self { key }
     }
 
-    fn create_with_owner(explicit_owner: Option<ScopeKey>, f: impl FnMut() + 'static) -> Self {
-        let key = RT.with(|rt| rt.create_effect_with_owner(explicit_owner, f));
-        Self { key }
+    /// Spawn an effect owned by `scope` without returning a droppable handle.
+    /// Avoids pulling `Effect::drop` / `dispose_comp` into `wasm32` binaries
+    /// that never manually dispose effects.
+    #[doc(hidden)]
+    #[inline]
+    pub fn __spawn_in(scope: Scope, f: impl FnMut() + 'static) {
+        RT.with(|rt| {
+            let _ = rt.create_effect_in_scope(scope.key, f);
+        });
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
@@ -30,6 +43,8 @@ impl Effect {
 
     /// Stop this effect from ever running again.
     pub fn dispose(&self) {
+        #[cfg(target_arch = "wasm32")]
+        crate::runtime::enable_comp_disposed_hook();
         if self.key != NONE_KEY {
             let _ = RT.try_with(|rt| rt.dispose_comp(self.key));
         }
@@ -41,6 +56,8 @@ impl Drop for Effect {
         if self.key == NONE_KEY {
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        crate::runtime::enable_comp_disposed_hook();
         let _ = RT.try_with(|rt| {
             let (idx, gen) = unpack_key(self.key);
             let should_dispose = unsafe {
@@ -63,7 +80,7 @@ pub fn effect(f: impl FnMut() + 'static) -> Effect {
 }
 
 pub(crate) fn spawn_computation_key(f: impl FnMut() + 'static) -> CompKey {
-    let eff = Effect::create_with_owner(None, f);
+    let eff = Effect::new(f);
     let key = eff.key;
     std::mem::forget(eff);
     key

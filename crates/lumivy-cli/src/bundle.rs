@@ -174,6 +174,29 @@ pub(crate) fn build_once(
     ]);
 
     let profile_dir = if opts.release {
+        let mut rustflags = std::env::var("RUSTFLAGS").unwrap_or_default();
+        if !rustflags.contains("--remap-path-prefix") {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            if !cwd.as_os_str().is_empty() {
+                if !rustflags.is_empty() {
+                    rustflags.push(' ');
+                }
+                rustflags.push_str(&format!("--remap-path-prefix={}=.", cwd.display()));
+            }
+            if let Ok(home) = std::env::var("CARGO_HOME").or_else(|_| {
+                std::env::var("USERPROFILE")
+                    .or_else(|_| std::env::var("HOME"))
+                    .map(|h| format!("{h}/.cargo"))
+            }) {
+                if !rustflags.is_empty() {
+                    rustflags.push(' ');
+                }
+                rustflags.push_str(&format!("--remap-path-prefix={home}=c"));
+            }
+            if !rustflags.is_empty() {
+                cmd.env("RUSTFLAGS", rustflags);
+            }
+        }
         if has_wasm_release_profile(manifest) {
             cmd.args(["--profile", "wasm-release"]);
             "wasm-release"

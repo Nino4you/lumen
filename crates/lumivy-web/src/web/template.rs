@@ -11,9 +11,8 @@ use super::bridge::{
     WALK_SET_ATTR, WALK_SET_CLICK, WALK_SET_TEXT, WALK_STORE_AND_TEXT, WALK_STORE_ID,
 };
 use super::delegated;
-use lumivy_core::{Effect, Scope, Signal};
-use lumivy_view::{AttrValue, DynamicText, Element, View};
-use std::cell::RefCell;
+use lumivy_core::{__FastCell, Effect, Scope, Signal};
+use lumivy_view::{is_aria_bool_attr, AttrValue, DynamicText, Element, View};
 use std::rc::Rc;
 
 const FX_K: u64 = 0x517c_c1b7_2722_0a95;
@@ -193,7 +192,10 @@ fn check_element(
         // Keep dynamic/bound attribute bindings on `web-sys` to stay tiny in WASM.
         if !matches!(
             val,
-            AttrValue::StaticStr(_) | AttrValue::Static(_) | AttrValue::StaticBool(_)
+            AttrValue::StaticStr(_)
+                | AttrValue::Static(_)
+                | AttrValue::StaticBool(_)
+                | AttrValue::Omitted
         ) {
             return false;
         }
@@ -231,7 +233,11 @@ fn check_children(
                     return false;
                 }
             }
-            View::DynamicView(_) | View::Show(_) | View::KeyedList(_) | View::Portal { .. } => {
+            View::DynamicView(_)
+            | View::Show(_)
+            | View::KeyedList(_)
+            | View::Portal { .. }
+            | View::Template(_) => {
                 return false;
             }
         }
@@ -310,7 +316,7 @@ enum PendingBinding {
 }
 
 lumivy_core::__local_storage! {
-    static SCRATCH_BINDINGS: RefCell<Vec<PendingBinding>> = const { RefCell::new(Vec::new()) };
+    static SCRATCH_BINDINGS: __FastCell<Vec<PendingBinding>> = const { __FastCell::new(Vec::new()) };
 }
 
 struct CompileCtx {
@@ -359,9 +365,15 @@ fn emit_static_element_html(e: &Element, html: &mut String) {
                 push_escaped_html(html, s, true);
                 html.push('"');
             }
-            AttrValue::StaticBool(true) => {
-                html.push(' ');
-                html.push_str(name);
+            AttrValue::StaticBool(on) => {
+                if is_aria_bool_attr(name) {
+                    html.push(' ');
+                    html.push_str(name);
+                    html.push_str(if *on { "=\"true\"" } else { "=\"false\"" });
+                } else if *on {
+                    html.push(' ');
+                    html.push_str(name);
+                }
             }
             _ => {}
         }
@@ -437,9 +449,16 @@ fn compile_element(
                 push_escaped_html(&mut b.scratch_html, s, true);
                 b.scratch_html.push('"');
             }
-            AttrValue::StaticBool(true) => {
-                b.scratch_html.push(' ');
-                b.scratch_html.push_str(name);
+            AttrValue::StaticBool(on) => {
+                if is_aria_bool_attr(name) {
+                    b.scratch_html.push(' ');
+                    b.scratch_html.push_str(name);
+                    b.scratch_html
+                        .push_str(if *on { "=\"true\"" } else { "=\"false\"" });
+                } else if *on {
+                    b.scratch_html.push(' ');
+                    b.scratch_html.push_str(name);
+                }
             }
             AttrValue::Static(s) => {
                 b.scratch_walk.push(WALK_SET_ATTR);

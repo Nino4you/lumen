@@ -13,10 +13,10 @@ impl Runtime {
                 let comps = &*self.comps.get();
                 let mut write = 0;
                 for read in 0..subs.len() {
-                    let k = subs[read];
+                    let k = *subs.get_unchecked(read);
                     let (idx, gen) = unpack_key(k);
                     if comps.get(idx).is_some_and(|s| s.gen == gen) {
-                        subs[write] = k;
+                        *subs.get_unchecked_mut(write) = k;
                         write += 1;
                     }
                 }
@@ -25,17 +25,20 @@ impl Runtime {
                     0 => {
                         *opt = None;
                         header.sub0.set(NONE_KEY);
+                        #[cfg(not(target_arch = "wasm32"))]
                         header.sub1.set(NONE_KEY);
                     }
                     1 => {
-                        let only = subs[0];
+                        let only = *subs.get_unchecked(0);
                         *opt = None;
                         header.sub0.set(only);
+                        #[cfg(not(target_arch = "wasm32"))]
                         header.sub1.set(NONE_KEY);
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
                     2 => {
-                        let s0 = subs[0];
-                        let s1 = subs[1];
+                        let s0 = *subs.get_unchecked(0);
+                        let s1 = *subs.get_unchecked(1);
                         *opt = None;
                         header.sub0.set(s0);
                         header.sub1.set(s1);
@@ -55,46 +58,71 @@ pub(crate) fn subscribe_slow(header: &SignalHeader, rt: &Runtime, cur: CompKey) 
         return;
     }
     if sub0 != SPILLED_KEY {
-        let sub1 = header.sub1.get();
-        if sub1 == NONE_KEY {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let sub1 = header.sub1.get();
+            if sub1 == NONE_KEY {
+                if !rt.is_alive(sub0) {
+                    header.sub0.set(cur);
+                } else {
+                    header.sub1.set(cur);
+                }
+                return;
+            }
+            if !rt.is_alive(sub0) {
+                header.sub0.set(sub1);
+                header.sub1.set(cur);
+                return;
+            }
+            if !rt.is_alive(sub1) {
+                header.sub1.set(cur);
+                return;
+            }
+            unsafe {
+                *header.many_subs.get() = Some(Box::new(vec![sub0, sub1, cur]));
+            }
+            header.sub0.set(SPILLED_KEY);
+            header.sub1.set(NONE_KEY);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
             if !rt.is_alive(sub0) {
                 header.sub0.set(cur);
-            } else {
-                header.sub1.set(cur);
+                return;
+            }
+            let mut buf = crate::__Buf::new();
+            buf.push(sub0);
+            buf.push(cur);
+            unsafe {
+                *header.many_subs.get() = Some(Box::new(buf));
+            }
+            header.sub0.set(SPILLED_KEY);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (c_idx, c_gen) = unpack_key(cur);
+            unsafe {
+                let comps = &*rt.comps.get();
+                if comps.get(c_idx).is_some_and(|s| s.gen == c_gen) {
+                    let meta = &mut *rt.comp_meta.get();
+                    meta.get_unchecked_mut(c_idx)
+                        .record_known_sig(header.sig_id);
+                }
             }
             return;
         }
-        if !rt.is_alive(sub0) {
-            header.sub0.set(sub1);
-            header.sub1.set(cur);
-            return;
-        }
-        if !rt.is_alive(sub1) {
-            header.sub1.set(cur);
-            return;
-        }
-        unsafe {
-            *header.many_subs.get() = Some(Box::new(vec![sub0, sub1, cur]));
-        }
-        header.sub0.set(SPILLED_KEY);
-        header.sub1.set(NONE_KEY);
-        let (c_idx, c_gen) = unpack_key(cur);
-        unsafe {
-            let comps = &*rt.comps.get();
-            if comps.get(c_idx).is_some_and(|s| s.gen == c_gen) {
-                let meta = &mut *rt.comp_meta.get();
-                meta[c_idx].record_known_sig(header.sig_id);
-            }
-        }
-        return;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     let (c_idx, c_gen) = unpack_key(cur);
     unsafe {
         let comps = &*rt.comps.get();
+        #[cfg(not(target_arch = "wasm32"))]
         let meta = &mut *rt.comp_meta.get();
+        #[cfg(not(target_arch = "wasm32"))]
         if comps.get(c_idx).is_some_and(|s| s.gen == c_gen)
-            && meta[c_idx].has_known_sig(header.sig_id)
+            && meta.get_unchecked(c_idx).has_known_sig(header.sig_id)
         {
             return;
         }
@@ -102,23 +130,49 @@ pub(crate) fn subscribe_slow(header: &SignalHeader, rt: &Runtime, cur: CompKey) 
         let Some(vec) = opt.as_deref_mut() else {
             return;
         };
-        if vec.last() == Some(&cur) || vec.contains(&cur) {
-            if comps.get(c_idx).is_some_and(|s| s.gen == c_gen) {
-                meta[c_idx].record_known_sig(header.sig_id);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut dead_idx = usize::MAX;
+            for i in 0..vec.len() {
+                let k = *vec.get_unchecked(i);
+                if k == cur {
+                    return;
+                }
+                if dead_idx == usize::MAX {
+                    let (idx, gen) = unpack_key(k);
+                    if !comps.get(idx).is_some_and(|s| s.gen == gen) {
+                        dead_idx = i;
+                    }
+                }
             }
-            return;
+            if dead_idx != usize::MAX {
+                *vec.get_unchecked_mut(dead_idx) = cur;
+            } else {
+                vec.push(cur);
+            }
         }
-        let pos = vec.iter().position(|&k| {
-            let (idx, gen) = unpack_key(k);
-            !comps.get(idx).is_some_and(|s| s.gen == gen)
-        });
-        if let Some(i) = pos {
-            vec[i] = cur;
-        } else {
-            vec.push(cur);
-        }
-        if comps.get(c_idx).is_some_and(|s| s.gen == c_gen) {
-            meta[c_idx].record_known_sig(header.sig_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if vec.last() == Some(&cur) || vec.contains(&cur) {
+                if comps.get(c_idx).is_some_and(|s| s.gen == c_gen) {
+                    meta.get_unchecked_mut(c_idx)
+                        .record_known_sig(header.sig_id);
+                }
+                return;
+            }
+            let pos = vec.iter().position(|&k| {
+                let (idx, gen) = unpack_key(k);
+                !comps.get(idx).is_some_and(|s| s.gen == gen)
+            });
+            if let Some(i) = pos {
+                *vec.get_unchecked_mut(i) = cur;
+            } else {
+                vec.push(cur);
+            }
+            if comps.get(c_idx).is_some_and(|s| s.gen == c_gen) {
+                meta.get_unchecked_mut(c_idx)
+                    .record_known_sig(header.sig_id);
+            }
         }
     }
 }

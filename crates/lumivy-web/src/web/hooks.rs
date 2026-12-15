@@ -12,26 +12,35 @@
 
 use super::bindings::{wire_direct_events_impl, wire_rich_bindings_impl};
 use super::bridge::{self, ArenaRef};
-use super::delegated::dispatch_direct_impl;
+use super::delegated::{dispatch_direct_impl, release_owned_chain};
 use super::event::with_dom_event;
-use super::WebDom;
+use super::static_tpl::wire_tpl_class_impl;
+use super::{flush_mounts_impl, mount_fallback_owned_impl, WebDom};
 use crate::backend::DomBackend;
 use crate::reconcile::{mount_dynamic_view, mount_keyed_list, mount_show};
 use lumivy_core::Scope;
 use lumivy_view::{DynamicView, Element, KeyedListView, ShowView, View};
 use std::cell::Cell;
+use std::rc::Rc;
 
 type KeyedMountFn = fn(&WebDom, &KeyedListView, Scope) -> Vec<ArenaRef>;
 type ShowMountFn = fn(&WebDom, &ShowView, Scope) -> Vec<ArenaRef>;
 type DynMountFn = fn(&WebDom, &DynamicView, Scope) -> Vec<ArenaRef>;
 type PortalMountFn = fn(&WebDom, &str, &View, Scope);
 type RichBindFn = fn(&WebDom, &ArenaRef, &Element, Scope, bool);
+type FlushMountsFn = fn();
+type ReleaseClicksFn = fn(u32);
+type MountFallbackFn = fn(View, &WebDom, u32, Scope);
+type TplClassFn = fn(ArenaRef, &'static str, Rc<dyn Fn() -> bool>, Scope);
 type DirectEvFn = fn(&ArenaRef, &Element, Scope);
 type DirectDispatchFn = fn(u32);
 type CurrentEvWrapFn = fn(bool, &dyn Fn());
 
 lumivy_core::__local_storage! {
     static KEYED_MOUNT: Cell<Option<KeyedMountFn>> = const { Cell::new(None) };
+}
+lumivy_core::__local_storage! {
+    static RELEASE_CLICKS: Cell<Option<ReleaseClicksFn>> = const { Cell::new(None) };
 }
 lumivy_core::__local_storage! {
     static SHOW_MOUNT: Cell<Option<ShowMountFn>> = const { Cell::new(None) };
@@ -44,6 +53,15 @@ lumivy_core::__local_storage! {
 }
 lumivy_core::__local_storage! {
     static RICH_BIND: Cell<Option<RichBindFn>> = const { Cell::new(None) };
+}
+lumivy_core::__local_storage! {
+    static FLUSH_MOUNTS: Cell<Option<FlushMountsFn>> = const { Cell::new(None) };
+}
+lumivy_core::__local_storage! {
+    static MOUNT_FALLBACK: Cell<Option<MountFallbackFn>> = const { Cell::new(None) };
+}
+lumivy_core::__local_storage! {
+    static TPL_CLASS: Cell<Option<TplClassFn>> = const { Cell::new(None) };
 }
 lumivy_core::__local_storage! {
     static DIRECT_EV: Cell<Option<DirectEvFn>> = const { Cell::new(None) };
@@ -69,32 +87,50 @@ fn mount_portal_impl(backend: &WebDom, target: &str, child: &View, scope: Scope)
 }
 
 #[inline]
+pub fn enable_element() {
+    MOUNT_FALLBACK.with(|c| c.set(Some(mount_fallback_owned_impl)));
+}
+
+#[inline]
+pub fn enable_tpl_class() {
+    TPL_CLASS.with(|c| c.set(Some(wire_tpl_class_impl)));
+}
+
+#[inline]
 pub fn enable_keyed_list() {
+    enable_element();
     KEYED_MOUNT.with(|c| c.set(Some(mount_keyed_list::<WebDom>)));
+    RELEASE_CLICKS.with(|c| c.set(Some(release_owned_chain)));
 }
 
 #[inline]
 pub fn enable_show() {
+    enable_element();
     SHOW_MOUNT.with(|c| c.set(Some(mount_show::<WebDom>)));
 }
 
 #[inline]
 pub fn enable_dyn_view() {
+    enable_element();
     DYN_MOUNT.with(|c| c.set(Some(mount_dynamic_view::<WebDom>)));
 }
 
 #[inline]
 pub fn enable_portal() {
+    enable_element();
     PORTAL_MOUNT.with(|c| c.set(Some(mount_portal_impl)));
 }
 
 #[inline]
 pub fn enable_rich_bindings() {
+    enable_element();
     RICH_BIND.with(|c| c.set(Some(wire_rich_bindings_impl)));
+    FLUSH_MOUNTS.with(|c| c.set(Some(flush_mounts_impl)));
 }
 
 #[inline]
 pub fn enable_direct_events() {
+    enable_element();
     DIRECT_EV.with(|c| c.set(Some(wire_direct_events_impl)));
     DIRECT_DISPATCH.with(|c| c.set(Some(dispatch_direct_impl)));
     CURRENT_EV_WRAP.with(|c| c.set(Some(run_with_current_event)));
@@ -106,6 +142,8 @@ pub fn enable_current_event() {
 }
 
 pub(crate) fn install_all() {
+    enable_element();
+    enable_tpl_class();
     enable_keyed_list();
     enable_show();
     enable_dyn_view();
@@ -178,6 +216,41 @@ pub(super) fn current_event_wrap() -> Option<CurrentEvWrapFn> {
 }
 
 #[inline]
-pub(super) fn has_rich_bindings() -> bool {
-    RICH_BIND.with(Cell::get).is_some()
+pub(super) fn call_flush_mounts() {
+    if let Some(f) = FLUSH_MOUNTS.with(Cell::get) {
+        f();
+    }
+}
+
+#[inline]
+pub(super) fn call_release_owned_chain(head: u32) {
+    if let Some(f) = RELEASE_CLICKS.with(Cell::get) {
+        f(head);
+    }
+}
+
+#[inline]
+pub(super) fn call_mount_fallback_owned(
+    view: View,
+    backend: &WebDom,
+    parent_id: u32,
+    scope: Scope,
+) {
+    if let Some(f) = MOUNT_FALLBACK.with(Cell::get) {
+        f(view, backend, parent_id, scope);
+    } else {
+        std::mem::forget(view);
+    }
+}
+
+#[inline]
+pub(super) fn call_tpl_class(
+    node: ArenaRef,
+    cls: &'static str,
+    cond: Rc<dyn Fn() -> bool>,
+    scope: Scope,
+) {
+    if let Some(f) = TPL_CLASS.with(Cell::get) {
+        f(node, cls, cond, scope);
+    }
 }

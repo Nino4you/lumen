@@ -3,6 +3,7 @@ pub(crate) mod bridge;
 mod delegated;
 mod event;
 pub mod hooks;
+mod static_tpl;
 mod template;
 
 use crate::backend::{svg_ns_for, DomBackend, NsGuard, RowEntry};
@@ -10,16 +11,23 @@ use crate::hydrate::{hydrate_view, text_prefix_len};
 use crate::Mount;
 use bindings::wire_element_bindings;
 use bridge::ArenaRef;
-use lumivy_core::{Effect, Scope, Signal};
+use lumivy_core::{__Buf, __FastCell, Effect, Scope, Signal};
 use lumivy_view::{DynamicText, Element, View};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 lumivy_core::__local_storage! {
     static SVG_NS: Cell<bool> = const { Cell::new(false) };
 }
 lumivy_core::__local_storage! {
-    static POST_MOUNTS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
+    static POST_MOUNTS: __FastCell<__Buf<Rc<dyn Fn()>>> = const { __FastCell::new(__Buf::new()) };
+}
+
+pub(super) fn flush_mounts_impl() {
+    let cbs = POST_MOUNTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+    for cb in cbs {
+        cb();
+    }
 }
 
 pub(crate) struct WebBatchFrag {
@@ -103,12 +111,22 @@ impl DomBackend for WebDom {
         frag: Option<&Self::BatchFrag>,
     ) -> Vec<Self::Node> {
         if let Some(bf) = frag {
-            if let View::Element(e) = view {
-                if let Some(root_ref) =
-                    template::try_instantiate_in_batch(e, self.svg_ns(), scope, true)
-                {
-                    return vec![root_ref];
+            match view {
+                View::Template(tpl) => {
+                    if let Some(root_ref) =
+                        static_tpl::try_instantiate_in_batch(tpl, self.svg_ns(), scope)
+                    {
+                        return vec![root_ref];
+                    }
                 }
+                View::Element(e) => {
+                    if let Some(root_ref) =
+                        template::try_instantiate_in_batch(e, self.svg_ns(), scope, true)
+                    {
+                        return vec![root_ref];
+                    }
+                }
+                _ => {}
             }
             let nodes = build_web(view, self, scope);
             if bf.mounted {
@@ -178,13 +196,7 @@ impl DomBackend for WebDom {
     }
 
     fn flush_mounts(&self) {
-        if !hooks::has_rich_bindings() {
-            return;
-        }
-        let cbs = POST_MOUNTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
-        for cb in cbs {
-            cb();
-        }
+        hooks::call_flush_mounts();
     }
 
     #[inline]
@@ -251,7 +263,7 @@ impl DomBackend for WebDom {
     fn bind_existing_text_dyn(&self, node: &Self::Node, sig: Signal<String>, scope: Scope) {
         if bridge::is_text_node(node.id()) {
             let node = node.clone();
-            let _ = Effect::new_in(scope, move || {
+            Effect::__spawn_in(scope, move || {
                 sig.with(|s| bridge::set_text_checked(node.id(), s));
             });
         }
@@ -262,7 +274,7 @@ impl DomBackend for WebDom {
             let node = node.clone();
             let dt = dt.clone();
             let mut buf = String::new();
-            let _ = Effect::new_in(scope, move || {
+            Effect::__spawn_in(scope, move || {
                 buf.clear();
                 dt.fmt_tracked(&mut buf);
                 bridge::set_text_checked(node.id(), &buf);
@@ -272,6 +284,38 @@ impl DomBackend for WebDom {
 
     fn hydrate_existing_element(&self, node: &Self::Node, e: &Element, scope: Scope) {
         wire_element_bindings(self, node, e, scope, false);
+    }
+
+    fn split_text_utf16(&self, node: &Self::Node, utf16_offset: u32) -> Option<Self::Node> {
+        bridge::split_text_at(node.id(), utf16_offset)
+    }
+
+    fn bind_template_click(
+        &self,
+        node: &Self::Node,
+        is_spa_link: bool,
+        handler: Rc<dyn Fn()>,
+        scope: Scope,
+    ) {
+        delegated::register(scope, node.id(), is_spa_link, handler);
+    }
+
+    fn bind_template_class(
+        &self,
+        node: &Self::Node,
+        cls: &'static str,
+        cond: Rc<dyn Fn() -> bool>,
+        scope: Scope,
+    ) {
+        let node = node.clone();
+        let mut prev: Option<bool> = None;
+        Effect::__spawn_in(scope, move || {
+            let active = cond();
+            if prev != Some(active) {
+                prev = Some(active);
+                bridge::toggle_class(node.id(), cls, active);
+            }
+        });
     }
 }
 
@@ -284,12 +328,28 @@ fn attach_arena<const REUSE: bool>(view: &View, container: &ArenaRef, scope: Sco
             let _ = hydrate_view(&backend, view, container, &mut cursor, scope);
         });
     } else {
-        for node in scope.run(|| build_web(view, &backend, scope)) {
-            bridge::append_id(container.id(), node.id());
-        }
+        scope.run(|| mount_into(view, &backend, container.id(), scope));
     }
     backend.set_svg_ns(prev_svg);
     backend.flush_mounts();
+}
+
+fn attach_arena_owned(view: View, container: &ArenaRef, scope: Scope) {
+    let backend = WebDom;
+    let prev_svg = backend.set_svg_ns(bridge::is_svg_parent(container.id()));
+    scope.run(|| mount_into_owned(view, &backend, container.id(), scope));
+    backend.set_svg_ns(prev_svg);
+    backend.flush_mounts();
+}
+
+fn mount_into_owned(view: View, backend: &WebDom, parent_id: u32, scope: Scope) {
+    match view {
+        View::Empty => {}
+        View::Template(tpl) => {
+            static_tpl::mount_into_parent_owned(tpl, backend, parent_id, scope);
+        }
+        other => hooks::call_mount_fallback_owned(other, backend, parent_id, scope),
+    }
 }
 
 #[cfg(feature = "web-sys")]
@@ -303,15 +363,127 @@ pub(crate) fn attach_app<const REUSE: bool>(
     build: impl FnOnce() -> View,
 ) -> Result<Mount, String> {
     let Some(container) = bridge::by_id(id) else {
-        let mut msg = String::from("Lumivy could not find a root element with id '");
-        msg.push_str(id);
-        msg.push('\'');
-        return Err(msg);
+        return Err(lumivy_core::__concat_string(&[
+            "Lumivy could not find a root element with id '",
+            id,
+            "'",
+        ]));
     };
-    let root = Mount::new();
+    let root = Mount::root();
     let view = root.scope.run(build);
-    attach_arena::<REUSE>(&view, &container, root.scope);
+    if REUSE {
+        attach_arena::<true>(&view, &container, root.scope);
+    } else {
+        attach_arena_owned(view, &container, root.scope);
+    }
     Ok(root)
+}
+
+pub(super) fn mount_fallback_owned_impl(
+    view: View,
+    backend: &WebDom,
+    parent_id: u32,
+    scope: Scope,
+) {
+    mount_into(&view, backend, parent_id, scope);
+}
+
+fn mount_into(view: &View, backend: &WebDom, parent_id: u32, scope: Scope) {
+    match view {
+        View::Empty => {}
+        View::Text(s) => {
+            let n = bridge::create_text(s);
+            bridge::append_id(parent_id, n.id());
+        }
+        View::StaticText(s) => {
+            let n = bridge::create_text(s);
+            bridge::append_id(parent_id, n.id());
+        }
+        View::Dynamic(sig) => {
+            let sig = *sig;
+            let node = sig.with_untracked(|s| bridge::create_text(s));
+            bridge::append_id(parent_id, node.id());
+            sig.__spawn_on_change_in(scope, move || {
+                sig.with_untracked(|s| bridge::set_text_checked(node.id(), s));
+            });
+        }
+        View::DynamicText(dt) => {
+            let dt = dt.clone();
+            let node = bridge::create_text("");
+            bridge::append_id(parent_id, node.id());
+            Effect::__spawn_in(scope, move || {
+                dt.with_tracked_str(|s| bridge::set_text_checked(node.id(), s));
+            });
+        }
+        View::DynamicView(dv) => {
+            for n in hooks::call_dyn_view(backend, dv, scope) {
+                bridge::append_id(parent_id, n.id());
+            }
+        }
+        View::Show(sv) => {
+            for n in hooks::call_show(backend, sv, scope) {
+                bridge::append_id(parent_id, n.id());
+            }
+        }
+        View::KeyedList(kl) => {
+            for n in hooks::call_keyed_list(backend, kl, scope) {
+                bridge::append_id(parent_id, n.id());
+            }
+        }
+        View::Portal { target, child } => {
+            hooks::call_portal(backend, target, child, scope);
+        }
+        View::Fragment(children) => {
+            for c in children {
+                mount_into(c, backend, parent_id, scope);
+            }
+        }
+        View::Template(tpl) => {
+            static_tpl::mount_into_parent(tpl, backend, parent_id, scope);
+        }
+        View::Element(e) => {
+            mount_element_impl(e, backend, parent_id, scope);
+        }
+    }
+}
+
+fn mount_element_impl(e: &Element, backend: &WebDom, parent_id: u32, scope: Scope) {
+    let (el, child_svg) = backend.create_element(&e.tag);
+    wire_element_bindings(backend, &el, e, scope, true);
+    if !e.children.is_empty() {
+        let _ns = NsGuard::enter(backend, child_svg);
+        for child in &e.children {
+            mount_into(child, backend, el.id(), scope);
+        }
+        if e.tag == "select" {
+            bridge::resync_select(el.id());
+        }
+    }
+    bridge::append_id(parent_id, el.id());
+}
+
+pub(super) fn mount_before_anchor_impl(
+    view: &View,
+    backend: &WebDom,
+    anchor: &ArenaRef,
+    scope: Scope,
+) {
+    match view {
+        View::Empty => {}
+        View::Portal { target, child } => {
+            hooks::call_portal(backend, target, child, scope);
+        }
+        View::Fragment(children) => {
+            for c in children {
+                mount_before_anchor_impl(c, backend, anchor, scope);
+            }
+        }
+        other => {
+            for n in build_web(other, backend, scope) {
+                bridge::insert_before_anchor(anchor.id(), n.id(), anchor.id());
+            }
+        }
+    }
 }
 
 fn build_web_element(e: &Element, backend: &WebDom, scope: Scope) -> ArenaRef {
@@ -340,7 +512,7 @@ fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<ArenaRef> {
             let sig = *sig;
             let node = sig.with_untracked(|s| bridge::create_text(s));
             let n2 = node.clone();
-            let _ = sig.on_change_in(scope, move || {
+            sig.__spawn_on_change_in(scope, move || {
                 sig.with_untracked(|s| bridge::queue_or_set_text(n2.id(), s));
             });
             vec![node]
@@ -350,7 +522,7 @@ fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<ArenaRef> {
             let node = bridge::create_text("");
             let n2 = node.clone();
             let mut buf = String::new();
-            let _ = Effect::new_in(scope, move || {
+            Effect::__spawn_in(scope, move || {
                 buf.clear();
                 dt.fmt_tracked(&mut buf);
                 bridge::set_text_checked(n2.id(), &buf);
@@ -371,6 +543,7 @@ fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<ArenaRef> {
             }
             nodes
         }
+        View::Template(tpl) => static_tpl::build_detached(tpl, backend, scope),
         View::Element(e) => vec![build_web_element(e, backend, scope)],
     }
 }

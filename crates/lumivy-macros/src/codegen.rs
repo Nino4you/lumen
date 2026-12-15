@@ -8,7 +8,7 @@ fn push_path(out: &mut Vec<TokenTree>, krate: &[TokenTree], item: &str) {
     out.push(TokenTree::Ident(Ident::new(item, Span::call_site())));
 }
 
-fn push_std_path(out: &mut Vec<TokenTree>, parts: &[&str]) {
+pub(crate) fn push_std_path(out: &mut Vec<TokenTree>, parts: &[&str]) {
     let s = Span::call_site();
     for p in parts {
         out.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
@@ -70,13 +70,162 @@ fn emit_merged_class_static_str(lits: Vec<Literal>) -> TokenStream {
     concat_call.into_iter().collect()
 }
 
-fn emit_autoref_wrap(
+fn is_expr_prefix_keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "move"
+            | "return"
+            | "break"
+            | "yield"
+            | "if"
+            | "else"
+            | "while"
+            | "match"
+            | "in"
+            | "as"
+            | "let"
+            | "mut"
+            | "ref"
+            | "dyn"
+            | "async"
+            | "await"
+            | "unsafe"
+            | "const"
+            | "static"
+            | "loop"
+            | "for"
+    )
+}
+
+fn find_closure_param_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
+    let mut j = start;
+    while j < tokens.len() {
+        match &tokens[j] {
+            TokenTree::Punct(p) if p.as_char() == '|' => return Some(j + 1),
+            TokenTree::Punct(p) if p.as_char() == ';' => return None,
+            TokenTree::Punct(p)
+                if p.as_char() == '='
+                    && p.spacing() == Spacing::Joint
+                    && matches!(tokens.get(j + 1), Some(TokenTree::Punct(p2)) if p2.as_char() == '>') =>
+            {
+                return None;
+            }
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => return None,
+            _ => {}
+        }
+        j += 1;
+    }
+    None
+}
+
+fn find_bare_get_span(ts: TokenStream) -> Option<Span> {
+    let tokens: Vec<TokenTree> = ts.into_iter().collect();
+    let mut i = 0;
+    let mut expect_expr = true;
+    while i < tokens.len() {
+        if expect_expr {
+            if let TokenTree::Punct(p) = &tokens[i] {
+                if p.as_char() == '|' {
+                    let after_params = if p.spacing() == Spacing::Joint
+                        && matches!(tokens.get(i + 1), Some(TokenTree::Punct(p2)) if p2.as_char() == '|')
+                    {
+                        Some(i + 2)
+                    } else {
+                        find_closure_param_end(&tokens, i + 1)
+                    };
+                    if let Some(mut j) = after_params {
+                        if matches!(tokens.get(j), Some(TokenTree::Punct(p1)) if p1.as_char() == '-' && p1.spacing() == Spacing::Joint)
+                            && matches!(tokens.get(j + 1), Some(TokenTree::Punct(p2)) if p2.as_char() == '>')
+                        {
+                            j += 2;
+                            while j < tokens.len() {
+                                if matches!(tokens[j], TokenTree::Group(ref g) if g.delimiter() == Delimiter::Brace)
+                                {
+                                    break;
+                                }
+                                j += 1;
+                            }
+                        }
+                        if matches!(tokens.get(j), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace)
+                        {
+                            i = j + 1;
+                            expect_expr = false;
+                        } else {
+                            while j < tokens.len() {
+                                if let TokenTree::Punct(p2) = &tokens[j] {
+                                    if matches!(p2.as_char(), ',' | ';') {
+                                        break;
+                                    }
+                                }
+                                j += 1;
+                            }
+                            i = j;
+                            expect_expr = true;
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+
+        if let TokenTree::Punct(p) = &tokens[i] {
+            if p.as_char() == '.' && p.spacing() == Spacing::Alone {
+                if let (Some(TokenTree::Ident(id)), Some(TokenTree::Group(g))) =
+                    (tokens.get(i + 1), tokens.get(i + 2))
+                {
+                    if id.to_string() == "get"
+                        && g.delimiter() == Delimiter::Parenthesis
+                        && g.stream().is_empty()
+                    {
+                        return Some(id.span());
+                    }
+                }
+            }
+        }
+
+        match &tokens[i] {
+            TokenTree::Group(g) => {
+                if let Some(span) = find_bare_get_span(g.stream()) {
+                    return Some(span);
+                }
+                expect_expr = false;
+            }
+            TokenTree::Ident(id) => {
+                expect_expr = is_expr_prefix_keyword(&id.to_string());
+            }
+            TokenTree::Literal(_) => {
+                expect_expr = false;
+            }
+            TokenTree::Punct(p) => {
+                expect_expr = !matches!(p.as_char(), '.' | '?');
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn wrap_snapshot_get(krate: &[TokenTree], expr: TokenStream) -> TokenStream {
+    let Some(span) = find_bare_get_span(expr.clone()) else {
+        return expr;
+    };
+    let mut out = Vec::new();
+    push_path(&mut out, krate, "__view_convert");
+    out.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));
+    out.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
+    out.push(TokenTree::Ident(Ident::new("snapshot_get", span)));
+    out.push(paren(expr));
+    out.into_iter().collect()
+}
+
+pub(crate) fn emit_autoref_wrap(
     krate: &[TokenTree],
     wrap_name: &str,
     method_name: &str,
     ref_count: usize,
     expr: TokenStream,
 ) -> TokenStream {
+    let expr = wrap_snapshot_get(krate, expr);
     let s = expr
         .clone()
         .into_iter()
@@ -130,7 +279,7 @@ fn emit_some_rc(expr: TokenStream) -> TokenStream {
     emit_some(rc_new.into_iter().collect())
 }
 
-fn emit_view_convert_call(
+pub(crate) fn emit_view_convert_call(
     krate: &[TokenTree],
     fn_name: &str,
     args: Vec<TokenStream>,
@@ -151,7 +300,7 @@ fn emit_view_convert_call(
     out.into_iter().collect()
 }
 
-fn emit_mut_ref_ident(ident: &Ident) -> TokenStream {
+pub(crate) fn emit_mut_ref_ident(ident: &Ident) -> TokenStream {
     let s = Span::call_site();
     let tokens = vec![
         TokenTree::Punct(Punct::new('&', Spacing::Alone)),
@@ -403,7 +552,7 @@ fn emit_element(krate: &[TokenTree], mut el: ElementNode) -> TokenStream {
                 ));
             }
             AttrKind::Expr(expr) => {
-                let val = emit_autoref_wrap(krate, "__AttrWrap", "__lumivy_into_attr", 4, expr);
+                let val = emit_autoref_wrap(krate, "__AttrWrap", "__lumivy_into_attr", 7, expr);
                 block.extend(emit_view_convert_call(
                     krate,
                     "el_attr",
@@ -454,7 +603,7 @@ fn emit_element(krate: &[TokenTree], mut el: ElementNode) -> TokenStream {
             }
             AttrKind::ClassExpr(expr) => {
                 let wrap =
-                    emit_autoref_wrap(krate, "__AttrWrap", "__lumivy_into_class_attr", 5, expr);
+                    emit_autoref_wrap(krate, "__AttrWrap", "__lumivy_into_class_attr", 8, expr);
                 let val = if merge_with_lits {
                     emit_view_convert_call(
                         krate,
@@ -617,7 +766,36 @@ fn emit_element(krate: &[TokenTree], mut el: ElementNode) -> TokenStream {
     TokenStream::from(brace(block.into_iter().collect()))
 }
 
-fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
+fn push_cfg_attr(out: &mut Vec<TokenTree>, negated: bool) {
+    let s = Span::call_site();
+    let mut target_eq = vec![
+        TokenTree::Ident(Ident::new("target_arch", s)),
+        TokenTree::Punct(Punct::new('=', Spacing::Alone)),
+        TokenTree::Literal(Literal::string("wasm32")),
+    ];
+    let inner = if negated {
+        let mut not_inner = vec![TokenTree::Ident(Ident::new("not", s))];
+        not_inner.push(paren(target_eq.into_iter().collect()));
+        not_inner
+    } else {
+        std::mem::take(&mut target_eq)
+    };
+    let mut cfg_tokens = vec![TokenTree::Ident(Ident::new("cfg", s))];
+    cfg_tokens.push(paren(inner.into_iter().collect()));
+    out.push(TokenTree::Punct(Punct::new('#', Spacing::Alone)));
+    out.push(bracket(cfg_tokens.into_iter().collect()));
+}
+
+fn emit_wasm_cfg_pair(wasm_ts: TokenStream, native_ts: TokenStream) -> TokenStream {
+    let mut out = Vec::new();
+    push_cfg_attr(&mut out, false);
+    out.push(brace(wasm_ts));
+    push_cfg_attr(&mut out, true);
+    out.push(brace(native_ts));
+    TokenStream::from(brace(out.into_iter().collect()))
+}
+
+pub(crate) fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
     let s = Span::call_site();
     match node {
         Node::TextLit(lit) => {
@@ -636,7 +814,13 @@ fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
             args,
             children,
         } => emit_component(krate, path, args, children),
-        Node::Element(el) => emit_element(krate, el),
+        Node::Element(el) => {
+            if let Some(tpl) = crate::template::try_emit_element_template(krate, &el) {
+                emit_wasm_cfg_pair(tpl, emit_element(krate, el))
+            } else {
+                emit_element(krate, el)
+            }
+        }
     }
 }
 
@@ -653,6 +837,7 @@ pub(crate) fn emit_nodes(krate: &[TokenTree], mut nodes: Vec<Node>) -> TokenStre
         }
         1 => emit_node(krate, nodes.pop().unwrap()),
         _ => {
+            let tpl = crate::template::try_emit_multi_root_template(krate, &nodes);
             let items = nodes.into_iter().map(|n| emit_node(krate, n)).collect();
             let mut out = Vec::new();
             push_path(&mut out, krate, "View");
@@ -660,24 +845,36 @@ pub(crate) fn emit_nodes(krate: &[TokenTree], mut nodes: Vec<Node>) -> TokenStre
             out.push(TokenTree::Punct(Punct::new(':', Spacing::Alone)));
             out.push(TokenTree::Ident(Ident::new("Fragment", s)));
             out.push(paren(emit_vec(items)));
-            out.into_iter().collect()
+            let native_ts = out.into_iter().collect();
+            if let Some(wasm_ts) = tpl {
+                emit_wasm_cfg_pair(wasm_ts, native_ts)
+            } else {
+                native_ts
+            }
         }
     }
 }
 
 #[derive(Default)]
 struct UsedHooks {
+    element: bool,
+    tpl_class: bool,
     rich_bindings: bool,
     direct_events: bool,
 }
 
 fn scan_hooks(nodes: &[Node], out: &mut UsedHooks) {
+    crate::template::scan_wasm_template_hooks(nodes, &mut out.element, &mut out.tpl_class);
+    scan_rich_and_direct_hooks(nodes, out);
+}
+
+fn scan_rich_and_direct_hooks(nodes: &[Node], out: &mut UsedHooks) {
     for node in nodes {
         match node {
-            Node::Fragment(ch) => scan_hooks(ch, out),
+            Node::Fragment(ch) => scan_rich_and_direct_hooks(ch, out),
             Node::Component {
                 children: Some(ch), ..
-            } => scan_hooks(ch, out),
+            } => scan_rich_and_direct_hooks(ch, out),
             Node::Element(el) => {
                 if !el.dyn_classes.is_empty()
                     || !el.dyn_styles.is_empty()
@@ -704,7 +901,7 @@ fn scan_hooks(nodes: &[Node], out: &mut UsedHooks) {
                 {
                     out.direct_events = true;
                 }
-                scan_hooks(&el.children, out);
+                scan_rich_and_direct_hooks(&el.children, out);
             }
             _ => {}
         }
@@ -724,10 +921,20 @@ pub(crate) fn emit_root(
     let Some(hooks) = hooks else {
         return body;
     };
-    if !used.rich_bindings && !used.direct_events {
+    if !used.element && !used.tpl_class && !used.rich_bindings && !used.direct_events {
         return body;
     }
     let mut block = Vec::new();
+    if used.element {
+        push_path(&mut block, hooks, "enable_element");
+        block.push(paren(TokenStream::new()));
+        block.push(TokenTree::Punct(Punct::new(';', Spacing::Alone)));
+    }
+    if used.tpl_class {
+        push_path(&mut block, hooks, "enable_tpl_class");
+        block.push(paren(TokenStream::new()));
+        block.push(TokenTree::Punct(Punct::new(';', Spacing::Alone)));
+    }
     if used.rich_bindings {
         push_path(&mut block, hooks, "enable_rich_bindings");
         block.push(paren(TokenStream::new()));

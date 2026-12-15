@@ -4,7 +4,7 @@ mod writer;
 
 pub use writer::render_to_writer;
 
-use crate::attr::AttrValue;
+use crate::attr::{is_aria_bool_attr, AttrValue};
 use crate::text::DynamicText;
 use crate::view::{Element, View};
 use buf::{estimate_capacity, HtmlSink, SsrBuf, SSR_STACK_CAP};
@@ -12,6 +12,18 @@ use escape::is_void_tag;
 use lumivy_core::untrack;
 use std::cell::RefCell;
 use std::mem::MaybeUninit;
+
+#[inline]
+fn render_bool_attr<S: HtmlSink>(name: &str, on: bool, out: &mut S) {
+    if is_aria_bool_attr(name) {
+        out.push_byte(b' ');
+        out.push_str(name);
+        out.push_str(if on { "=\"true\"" } else { "=\"false\"" });
+    } else if on {
+        out.push_byte(b' ');
+        out.push_str(name);
+    }
+}
 
 #[cold]
 #[inline(never)]
@@ -24,14 +36,22 @@ fn render_extra_attr<S: HtmlSink>(name: &str, value: &AttrValue, out: &mut S) {
             out.write_dt(dt);
             out.push_byte(b'"');
         }
-        AttrValue::DynamicBool(f) if untrack(|| f()) => {
-            out.push_byte(b' ');
-            out.push_str(name);
+        AttrValue::DynamicBool(f) => {
+            render_bool_attr(name, untrack(|| f()), out);
         }
-        AttrValue::StaticBool(true) => {
-            out.push_byte(b' ');
-            out.push_str(name);
+        AttrValue::StaticBool(on) => {
+            render_bool_attr(name, *on, out);
         }
+        AttrValue::DynamicOption(f) => {
+            if let Some(s) = untrack(|| f()) {
+                out.push_byte(b' ');
+                out.push_str(name);
+                out.push_str("=\"");
+                out.escape_str(&s);
+                out.push_byte(b'"');
+            }
+        }
+        AttrValue::Omitted => {}
         _ => {}
     }
 }
@@ -127,6 +147,9 @@ fn render_element_with_attrs<S: HtmlSink>(e: &Element, out: &mut S) {
             continue;
         }
         if has_dyn_class && !dyn_class_done && name == "class" {
+            if matches!(value, AttrValue::Omitted) {
+                continue;
+            }
             dyn_class_done = true;
             let mut has_any = false;
             out.push_str(" class=\"");
@@ -158,7 +181,18 @@ fn render_element_with_attrs<S: HtmlSink>(e: &Element, out: &mut S) {
                         has_any = true;
                     }
                 }
-                AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_) => {}
+                AttrValue::DynamicOption(f) => {
+                    if let Some(s) = untrack(|| f()) {
+                        if !s.is_empty() {
+                            out.escape_str(&s);
+                            has_any = true;
+                        }
+                    }
+                }
+                AttrValue::BoundBool(_)
+                | AttrValue::DynamicBool(_)
+                | AttrValue::StaticBool(_)
+                | AttrValue::Omitted => {}
             }
             for (cls, cond) in &e.dyn_classes {
                 if untrack(|| cond()) {
@@ -173,6 +207,9 @@ fn render_element_with_attrs<S: HtmlSink>(e: &Element, out: &mut S) {
             continue;
         }
         if has_dyn_style && !dyn_style_done && name == "style" {
+            if matches!(value, AttrValue::Omitted) {
+                continue;
+            }
             dyn_style_done = true;
             let mut has_any = false;
             let mut ends_semi = true;
@@ -209,7 +246,19 @@ fn render_element_with_attrs<S: HtmlSink>(e: &Element, out: &mut S) {
                         ends_semi = s.trim_end().ends_with(';');
                     }
                 }
-                AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_) => {}
+                AttrValue::DynamicOption(f) => {
+                    if let Some(s) = untrack(|| f()) {
+                        if !s.is_empty() {
+                            out.escape_str(&s);
+                            has_any = true;
+                            ends_semi = s.trim_end().ends_with(';');
+                        }
+                    }
+                }
+                AttrValue::BoundBool(_)
+                | AttrValue::DynamicBool(_)
+                | AttrValue::StaticBool(_)
+                | AttrValue::Omitted => {}
             }
             for (prop, val_fn) in &e.dyn_styles {
                 let v = untrack(|| val_fn());
@@ -229,10 +278,7 @@ fn render_element_with_attrs<S: HtmlSink>(e: &Element, out: &mut S) {
         }
         match value {
             AttrValue::BoundBool(sig) => {
-                if sig.get_untracked() {
-                    out.push_byte(b' ');
-                    out.push_str(name);
-                }
+                render_bool_attr(name, sig.get_untracked(), out);
             }
             AttrValue::Static(s) => {
                 out.push_byte(b' ');
@@ -255,7 +301,11 @@ fn render_element_with_attrs<S: HtmlSink>(e: &Element, out: &mut S) {
                 sig.with_untracked(|s| out.escape_str(s));
                 out.push_byte(b'"');
             }
-            AttrValue::Dynamic(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_) => {
+            AttrValue::Omitted => {}
+            AttrValue::Dynamic(_)
+            | AttrValue::DynamicBool(_)
+            | AttrValue::StaticBool(_)
+            | AttrValue::DynamicOption(_) => {
                 render_extra_attr(name, value, out);
             }
         }
@@ -360,6 +410,9 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
                     return;
                 }
             }
+        }
+        View::Template(t) => {
+            out.push_str(t.html);
         }
         View::Element(e) => {
             if e.attrs.is_empty() && e.dyn_classes.is_empty() && e.dyn_styles.is_empty() {

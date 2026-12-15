@@ -24,7 +24,7 @@ pub fn app() -> (View, Signal<i64>) {
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
     lumivy::mount_app("app", || app().0)
-        .unwrap_or_else(|message| panic!("{message}"))
+        .unwrap_or_else(|message| wasm_bindgen::throw_str(&message))
         .forget();
 }
 

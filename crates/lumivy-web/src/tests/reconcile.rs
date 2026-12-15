@@ -425,3 +425,47 @@ fn regions_inside_svg_rebuild_in_svg_namespace() {
     assert!(!dom.svg_ns());
     scope.dispose();
 }
+
+#[test]
+fn mock_dom_updates_aria_booleans_and_reactive_option_attrs() {
+    let expanded = signal(false);
+    let disabled = signal(false);
+    let title = signal(None::<String>);
+    let view = view! {
+        <button
+            aria-expanded={expanded}
+            aria-hidden={true}
+            aria-label={None::<&str>}
+            disabled={disabled}
+            title={move || title.get()}>
+            "Menu"
+        </button>
+    };
+    let (dom, root) = MockDom::new();
+    let scope = Scope::new();
+    let mounted = scope.run(|| dom.build_view(&view, scope));
+    let btn = mounted[0].clone();
+    dom.append_to_root(&root, mounted);
+
+    assert_eq!(dom.attr(&btn, "aria-expanded").as_deref(), Some("false"));
+    assert_eq!(dom.attr(&btn, "aria-hidden").as_deref(), Some("true"));
+    assert_eq!(dom.attr(&btn, "aria-label"), None);
+    assert_eq!(dom.attr(&btn, "disabled"), None);
+    assert_eq!(dom.attr(&btn, "title"), None);
+
+    expanded.set(true);
+    disabled.set(true);
+    title.set(Some("Open menu".into()));
+    assert_eq!(dom.attr(&btn, "aria-expanded").as_deref(), Some("true"));
+    assert_eq!(dom.attr(&btn, "disabled").as_deref(), Some(""));
+    assert_eq!(dom.attr(&btn, "title").as_deref(), Some("Open menu"));
+
+    expanded.set(false);
+    disabled.set(false);
+    title.set(None);
+    assert_eq!(dom.attr(&btn, "aria-expanded").as_deref(), Some("false"));
+    assert_eq!(dom.attr(&btn, "disabled"), None);
+    assert_eq!(dom.attr(&btn, "title"), None);
+
+    scope.dispose();
+}

@@ -73,6 +73,13 @@ impl<'a> Lookup<'a> {
                     self.visit(child, collect);
                 }
             }
+            View::Template(t) => {
+                for hole in t.holes.iter() {
+                    if let lumivy_view::TemplateHole::Slot(sub) = hole {
+                        self.visit(sub, collect);
+                    }
+                }
+            }
             // Portal children have their own physical parent but remain addressable.
             View::Portal { child, .. } => self.visit(child, false),
             View::Show(show) => self.visit(&show.build_branch(show.eval_cond_untracked()), collect),

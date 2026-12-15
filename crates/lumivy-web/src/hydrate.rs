@@ -3,7 +3,10 @@ use crate::backend::{
 };
 use crate::reconcile::{reconcile_keyed_rows, ListState};
 use lumivy_core::{untrack, Effect, Scope};
-use lumivy_view::{DynamicView, Element, KeyedListView, ShowView, View};
+use lumivy_view::template::walk_op;
+use lumivy_view::{
+    DynamicView, Element, KeyedListView, ShowView, TemplateHole, TemplateView, View,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -279,6 +282,123 @@ fn textarea_value_prefix(e: &Element) -> Option<String> {
         .and_then(|(_, value)| value.text_untracked())
 }
 
+fn hydrate_template<B: DomBackend>(
+    backend: &B,
+    tpl: &TemplateView,
+    view: &View,
+    parent: &B::Node,
+    cursor: &mut Option<B::Node>,
+    scope: Scope,
+) -> Vec<B::Node> {
+    let first_matches = cursor
+        .as_ref()
+        .is_some_and(|n| backend.is_element_tag(n, tpl.first_tag));
+    if !first_matches {
+        let nodes = backend.build_view(view, scope);
+        for n in &nodes {
+            backend.insert_before_in_parent(parent, n, cursor.as_ref());
+        }
+        return nodes;
+    }
+
+    let mut roots = Vec::with_capacity(tpl.root_count as usize);
+    for _ in 0..tpl.root_count {
+        let Some(r) = cursor.take() else {
+            break;
+        };
+        *cursor = backend.next_sibling(&r);
+        roots.push(r);
+    }
+    if roots.is_empty() || tpl.walk.is_empty() {
+        return roots;
+    }
+
+    let walk = tpl.walk;
+    let holes = tpl.holes.as_slice();
+    let mut wi = if tpl.root_count > 1 && walk[0] == walk_op::FIRST_CHILD {
+        1
+    } else {
+        0
+    };
+    let mut hi = 0usize;
+    let mut cur: Option<B::Node> = Some(roots[0].clone());
+    let mut ancestors: Vec<B::Node> = vec![parent.clone()];
+
+    while wi < walk.len() {
+        let op = walk[wi];
+        wi += 1;
+        match op {
+            walk_op::FIRST_CHILD => {
+                if let Some(ref n) = cur {
+                    ancestors.push(n.clone());
+                    cur = backend.first_child(n);
+                } else {
+                    cur = None;
+                }
+            }
+            walk_op::NEXT_SIBLING => {
+                cur = cur.as_ref().and_then(|n| backend.next_sibling(n));
+            }
+            walk_op::PARENT => {
+                cur = ancestors.pop();
+            }
+            walk_op::PARENT_NEXT => {
+                let p = ancestors.pop();
+                cur = p.as_ref().and_then(|n| backend.next_sibling(n));
+            }
+            walk_op::SKIP_SEP => {
+                let off = u16::from_le_bytes([walk[wi], walk[wi + 1]]) as u32;
+                wi += 2;
+                cur = cur.as_ref().and_then(|n| backend.split_text_utf16(n, off));
+            }
+            walk_op::STORE_ID => {
+                while let Some(TemplateHole::ClassToggle(cls, cond)) = holes.get(hi) {
+                    hi += 1;
+                    if let Some(ref n) = cur {
+                        backend.bind_template_class(n, cls, Rc::clone(cond), scope);
+                    }
+                }
+            }
+            walk_op::SET_CLICK => {
+                if let Some(TemplateHole::Click(is_spa, handler)) = holes.get(hi) {
+                    hi += 1;
+                    if let Some(ref n) = cur {
+                        backend.bind_template_click(n, *is_spa, Rc::clone(handler), scope);
+                    }
+                }
+            }
+            walk_op::FIRST_SET_CLICK => {
+                if let Some(TemplateHole::Click(is_spa, handler)) = holes.get(hi) {
+                    hi += 1;
+                    if let Some(fc) = cur.as_ref().and_then(|n| backend.first_child(n)) {
+                        backend.bind_template_click(&fc, *is_spa, Rc::clone(handler), scope);
+                    }
+                }
+            }
+            walk_op::SLOT => {
+                if let Some(TemplateHole::Slot(sub)) = holes.get(hi) {
+                    hi += 1;
+                    if let Some(slot_parent) = ancestors.last() {
+                        let _ = hydrate_view(backend, sub, slot_parent, &mut cur, scope);
+                    }
+                }
+            }
+            walk_op::FIRST_SLOT => {
+                if let Some(TemplateHole::Slot(sub)) = holes.get(hi) {
+                    hi += 1;
+                    if let Some(ref p) = cur {
+                        let mut fc = backend.first_child(p);
+                        let _ = hydrate_view(backend, sub, p, &mut fc, scope);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    roots
+}
+
 pub(crate) fn hydrate_view<B: DomBackend>(
     backend: &B,
     view: &View,
@@ -323,6 +443,7 @@ pub(crate) fn hydrate_view<B: DomBackend>(
             }
             out
         }
+        View::Template(tpl) => hydrate_template(backend, tpl, view, parent, cursor, scope),
         View::Portal { target, child } => {
             backend.mount_portal(target, child, scope);
             Vec::new()

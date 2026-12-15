@@ -43,11 +43,19 @@ pub struct Mount {
 }
 
 impl Mount {
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-sys"))]
     pub(crate) fn new() -> Self {
         Self {
             scope: lumivy_core::current_scope()
                 .map(|s| s.child())
                 .unwrap_or_default(),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn root() -> Self {
+        Self {
+            scope: Scope::new(),
         }
     }
 

@@ -225,3 +225,72 @@ pub(crate) fn literal_string_value(text: &str) -> String {
     }
     out
 }
+
+/// Exact decoded value of a Rust `&'static str` literal (plain or raw);
+/// returns `None` if the token is not a plain/raw UTF-8 string literal or
+/// contains an unrecognized escape.
+pub(crate) fn literal_string_exact(lit: &Literal) -> Option<String> {
+    let text = lit.to_string();
+    if text.starts_with('b') || text.starts_with('c') {
+        return None;
+    }
+    if let Some(rest) = text.strip_prefix('r') {
+        let hashes = rest.bytes().take_while(|b| *b == b'#').count();
+        let content = rest[hashes..].strip_prefix('"')?;
+        let suffix = format!("\"{}", "#".repeat(hashes));
+        return content.strip_suffix(&suffix).map(str::to_string);
+    }
+    let content = text.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::with_capacity(content.len());
+    let mut chars = content.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next()? {
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            '0' => out.push('\0'),
+            c @ ('\\' | '"' | '\'') => out.push(c),
+            '\n' => {
+                while matches!(chars.peek(), Some(' ' | '\t' | '\n' | '\r')) {
+                    let _ = chars.next();
+                }
+            }
+            '\r' if chars.peek() == Some(&'\n') => {
+                let _ = chars.next();
+                while matches!(chars.peek(), Some(' ' | '\t' | '\n' | '\r')) {
+                    let _ = chars.next();
+                }
+            }
+            'x' => {
+                let hex: String = chars.by_ref().take(2).collect();
+                if hex.len() != 2 {
+                    return None;
+                }
+                let code = u32::from_str_radix(&hex, 16).ok()?;
+                if code > 0x7F {
+                    return None;
+                }
+                out.push(char::from_u32(code)?);
+            }
+            'u' if chars.peek() == Some(&'{') => {
+                let _ = chars.next();
+                let mut hex = String::new();
+                loop {
+                    match chars.next()? {
+                        '}' => break,
+                        '_' => {}
+                        c => hex.push(c),
+                    }
+                }
+                let code = u32::from_str_radix(&hex, 16).ok()?;
+                out.push(char::from_u32(code)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}

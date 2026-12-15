@@ -46,15 +46,15 @@ pub mod router {
 }
 
 pub use lumivy_view::{
-    bound_text, dyn_computed, dyn_text, each, error_boundary, fragment, html, interpolate,
-    reactive, render_into_buf, render_to_string, render_to_writer, static_text, text, try_view,
-    when, AttrOutput, AttrValue, DynamicText, DynamicView, Element, ElementBuilder, Event,
-    EventSource, Key, KeyedListView, NodeRef, ShowView, TextPart, View,
+    bound_text, dyn_computed, dyn_text, each, error_boundary, html, interpolate, reactive,
+    render_into_buf, render_to_string, render_to_writer, static_text, text, try_view, when,
+    AttrOutput, AttrValue, DynamicText, DynamicView, Element, ElementBuilder, Event, EventSource,
+    Key, KeyedListView, NodeRef, ShowView, TextPart, View,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use lumivy_view::{
-    current_event, dyn_view, el, error_boundary_reactive, for_each, keyed_list, portal, show,
-    show_or, suspense, suspense_resource,
+    current_event, dyn_view, el, error_boundary_reactive, for_each, fragment, keyed_list, portal,
+    show, show_or, suspense, suspense_resource,
 };
 
 #[doc(hidden)]
@@ -97,9 +97,16 @@ mod wasm_facade {
 
     #[inline]
     pub fn el(tag: &str) -> ElementBuilder {
+        __hooks::enable_element();
         __hooks::enable_rich_bindings();
         __hooks::enable_direct_events();
         lumivy_view::el(tag)
+    }
+
+    #[inline]
+    pub fn fragment(children: impl IntoIterator<Item = View>) -> View {
+        __hooks::enable_element();
+        lumivy_view::fragment(children)
     }
 
     #[inline]
@@ -183,8 +190,8 @@ mod wasm_facade {
 
 #[cfg(target_arch = "wasm32")]
 pub use wasm_facade::{
-    current_event, dyn_view, el, error_boundary_reactive, for_each, keyed_list, portal, show,
-    show_or, suspense, suspense_resource,
+    current_event, dyn_view, el, error_boundary_reactive, for_each, fragment, keyed_list, portal,
+    show, show_or, suspense, suspense_resource,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -788,62 +788,46 @@ error[E0599]: the method `__lumivy_into_attr` exists for reference `&&&&lumivy_v
 
 ### Reactive `Option` in an attribute
 
-A closure returning `Option<..>` does not convert. There is no absent state for a reactive text attribute.
-
-Workarounds, in order of preference:
-
-1. Return a `String` from the closure, with `unwrap_or_default()` or a sentinel.
-2. Use a static `Option`, read once at build time: `title={if show { Some("x") } else { None }}`.
-3. Use `show` to add or remove a whole element, when the element itself is optional.
-
-```rust,compile_fail
-use lumivy::{render_to_string, signal, view};
-
-let opt = signal(None::<&'static str>);
-let v = view! { <div title={move || opt.get()}>"x"</div> };
-assert_eq!(render_to_string(&v), "");
-```
-
-```text
-error[E0599]: the method `__lumivy_into_attr` exists for reference `&&&&lumivy_view::__AttrWrap<{closure@...}>`, but its trait bounds were not satisfied
-```
-
-The `{closure@...}` span is the closure's source location, so it differs per file. The error code and the method name do not:
+Reactive `Option<T>` attributes (`Signal<Option<T>>`, `Computed<Option<T>>`, or `move || opt.get()` returning `Option<T: Display>`) set the attribute when `Some(v)` and omit or remove it when `None`. In the builder API, pass `Signal<Option<T>>` / `Computed<Option<T>>` directly to `.attr(name, sig)` or use `.attr_opt(name, move || ...)`.
 
 ```rust
 use lumivy::{render_to_string, signal, view};
 
 let opt = signal(None::<&'static str>);
 
-let v = view! { <div title={move || opt.get().unwrap_or("")}>"x"</div> };
-assert_eq!(render_to_string(&v), r#"<div title="">x</div>"#);
+let v = view! { <div title={opt}>"x"</div> };
+assert_eq!(render_to_string(&v), "<div>x</div>");
 
 opt.set(Some("hi"));
 assert_eq!(render_to_string(&v), r#"<div title="hi">x</div>"#);
 
-let v = view! { <div title={opt.get()}>"x"</div> };
+let v = view! { <div title={move || opt.get()}>"x"</div> };
 assert_eq!(render_to_string(&v), r#"<div title="hi">x</div>"#);
+
+opt.set(None);
+assert_eq!(render_to_string(&v), "<div>x</div>");
 ```
 
-### `aria-*` booleans need string values
+### `aria-*` booleans serialize to `"true"` and `"false"`
 
-Boolean attributes use presence semantics, including `aria-*`. `aria-hidden={true}` renders a bare `aria-hidden`, which assistive technology reads as unset. This is the same behaviour `aria-pressed={Signal<bool>}` has always had.
-
-Write the string form instead.
+Standard HTML boolean attributes (`disabled`, `checked`, `hidden`, `open`) use presence semantics: `true` renders the bare attribute name, `false` omits it. `aria-*` attributes are enumerated strings, so `bool`, `Signal<bool>`, `Computed<bool>`, and `Fn() -> bool` serialize to `"true"` and `"false"`. Pass `Option<bool>` (or `None::<&str>`) when an `aria-*` attribute should be omitted completely.
 
 ```rust
 use lumivy::{render_to_string, signal, view};
 
 let open = signal(true);
 
-let v = view! { <div aria-hidden="true">"x"</div> };
-assert_eq!(render_to_string(&v), r#"<div aria-hidden="true">x</div>"#);
-
-let v = view! { <div aria-hidden={move || open.get().to_string()}>"x"</div> };
-assert_eq!(render_to_string(&v), r#"<div aria-hidden="true">x</div>"#);
+let v = view! { <div aria-hidden={true} aria-expanded={open} aria-label={None::<&str>}>"x"</div> };
+assert_eq!(
+    render_to_string(&v),
+    r#"<div aria-hidden="true" aria-expanded="true">x</div>"#
+);
 
 open.set(false);
-assert_eq!(render_to_string(&v), r#"<div aria-hidden="false">x</div>"#);
+assert_eq!(
+    render_to_string(&v),
+    r#"<div aria-hidden="true" aria-expanded="false">x</div>"#
+);
 ```
 
 ### Reactive `class={..}` and `style={..}` preserve `class:` toggles and `style:` props in the browser
@@ -880,14 +864,14 @@ assert_eq!(
 
 ### Reading a signal outside a closure is not reactive
 
-`{n.get()}` reads once, when the view is built. `{n}` and `{move || n.get()}` bind. The first form is a snapshot. It looks reactive in SSR and goes stale in the browser.
+`{n.get()}` reads once, when the view is built, and `view!` emits a deprecation warning pointing at `.get()`. Pass `{n}` or `{move || n.get()}` for live bindings, or call `.get_untracked()` when a one-time snapshot is intentional.
 
 ```rust
 use lumivy::{render_to_string, signal, view};
 
 let n = signal(1);
 
-let snapshot = view! { <p>{n.get().to_string()}</p> };
+let snapshot = view! { <p>{n.get_untracked().to_string()}</p> };
 assert_eq!(render_to_string(&snapshot), "<p>1</p>");
 
 n.set(2);

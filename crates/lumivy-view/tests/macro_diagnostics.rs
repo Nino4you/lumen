@@ -391,3 +391,41 @@ fn macro_void_list_matches_ssr() {
         );
     }
 }
+
+#[test]
+fn snapshot_get_in_view_emits_deprecation_warning() {
+    const SNAP_CASES: &[(&str, &str, &str)] = &[
+        (
+            "snap_text",
+            r##"{ #[deny(deprecated)] { let n = lumivy_core::signal(1); view! { <p>{n.get()}</p> } } }"##,
+            "one-time snapshot",
+        ),
+        (
+            "snap_attr",
+            r##"{ #[deny(deprecated)] { let flag = lumivy_core::signal(true); view! { <button disabled={flag.get()}></button> } } }"##,
+            "one-time snapshot",
+        ),
+        (
+            "snap_class_toggle",
+            r##"{ #[deny(deprecated)] { let flag = lumivy_core::signal(true); view! { <div class:on={flag.get()}></div> } } }"##,
+            "one-time snapshot",
+        ),
+        (
+            "snap_or_expr",
+            r##"{ #[deny(deprecated)] { let a = lumivy_core::signal(true); let b = lumivy_core::signal(false); view! { <button disabled={a.get() || b.get()}></button> } } }"##,
+            "one-time snapshot",
+        ),
+    ];
+    let stderr = nested_cargo_check(SNAP_CASES);
+    for (name, _body, expected) in SNAP_CASES {
+        let prefix = format!("src/bin/{name}.rs:");
+        let matching: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with(&prefix) && line.contains(expected))
+            .collect();
+        assert!(
+            !matching.is_empty(),
+            "case `{name}`: expected `{expected}` on a `{prefix}` line\nfull stderr:\n{stderr}"
+        );
+    }
+}

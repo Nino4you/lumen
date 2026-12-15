@@ -1,5 +1,5 @@
 use super::escape::{escape_html_str, escaped_len, find_html_special, is_void_tag};
-use crate::attr::AttrValue;
+use crate::attr::{is_aria_bool_attr, AttrValue};
 use crate::text::DynamicText;
 use crate::view::View;
 use std::fmt;
@@ -23,6 +23,7 @@ pub(super) fn estimate_capacity(view: &View) -> usize {
         View::Fragment(children) => children
             .iter()
             .fold(0usize, |n, c| n.saturating_add(estimate_capacity(c))),
+        View::Template(t) => t.html.len(),
         View::Element(e) => {
             let mut n = e.tag.len().saturating_add(2);
             for (name, value) in &e.attrs {
@@ -40,7 +41,9 @@ pub(super) fn estimate_capacity(view: &View) -> usize {
                         .saturating_add(3)
                         .saturating_add(sig.with_untracked(|s| escaped_len(s))),
                     AttrValue::BoundBool(sig) => {
-                        if sig.get_untracked() {
+                        if is_aria_bool_attr(name) {
+                            1usize.saturating_add(name.len()).saturating_add(8)
+                        } else if sig.get_untracked() {
                             1usize.saturating_add(name.len())
                         } else {
                             0
@@ -50,9 +53,23 @@ pub(super) fn estimate_capacity(view: &View) -> usize {
                         .saturating_add(name.len())
                         .saturating_add(3)
                         .saturating_add(dt.est_len()),
-                    AttrValue::DynamicBool(_) => 1usize.saturating_add(name.len()),
-                    AttrValue::StaticBool(true) => 1usize.saturating_add(name.len()),
-                    AttrValue::StaticBool(false) => 0,
+                    AttrValue::DynamicBool(_) => {
+                        let extra = if is_aria_bool_attr(name) { 8 } else { 0 };
+                        1usize.saturating_add(name.len()).saturating_add(extra)
+                    }
+                    AttrValue::StaticBool(on) => {
+                        if is_aria_bool_attr(name) {
+                            1usize.saturating_add(name.len()).saturating_add(8)
+                        } else if *on {
+                            1usize.saturating_add(name.len())
+                        } else {
+                            0
+                        }
+                    }
+                    AttrValue::Omitted => 0,
+                    AttrValue::DynamicOption(_) => {
+                        1usize.saturating_add(name.len()).saturating_add(16)
+                    }
                 });
             }
             if !e.dyn_classes.is_empty() {

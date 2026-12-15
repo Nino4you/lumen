@@ -29,6 +29,19 @@ mod runtime;
 mod scope;
 mod signal;
 pub mod ssr_data;
+#[cfg(any(target_arch = "wasm32", test))]
+mod thin_vec;
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub type __Buf<T> = thin_vec::ThinVec<T>;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub type __Buf<T> = Vec<T>;
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use thin_vec::{__ThinConsume, concat_string as __concat_string};
 
 pub use computed::{computed, Computed};
 pub use effect::{effect, Effect};
@@ -67,6 +80,7 @@ impl<T> __WasmLocal<T> {
     }
 
     #[inline]
+    #[allow(clippy::result_unit_err)]
     pub fn try_with<R>(&self, f: impl FnOnce(&T) -> R) -> Result<R, ()> {
         Ok(f(unsafe { &*self.0.get() }))
     }
@@ -90,6 +104,70 @@ macro_rules! __local_storage {
             $vis static $name: $ty = const { $init };
         }
     };
+}
+
+#[cfg(all(
+    target_arch = "wasm32",
+    not(target_feature = "atomics"),
+    not(debug_assertions)
+))]
+#[doc(hidden)]
+pub struct __FastRef<'a, T>(&'a T);
+
+#[cfg(all(
+    target_arch = "wasm32",
+    not(target_feature = "atomics"),
+    not(debug_assertions)
+))]
+impl<T> std::ops::Deref for __FastRef<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        self.0
+    }
+}
+
+#[cfg(all(
+    target_arch = "wasm32",
+    not(target_feature = "atomics"),
+    not(debug_assertions)
+))]
+#[doc(hidden)]
+pub struct __FastRefMut<'a, T>(&'a mut T);
+
+#[cfg(all(
+    target_arch = "wasm32",
+    not(target_feature = "atomics"),
+    not(debug_assertions)
+))]
+impl<T> std::ops::Deref for __FastRefMut<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        self.0
+    }
+}
+
+#[cfg(all(
+    target_arch = "wasm32",
+    not(target_feature = "atomics"),
+    not(debug_assertions)
+))]
+impl<T> std::ops::DerefMut for __FastRefMut<'_, T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        self.0
+    }
+}
+
+#[cfg(all(
+    target_arch = "wasm32",
+    not(target_feature = "atomics"),
+    not(debug_assertions)
+))]
+impl<T> Drop for __FastRefMut<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {}
 }
 
 /// Interior-mutability cell: `RefCell` on native and debug builds; zero-panic
@@ -130,44 +208,54 @@ impl<T> __FastCell<T> {
         }
     }
 
+    #[cfg(all(
+        target_arch = "wasm32",
+        not(target_feature = "atomics"),
+        not(debug_assertions)
+    ))]
+    #[inline(always)]
+    pub fn borrow(&self) -> __FastRef<'_, T> {
+        __FastRef(unsafe { &*self.inner.get() })
+    }
+
+    #[cfg(not(all(
+        target_arch = "wasm32",
+        not(target_feature = "atomics"),
+        not(debug_assertions)
+    )))]
+    #[inline(always)]
+    pub fn borrow(&self) -> std::cell::Ref<'_, T> {
+        self.inner.borrow()
+    }
+
+    #[cfg(all(
+        target_arch = "wasm32",
+        not(target_feature = "atomics"),
+        not(debug_assertions)
+    ))]
+    #[inline(always)]
+    pub fn borrow_mut(&self) -> __FastRefMut<'_, T> {
+        __FastRefMut(unsafe { &mut *self.inner.get() })
+    }
+
+    #[cfg(not(all(
+        target_arch = "wasm32",
+        not(target_feature = "atomics"),
+        not(debug_assertions)
+    )))]
+    #[inline(always)]
+    pub fn borrow_mut(&self) -> std::cell::RefMut<'_, T> {
+        self.inner.borrow_mut()
+    }
+
     #[inline]
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
-        #[cfg(all(
-            target_arch = "wasm32",
-            not(target_feature = "atomics"),
-            not(debug_assertions)
-        ))]
-        {
-            f(unsafe { &*self.inner.get() })
-        }
-        #[cfg(not(all(
-            target_arch = "wasm32",
-            not(target_feature = "atomics"),
-            not(debug_assertions)
-        )))]
-        {
-            f(&self.inner.borrow())
-        }
+        f(&self.borrow())
     }
 
     #[inline]
     pub fn with_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        #[cfg(all(
-            target_arch = "wasm32",
-            not(target_feature = "atomics"),
-            not(debug_assertions)
-        ))]
-        {
-            f(unsafe { &mut *self.inner.get() })
-        }
-        #[cfg(not(all(
-            target_arch = "wasm32",
-            not(target_feature = "atomics"),
-            not(debug_assertions)
-        )))]
-        {
-            f(&mut self.inner.borrow_mut())
-        }
+        f(&mut self.borrow_mut())
     }
 }
 
