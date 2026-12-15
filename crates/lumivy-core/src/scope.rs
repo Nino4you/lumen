@@ -1,0 +1,260 @@
+use crate::runtime::{unpack_key, CompKey, Runtime, ScopeKey, NONE_KEY, RT, STATE_BATCH_UNIT};
+use std::any::{Any, TypeId};
+use std::rc::Rc;
+
+/// Hierarchical owner for effects, computeds, and cleanup callbacks.
+/// Disposing a `Scope` stops all computations under it and runs its
+/// `on_cleanup` hooks in reverse order.
+#[derive(Clone, Copy)]
+pub struct Scope {
+    pub(crate) key: ScopeKey,
+}
+
+impl Default for Scope {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Scope {
+    /// Create a detached root scope.
+    pub fn new() -> Self {
+        let key = RT.with(|rt| rt.alloc_scope());
+        Self { key }
+    }
+
+    /// Create a child scope that is disposed when `self` is disposed.
+    pub fn child(&self) -> Self {
+        RT.with(|rt| {
+            let (idx, gen) = unpack_key(self.key);
+            let mut scopes = rt.scopes.borrow_mut();
+            let alive = self.key != NONE_KEY && scopes.get(idx).is_some_and(|s| s.gen == gen);
+            if !alive {
+                drop(scopes);
+                let dead = rt.alloc_scope();
+                rt.dispose_scope(dead, false);
+                return Self { key: dead };
+            }
+            let child_key = rt.alloc_scope_locked(&mut scopes);
+            let (child_idx, _) = unpack_key(child_key);
+            scopes[child_idx].parent = self.key;
+            let parent = &mut scopes[idx];
+            if parent.children.len() == parent.children.capacity() && parent.children.len() >= 16 {
+                let mut existing = std::mem::take(&mut parent.children);
+                let mut write = 0;
+                for read in 0..existing.len() {
+                    let c = existing[read];
+                    let (ci, cg) = unpack_key(c);
+                    if scopes.get(ci).is_some_and(|s| s.gen == cg) {
+                        existing[write] = c;
+                        write += 1;
+                    }
+                }
+                existing.truncate(write);
+                scopes[idx].children = existing;
+            }
+            scopes[idx].children.push(child_key);
+            Self { key: child_key }
+        })
+    }
+
+    /// Run `f` with this scope installed as the current owner.
+    pub fn run<R>(&self, f: impl FnOnce() -> R) -> R {
+        struct RestoreScope(ScopeKey);
+        impl Drop for RestoreScope {
+            fn drop(&mut self) {
+                let _ = RT.try_with(|rt| rt.current_scope.set(self.0));
+            }
+        }
+        let prev = RT.with(|rt| rt.current_scope.replace(self.key));
+        let _guard = RestoreScope(prev);
+        f()
+    }
+
+    /// Register a cleanup callback to run once when this scope is disposed.
+    pub fn on_cleanup(&self, f: impl FnOnce() + 'static) {
+        let cb: Box<dyn FnOnce()> = Box::new(f);
+        let _ = RT.try_with(|rt| rt.push_scope_cleanup(self.key, cb));
+    }
+
+    /// Dispose this scope, child scopes, owned effects/computeds, and cleanups.
+    /// Idempotent. Signals created inside remain readable.
+    pub fn dispose(&self) {
+        let _ = RT.try_with(|rt| rt.dispose_scope(self.key, false));
+    }
+
+    /// Dispose this scope and also free all `Signal` allocations created
+    /// while this scope (or `with_ssr_scope`) was active.
+    pub fn dispose_all(&self) {
+        let _ = RT.try_with(|rt| rt.dispose_scope(self.key, true));
+    }
+
+    #[inline]
+    pub fn is_disposed(&self) -> bool {
+        RT.try_with(|rt| !rt.is_scope_alive(self.key))
+            .unwrap_or(true)
+    }
+
+    /// Provide a typed context value on this scope for descendant scopes and computations.
+    /// Providing the same type again on the same scope replaces the previous value.
+    pub fn provide_context<T: 'static>(&self, val: T) {
+        let tid = TypeId::of::<T>();
+        let boxed: Rc<dyn Any> = Rc::new(val);
+        let key = self.key;
+        let old = RT
+            .try_with(|rt| {
+                let (idx, gen) = unpack_key(key);
+                let mut scopes = rt.scopes.borrow_mut();
+                let slot = scopes
+                    .get_mut(idx)
+                    .filter(|s| key != NONE_KEY && s.gen == gen)?;
+                let mut all = rt.contexts.borrow_mut();
+                let mut cur = slot.ctx_head;
+                while cur != 0 {
+                    let e = &mut all[cur as usize - 1];
+                    if e.tid == tid {
+                        return e.val.replace(boxed);
+                    }
+                    cur = e.next;
+                }
+                slot.ctx_head =
+                    Runtime::alloc_context(&mut all, &rt.free_context, tid, boxed, slot.ctx_head);
+                None
+            })
+            .ok()
+            .flatten();
+        drop(old);
+    }
+
+    /// Look up a context value on this scope or any ancestor scope.
+    pub fn use_context<T: Clone + 'static>(&self) -> Option<T> {
+        let tid = TypeId::of::<T>();
+        let found: Option<Rc<dyn Any>> = RT
+            .try_with(|rt| {
+                let all = rt.contexts.borrow();
+                if all.is_empty() {
+                    return None;
+                }
+                let scopes = rt.scopes.borrow();
+                let mut key = self.key;
+                while key != NONE_KEY {
+                    let (idx, gen) = unpack_key(key);
+                    let slot = scopes.get(idx).filter(|s| s.gen == gen)?;
+                    let mut cur = slot.ctx_head;
+                    while cur != 0 {
+                        let e = &all[cur as usize - 1];
+                        if e.tid == tid {
+                            return e.val.clone();
+                        }
+                        cur = e.next;
+                    }
+                    key = slot.parent;
+                }
+                None
+            })
+            .ok()
+            .flatten();
+        found.and_then(|rc| rc.downcast_ref::<T>().cloned())
+    }
+}
+
+/// Return the active [`Scope`] if currently inside `scope.run(...)`, or the
+/// owning scope of the currently executing effect/computed, if any.
+pub fn current_scope() -> Option<Scope> {
+    RT.try_with(|rt| {
+        let sc = rt.current_scope.get();
+        if sc != NONE_KEY {
+            return rt.is_scope_alive(sc).then_some(Scope { key: sc });
+        }
+        let comp = rt.current_comp.get();
+        if comp != NONE_KEY {
+            let (idx, gen) = unpack_key(comp);
+            let owner = unsafe {
+                let comps = &*rt.comps.get();
+                let meta = &*rt.comp_meta.get();
+                comps
+                    .get(idx)
+                    .filter(|s| s.gen == gen)
+                    .map(|_| meta[idx].owner_scope)
+                    .unwrap_or(NONE_KEY)
+            };
+            return (owner != NONE_KEY && rt.is_scope_alive(owner)).then_some(Scope { key: owner });
+        }
+        None
+    })
+    .ok()
+    .flatten()
+}
+
+/// Provide a typed context value in the currently active [`Scope`].
+/// No-op if called outside any active `Scope`.
+pub fn provide_context<T: 'static>(val: T) {
+    let sc = RT.with(|rt| rt.current_scope.get());
+    if sc != NONE_KEY {
+        Scope { key: sc }.provide_context(val);
+    }
+}
+
+/// Look up a typed context value from the active [`Scope`] (or owning effect's scope)
+/// walking up the parent chain.
+pub fn use_context<T: Clone + 'static>() -> Option<T> {
+    current_scope().and_then(|s| s.use_context::<T>())
+}
+
+/// Run `f` inside a temporary root scope and reclaim all signals, effects,
+/// computeds, and cleanups created during `f` when it returns.
+/// Ideal for per-request SSR rendering on long-lived servers.
+pub fn with_ssr_scope<R>(f: impl FnOnce() -> R) -> R {
+    let scope = Scope::new();
+    struct SsrGuard {
+        scope: Scope,
+        prev_ssr: ScopeKey,
+    }
+    impl Drop for SsrGuard {
+        fn drop(&mut self) {
+            let _ = RT.try_with(|rt| rt.ssr_scope.set(self.prev_ssr));
+            self.scope.dispose_all();
+        }
+    }
+    let prev_ssr = RT.with(|rt| rt.ssr_scope.replace(scope.key));
+    let _guard = SsrGuard { scope, prev_ssr };
+    scope.run(f)
+}
+
+/// Run `f`, deferring all notifications until it returns.
+/// Coalesces bursts (e.g. a store update touching many signals) into
+/// one effect run per effect. At flush, computeds settle before effects.
+pub fn batch(f: impl FnOnce()) {
+    struct BatchGuard;
+    impl Drop for BatchGuard {
+        fn drop(&mut self) {
+            RT.with(|rt| {
+                let s = rt.state.get();
+                let next = s.saturating_sub(STATE_BATCH_UNIT);
+                rt.state.set(next);
+                if next < STATE_BATCH_UNIT {
+                    rt.flush_batch();
+                }
+            });
+        }
+    }
+    RT.with(|rt| {
+        rt.state.set(rt.state.get() + STATE_BATCH_UNIT);
+    });
+    let _guard = BatchGuard;
+    f();
+}
+
+/// Run `f` without subscribing any enclosing [`Effect`](crate::Effect) or
+/// [`Computed`](crate::Computed) to signals read inside `f`.
+pub fn untrack<R>(f: impl FnOnce() -> R) -> R {
+    struct RestoreCurrent(CompKey);
+    impl Drop for RestoreCurrent {
+        fn drop(&mut self) {
+            let _ = RT.try_with(|rt| rt.current_comp.set(self.0));
+        }
+    }
+    let prev = RT.with(|rt| rt.current_comp.replace(NONE_KEY));
+    let _guard = RestoreCurrent(prev);
+    f()
+}

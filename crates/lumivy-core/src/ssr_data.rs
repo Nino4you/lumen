@@ -6,17 +6,275 @@
 //! duplicate initial fetches.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt;
 use std::rc::Rc;
 
 /// DOM `id` used by [`SsrData::to_script_tag`] and client-side hydration lookup.
 pub const SSR_DATA_SCRIPT_ID: &str = "__lumivy_ssr_data__";
 
+const FX_K: u64 = 0x517c_c1b7_2722_0a95;
+const SLOT_EMPTY: u32 = u32::MAX;
+const SLOT_TOMBSTONE: u32 = u32::MAX - 1;
+const ENTRY_DEAD: u32 = u32::MAX;
+
+#[inline(always)]
+fn fx_hash_bytes(mut bytes: &[u8]) -> u64 {
+    let mut hash: u64 = bytes.len() as u64;
+    while bytes.len() >= 8 {
+        let word = u64::from_ne_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]);
+        hash = (hash.rotate_left(5) ^ word).wrapping_mul(FX_K);
+        bytes = &bytes[8..];
+    }
+    if bytes.len() >= 4 {
+        let word = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
+        hash = (hash.rotate_left(5) ^ word).wrapping_mul(FX_K);
+        bytes = &bytes[4..];
+    }
+    if bytes.len() >= 2 {
+        let word = u16::from_ne_bytes([bytes[0], bytes[1]]) as u64;
+        hash = (hash.rotate_left(5) ^ word).wrapping_mul(FX_K);
+        bytes = &bytes[2..];
+    }
+    if let Some(&b) = bytes.first() {
+        hash = (hash.rotate_left(5) ^ (b as u64)).wrapping_mul(FX_K);
+    }
+    hash
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    hash: u64,
+    k_start: u32,
+    k_len: u32,
+    v_start: u32,
+    v_len: u32,
+}
+
+/// Flat single-buffer slab + open-addressing hash index.
+/// Avoids per-entry `String` heap allocations during `from_json` and keeps
+/// `to_json` / `to_script_tag` sequential in cache.
+struct SsrStore {
+    buf: String,
+    entries: Vec<Entry>,
+    table: Vec<u32>,
+    mask: usize,
+    used: usize,
+    live: usize,
+}
+
+impl SsrStore {
+    fn new() -> Self {
+        Self {
+            buf: String::new(),
+            entries: Vec::new(),
+            table: Vec::new(),
+            mask: 0,
+            used: 0,
+            live: 0,
+        }
+    }
+
+    fn with_capacity(est_entries: usize, buf_bytes: usize) -> Self {
+        let cap = (est_entries.saturating_mul(2)).max(8).next_power_of_two();
+        Self {
+            buf: String::with_capacity(buf_bytes),
+            entries: Vec::with_capacity(est_entries),
+            table: vec![SLOT_EMPTY; cap],
+            mask: cap - 1,
+            used: 0,
+            live: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn key_str(&self, e: &Entry) -> &str {
+        let s = e.k_start as usize;
+        &self.buf[s..s + e.k_len as usize]
+    }
+
+    #[inline(always)]
+    fn val_str(&self, e: &Entry) -> &str {
+        let s = e.v_start as usize;
+        &self.buf[s..s + e.v_len as usize]
+    }
+
+    fn grow_table(&mut self, min_cap: usize) {
+        let cap = min_cap.max(8).next_power_of_two();
+        let mask = cap - 1;
+        let mut table = vec![SLOT_EMPTY; cap];
+        let mut used = 0usize;
+        for (idx, e) in self.entries.iter().enumerate() {
+            if e.v_len == ENTRY_DEAD {
+                continue;
+            }
+            let mut slot = (e.hash as usize) & mask;
+            while table[slot] != SLOT_EMPTY {
+                slot = (slot + 1) & mask;
+            }
+            table[slot] = idx as u32;
+            used += 1;
+        }
+        self.table = table;
+        self.mask = mask;
+        self.used = used;
+    }
+
+    #[inline]
+    fn ensure_capacity(&mut self) {
+        if self.table.is_empty() {
+            self.grow_table(8);
+        } else if (self.used + 1) * 4 > self.table.len() * 3 {
+            let next_cap = if self.live * 2 < self.table.len() {
+                self.table.len()
+            } else {
+                self.table.len() * 2
+            };
+            self.grow_table(next_cap);
+        }
+    }
+
+    #[inline]
+    fn insert_spans(&mut self, k_start: u32, k_len: u32, v_start: u32, v_len: u32) {
+        self.ensure_capacity();
+        let key_bytes = &self.buf.as_bytes()[k_start as usize..(k_start + k_len) as usize];
+        let hash = fx_hash_bytes(key_bytes);
+        let mask = self.mask;
+        let mut slot = (hash as usize) & mask;
+        let mut first_tomb: Option<usize> = None;
+        loop {
+            let idx = self.table[slot];
+            if idx == SLOT_EMPTY {
+                let target = first_tomb.unwrap_or(slot);
+                let new_idx = self.entries.len() as u32;
+                self.entries.push(Entry {
+                    hash,
+                    k_start,
+                    k_len,
+                    v_start,
+                    v_len,
+                });
+                self.table[target] = new_idx;
+                if first_tomb.is_none() {
+                    self.used += 1;
+                }
+                self.live += 1;
+                return;
+            }
+            if idx == SLOT_TOMBSTONE {
+                if first_tomb.is_none() {
+                    first_tomb = Some(slot);
+                }
+            } else {
+                let e = &mut self.entries[idx as usize];
+                if e.hash == hash
+                    && e.k_len == k_len
+                    && &self.buf.as_bytes()[e.k_start as usize..(e.k_start + e.k_len) as usize]
+                        == key_bytes
+                {
+                    e.v_start = v_start;
+                    e.v_len = v_len;
+                    return;
+                }
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    fn insert(&mut self, key: &str, value: &str) {
+        let k_start = self.buf.len() as u32;
+        self.buf.push_str(key);
+        let k_len = key.len() as u32;
+        let v_start = self.buf.len() as u32;
+        self.buf.push_str(value);
+        let v_len = value.len() as u32;
+        self.insert_spans(k_start, k_len, v_start, v_len);
+    }
+
+    #[inline]
+    fn get_ref(&self, key: &str) -> Option<&str> {
+        if self.live == 0 {
+            return None;
+        }
+        let hash = fx_hash_bytes(key.as_bytes());
+        let mask = self.mask;
+        let mut slot = (hash as usize) & mask;
+        loop {
+            let idx = self.table[slot];
+            if idx == SLOT_EMPTY {
+                return None;
+            }
+            if idx != SLOT_TOMBSTONE {
+                let e = &self.entries[idx as usize];
+                if e.hash == hash && self.key_str(e) == key {
+                    return Some(self.val_str(e));
+                }
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    fn take(&mut self, key: &str) -> Option<String> {
+        if self.live == 0 {
+            return None;
+        }
+        let hash = fx_hash_bytes(key.as_bytes());
+        let mask = self.mask;
+        let mut slot = (hash as usize) & mask;
+        loop {
+            let idx = self.table[slot];
+            if idx == SLOT_EMPTY {
+                return None;
+            }
+            if idx != SLOT_TOMBSTONE {
+                let e = &self.entries[idx as usize];
+                if e.hash == hash && self.key_str(e) == key {
+                    let val = self.val_str(e).to_owned();
+                    self.entries[idx as usize].v_len = ENTRY_DEAD;
+                    self.table[slot] = SLOT_TOMBSTONE;
+                    self.live -= 1;
+                    return Some(val);
+                }
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+}
+
+impl PartialEq for SsrStore {
+    fn eq(&self, other: &Self) -> bool {
+        if self.live != other.live {
+            return false;
+        }
+        for e in &self.entries {
+            if e.v_len == ENTRY_DEAD {
+                continue;
+            }
+            if other.get_ref(self.key_str(e)) != Some(self.val_str(e)) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl fmt::Debug for SsrStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut m = f.debug_map();
+        for e in &self.entries {
+            if e.v_len != ENTRY_DEAD {
+                m.entry(&self.key_str(e), &self.val_str(e));
+            }
+        }
+        m.finish()
+    }
+}
+
 /// Key-value payload transferred from SSR to client hydration as JSON.
 #[derive(Clone, Debug)]
 pub struct SsrData {
-    inner: Rc<RefCell<BTreeMap<String, String>>>,
+    inner: Rc<RefCell<SsrStore>>,
     consume_on_read: bool,
 }
 
@@ -39,24 +297,26 @@ impl SsrData {
     /// remain intact for [`SsrData::to_script_tag`] after rendering.
     pub fn new() -> Self {
         Self {
-            inner: Rc::new(RefCell::new(BTreeMap::new())),
+            inner: Rc::new(RefCell::new(SsrStore::new())),
             consume_on_read: false,
         }
     }
 
     /// Insert or overwrite a serialized entry.
     pub fn insert(&self, key: impl Into<String>, value: impl Into<String>) {
-        self.inner.borrow_mut().insert(key.into(), value.into());
+        let k = key.into();
+        let v = value.into();
+        self.inner.borrow_mut().insert(&k, &v);
     }
 
     /// Non-destructive lookup.
     pub fn get(&self, key: &str) -> Option<String> {
-        self.inner.borrow().get(key).cloned()
+        self.inner.borrow().get_ref(key).map(str::to_owned)
     }
 
     /// Read and remove an entry.
     pub fn take(&self, key: &str) -> Option<String> {
-        self.inner.borrow_mut().remove(key)
+        self.inner.borrow_mut().take(key)
     }
 
     pub(crate) fn read_for_hydration(&self, key: &str) -> Option<String> {
@@ -69,37 +329,22 @@ impl SsrData {
 
     /// Number of stored entries.
     pub fn len(&self) -> usize {
-        self.inner.borrow().len()
+        self.inner.borrow().live
     }
 
     /// Returns `true` when no entries are stored.
     pub fn is_empty(&self) -> bool {
-        self.inner.borrow().is_empty()
+        self.inner.borrow().live == 0
     }
 
     /// Serialize as an XSS-safe RFC 8259 JSON object (`<`, `>`, `&` escaped).
     pub fn to_json(&self) -> String {
-        let map = self.inner.borrow();
-        let mut est = 2;
-        for (k, v) in map.iter() {
-            est += k.len() + v.len() + 6;
-        }
-        let mut out = String::with_capacity(est);
-        self.write_json_to(&map, &mut out);
-        out
-    }
-
-    fn write_json_to(&self, map: &BTreeMap<String, String>, out: &mut String) {
-        out.push('{');
-        for (idx, (k, v)) in map.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            push_json_str(out, k);
-            out.push(':');
-            push_json_str(out, v);
-        }
-        out.push('}');
+        let store = self.inner.borrow();
+        let est = store.buf.len() + store.live * 6 + 8;
+        let mut out = Vec::with_capacity(est + est / 8);
+        write_json_to(&store, &mut out);
+        // SAFETY: `write_json_to` emits only valid UTF-8 slices and ASCII JSON syntax/escapes.
+        unsafe { String::from_utf8_unchecked(out) }
     }
 
     /// Parse a flat JSON object (`{"key":"value",...}`) into a client-side store
@@ -110,9 +355,9 @@ impl SsrData {
             bytes: input.as_bytes(),
             pos: 0,
         };
-        let map = parser.parse_object()?;
+        let store = parser.parse_object()?;
         Ok(Self {
-            inner: Rc::new(RefCell::new(map)),
+            inner: Rc::new(RefCell::new(store)),
             consume_on_read: true,
         })
     }
@@ -120,21 +365,19 @@ impl SsrData {
     /// Render an embeddable `<script id="__lumivy_ssr_data__" type="application/json">` tag,
     /// or an empty string if the store is empty.
     pub fn to_script_tag(&self) -> String {
-        let map = self.inner.borrow();
-        if map.is_empty() {
+        let store = self.inner.borrow();
+        if store.live == 0 {
             return String::new();
         }
-        let mut est = 64 + SSR_DATA_SCRIPT_ID.len();
-        for (k, v) in map.iter() {
-            est += k.len() + v.len() + 6;
-        }
-        let mut out = String::with_capacity(est);
-        out.push_str("<script id=\"");
-        out.push_str(SSR_DATA_SCRIPT_ID);
-        out.push_str("\" type=\"application/json\">");
-        self.write_json_to(&map, &mut out);
-        out.push_str("</script>");
-        out
+        let est = store.buf.len() + store.live * 6 + 64 + SSR_DATA_SCRIPT_ID.len();
+        let mut out = Vec::with_capacity(est + est / 8);
+        out.extend_from_slice(b"<script id=\"");
+        out.extend_from_slice(SSR_DATA_SCRIPT_ID.as_bytes());
+        out.extend_from_slice(b"\" type=\"application/json\">");
+        write_json_to(&store, &mut out);
+        out.extend_from_slice(b"</script>");
+        // SAFETY: all written bytes are valid UTF-8.
+        unsafe { String::from_utf8_unchecked(out) }
     }
 }
 
@@ -148,49 +391,244 @@ pub fn use_ssr_data() -> Option<SsrData> {
     crate::use_context::<SsrData>()
 }
 
-fn push_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    let bytes = s.as_bytes();
-    let mut start = 0;
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+/// 1 = needs JSON/HTML escape (`0x00..=0x1F`, `"`, `\`, `<`, `>`, `&`).
+static JSON_ESC_LUT: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0usize;
+    while i < 0x20 {
+        t[i] = 1;
+        i += 1;
+    }
+    t[b'"' as usize] = 1;
+    t[b'\\' as usize] = 1;
+    t[b'<' as usize] = 1;
+    t[b'>' as usize] = 1;
+    t[b'&' as usize] = 1;
+    t
+};
+
+/// 1 = stops raw JSON string scan (`0x00..=0x1F`, `"`, `\`).
+static JSON_STR_DELIM_LUT: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0usize;
+    while i < 0x20 {
+        t[i] = 1;
+        i += 1;
+    }
+    t[b'"' as usize] = 1;
+    t[b'\\' as usize] = 1;
+    t
+};
+
+static HEX_DECODE_LUT: [u8; 256] = {
+    let mut t = [0xFFu8; 256];
+    let mut i = b'0';
+    while i <= b'9' {
+        t[i as usize] = i - b'0';
+        i += 1;
+    }
+    let mut i = b'a';
+    while i <= b'f' {
+        t[i as usize] = i - b'a' + 10;
+        i += 1;
+    }
+    let mut i = b'A';
+    while i <= b'F' {
+        t[i as usize] = i - b'A' + 10;
+        i += 1;
+    }
+    t
+};
+
+#[inline(always)]
+fn find_json_escape(bytes: &[u8]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len() >= 16 {
+            return unsafe { find_json_escape_sse2(bytes) };
+        }
+    }
     let mut i = 0;
+    let len = bytes.len();
+    while i < len {
+        if JSON_ESC_LUT[unsafe { *bytes.get_unchecked(i) } as usize] != 0 {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn find_json_escape_sse2(bytes: &[u8]) -> usize {
+    use std::arch::x86_64::*;
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    let v_ctrl = _mm_set1_epi8(0x1f);
+    let v_zero = _mm_setzero_si128();
+    let v_quot = _mm_set1_epi8(b'"' as i8);
+    let v_bs = _mm_set1_epi8(b'\\' as i8);
+    let v_lt = _mm_set1_epi8(b'<' as i8);
+    let v_gt = _mm_set1_epi8(b'>' as i8);
+    let v_amp = _mm_set1_epi8(b'&' as i8);
+
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let chunk = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+        let m_ctrl = _mm_cmpeq_epi8(_mm_subs_epu8(chunk, v_ctrl), v_zero);
+        let m_qb = _mm_or_si128(_mm_cmpeq_epi8(chunk, v_quot), _mm_cmpeq_epi8(chunk, v_bs));
+        let m_lg = _mm_or_si128(_mm_cmpeq_epi8(chunk, v_lt), _mm_cmpeq_epi8(chunk, v_gt));
+        let m_all = _mm_or_si128(
+            _mm_or_si128(m_ctrl, m_qb),
+            _mm_or_si128(m_lg, _mm_cmpeq_epi8(chunk, v_amp)),
+        );
+        let mask = _mm_movemask_epi8(m_all) as u32;
+        if mask != 0 {
+            return i + mask.trailing_zeros() as usize;
+        }
+        i += 16;
+    }
+    if i < len {
+        let tail = len - 16;
+        let chunk = _mm_loadu_si128(ptr.add(tail) as *const __m128i);
+        let m_ctrl = _mm_cmpeq_epi8(_mm_subs_epu8(chunk, v_ctrl), v_zero);
+        let m_qb = _mm_or_si128(_mm_cmpeq_epi8(chunk, v_quot), _mm_cmpeq_epi8(chunk, v_bs));
+        let m_lg = _mm_or_si128(_mm_cmpeq_epi8(chunk, v_lt), _mm_cmpeq_epi8(chunk, v_gt));
+        let m_all = _mm_or_si128(
+            _mm_or_si128(m_ctrl, m_qb),
+            _mm_or_si128(m_lg, _mm_cmpeq_epi8(chunk, v_amp)),
+        );
+        let mask = (_mm_movemask_epi8(m_all) as u32) >> (i - tail);
+        if mask != 0 {
+            return i + mask.trailing_zeros() as usize;
+        }
+    }
+    len
+}
+
+#[inline(always)]
+fn find_json_str_delim(bytes: &[u8]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len() >= 16 {
+            return unsafe { find_json_str_delim_sse2(bytes) };
+        }
+    }
+    let mut i = 0;
+    let len = bytes.len();
+    while i < len {
+        if JSON_STR_DELIM_LUT[unsafe { *bytes.get_unchecked(i) } as usize] != 0 {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn find_json_str_delim_sse2(bytes: &[u8]) -> usize {
+    use std::arch::x86_64::*;
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    let v_ctrl = _mm_set1_epi8(0x1f);
+    let v_zero = _mm_setzero_si128();
+    let v_quot = _mm_set1_epi8(b'"' as i8);
+    let v_bs = _mm_set1_epi8(b'\\' as i8);
+
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let chunk = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+        let m_ctrl = _mm_cmpeq_epi8(_mm_subs_epu8(chunk, v_ctrl), v_zero);
+        let m_qb = _mm_or_si128(_mm_cmpeq_epi8(chunk, v_quot), _mm_cmpeq_epi8(chunk, v_bs));
+        let mask = _mm_movemask_epi8(_mm_or_si128(m_ctrl, m_qb)) as u32;
+        if mask != 0 {
+            return i + mask.trailing_zeros() as usize;
+        }
+        i += 16;
+    }
+    if i < len {
+        let tail = len - 16;
+        let chunk = _mm_loadu_si128(ptr.add(tail) as *const __m128i);
+        let m_ctrl = _mm_cmpeq_epi8(_mm_subs_epu8(chunk, v_ctrl), v_zero);
+        let m_qb = _mm_or_si128(_mm_cmpeq_epi8(chunk, v_quot), _mm_cmpeq_epi8(chunk, v_bs));
+        let mask = (_mm_movemask_epi8(_mm_or_si128(m_ctrl, m_qb)) as u32) >> (i - tail);
+        if mask != 0 {
+            return i + mask.trailing_zeros() as usize;
+        }
+    }
+    len
+}
+
+fn write_json_to(store: &SsrStore, out: &mut Vec<u8>) {
+    out.push(b'{');
+    let mut first = true;
+    for e in &store.entries {
+        if e.v_len == ENTRY_DEAD {
+            continue;
+        }
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        push_json_str(out, store.key_str(e).as_bytes());
+        out.push(b':');
+        push_json_str(out, store.val_str(e).as_bytes());
+    }
+    out.push(b'}');
+}
+
+#[inline]
+fn push_json_str(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.push(b'"');
+    let first = find_json_escape(bytes);
+    if first == bytes.len() {
+        out.extend_from_slice(bytes);
+        out.push(b'"');
+        return;
+    }
+    out.extend_from_slice(&bytes[..first]);
+    let mut i = first;
     while i < bytes.len() {
         let b = bytes[i];
-        let esc = match b {
-            b'"' => "\\\"",
-            b'\\' => "\\\\",
-            0x08 => "\\b",
-            0x0C => "\\f",
-            b'\n' => "\\n",
-            b'\r' => "\\r",
-            b'\t' => "\\t",
-            b'<' => "\\u003c",
-            b'>' => "\\u003e",
-            b'&' => "\\u0026",
+        match b {
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            0x08 => out.extend_from_slice(b"\\b"),
+            0x0C => out.extend_from_slice(b"\\f"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            b'<' => out.extend_from_slice(b"\\u003c"),
+            b'>' => out.extend_from_slice(b"\\u003e"),
+            b'&' => out.extend_from_slice(b"\\u0026"),
             0x00..=0x1F => {
-                if start < i {
-                    out.push_str(&s[start..i]);
-                }
-                let _ = write!(out, "\\u{:04x}", b as u32);
-                i += 1;
-                start = i;
-                continue;
+                let esc = [
+                    b'\\',
+                    b'u',
+                    b'0',
+                    b'0',
+                    HEX_LOWER[(b >> 4) as usize],
+                    HEX_LOWER[(b & 0x0f) as usize],
+                ];
+                out.extend_from_slice(&esc);
             }
-            _ => {
-                i += 1;
-                continue;
-            }
-        };
-        if start < i {
-            out.push_str(&s[start..i]);
+            _ => unreachable!(),
         }
-        out.push_str(esc);
         i += 1;
-        start = i;
+        if i >= bytes.len() {
+            break;
+        }
+        let next = find_json_escape(&bytes[i..]);
+        if next > 0 {
+            out.extend_from_slice(&bytes[i..i + next]);
+            i += next;
+        }
     }
-    if start < s.len() {
-        out.push_str(&s[start..]);
-    }
-    out.push('"');
+    out.push(b'"');
 }
 
 struct JsonParser<'a> {
@@ -200,20 +638,35 @@ struct JsonParser<'a> {
 }
 
 impl<'a> JsonParser<'a> {
+    #[inline(always)]
     fn skip_ws(&mut self) {
         while self.pos < self.bytes.len() {
-            match self.bytes[self.pos] {
-                b' ' | b'\t' | b'\r' | b'\n' => self.pos += 1,
-                _ => break,
+            let b = unsafe { *self.bytes.get_unchecked(self.pos) };
+            if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+                self.pos += 1;
+            } else {
+                break;
             }
         }
     }
 
+    #[inline(always)]
     fn peek(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
 
+    #[inline(always)]
     fn expect_byte(&mut self, expected: u8) -> Result<(), String> {
+        if self.pos < self.bytes.len() && unsafe { *self.bytes.get_unchecked(self.pos) } == expected
+        {
+            self.pos += 1;
+            return Ok(());
+        }
+        self.expect_byte_slow(expected)
+    }
+
+    #[cold]
+    fn expect_byte_slow(&mut self, expected: u8) -> Result<(), String> {
         self.skip_ws();
         match self.peek() {
             Some(b) if b == expected => {
@@ -231,8 +684,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    fn parse_object(&mut self) -> Result<BTreeMap<String, String>, String> {
-        let mut map = BTreeMap::new();
+    fn parse_object(&mut self) -> Result<SsrStore, String> {
         self.expect_byte(b'{')?;
         self.skip_ws();
         if self.peek() == Some(b'}') {
@@ -241,13 +693,26 @@ impl<'a> JsonParser<'a> {
             if self.pos != self.bytes.len() {
                 return Err(format!("trailing bytes after JSON object at {}", self.pos));
             }
-            return Ok(map);
+            return Ok(SsrStore::new());
         }
+        let est = (self.bytes.len() / 24).clamp(4, 1024);
+        let mut store = SsrStore::with_capacity(est, self.bytes.len());
         loop {
-            let key = self.parse_string()?;
+            let (ks, kl) = self.parse_string_into(&mut store.buf)?;
             self.expect_byte(b':')?;
-            let val = self.parse_string()?;
-            map.insert(key, val);
+            let (vs, vl) = self.parse_string_into(&mut store.buf)?;
+            store.insert_spans(ks, kl, vs, vl);
+            if self.pos < self.bytes.len() {
+                let b = unsafe { *self.bytes.get_unchecked(self.pos) };
+                if b == b',' {
+                    self.pos += 1;
+                    continue;
+                }
+                if b == b'}' {
+                    self.pos += 1;
+                    break;
+                }
+            }
             self.skip_ws();
             match self.peek() {
                 Some(b',') => {
@@ -270,50 +735,58 @@ impl<'a> JsonParser<'a> {
         if self.pos != self.bytes.len() {
             return Err(format!("trailing bytes after JSON object at {}", self.pos));
         }
-        Ok(map)
+        Ok(store)
     }
 
+    #[inline(always)]
     fn parse_hex4(&mut self) -> Result<u16, String> {
         if self.pos + 4 > self.bytes.len() {
             return Err("truncated \\uXXXX escape".to_string());
         }
-        let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
-            .map_err(|_| "invalid UTF-8 in \\uXXXX escape".to_string())?;
-        let val = u16::from_str_radix(hex, 16)
-            .map_err(|_| format!("invalid hex in \\uXXXX escape: {hex}"))?;
+        let b0 = HEX_DECODE_LUT[self.bytes[self.pos] as usize];
+        let b1 = HEX_DECODE_LUT[self.bytes[self.pos + 1] as usize];
+        let b2 = HEX_DECODE_LUT[self.bytes[self.pos + 2] as usize];
+        let b3 = HEX_DECODE_LUT[self.bytes[self.pos + 3] as usize];
+        if (b0 | b1 | b2 | b3) == 0xFF {
+            let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4]).unwrap_or("????");
+            return Err(format!("invalid hex in \\uXXXX escape: {hex}"));
+        }
         self.pos += 4;
-        Ok(val)
+        Ok(((b0 as u16) << 12) | ((b1 as u16) << 8) | ((b2 as u16) << 4) | (b3 as u16))
     }
 
-    fn parse_string(&mut self) -> Result<String, String> {
+    #[inline]
+    fn parse_string_into(&mut self, out: &mut String) -> Result<(u32, u32), String> {
         self.expect_byte(b'"')?;
-        let mut out = String::new();
+        let out_start = out.len();
+        let start = self.pos;
+        let run = find_json_str_delim(&self.bytes[start..]);
+        let end = start + run;
+        if end < self.bytes.len() && unsafe { *self.bytes.get_unchecked(end) } == b'"' {
+            self.pos = end + 1;
+            out.push_str(&self.input[start..end]);
+            return Ok((out_start as u32, (end - start) as u32));
+        }
+        self.parse_string_escaped_into(out, out_start, start, end)
+    }
+
+    #[cold]
+    fn parse_string_escaped_into(
+        &mut self,
+        out: &mut String,
+        out_start: usize,
+        start: usize,
+        first_stop: usize,
+    ) -> Result<(u32, u32), String> {
+        if first_stop > start {
+            out.push_str(&self.input[start..first_stop]);
+        }
+        self.pos = first_stop;
         while self.pos < self.bytes.len() {
-            let start = self.pos;
-            while self.pos < self.bytes.len() {
-                let b = self.bytes[self.pos];
-                if b == b'"' || b == b'\\' || b < 0x20 {
-                    break;
-                }
-                self.pos += 1;
-            }
-            if self.pos > start {
-                // `start` and `self.pos` are both at ASCII delimiters or UTF-8 boundaries
-                // because `self.input` is valid UTF-8 and delimiters are ASCII (< 0x80).
-                if self.bytes.get(self.pos) == Some(&b'"') && out.is_empty() {
-                    let slice = &self.input[start..self.pos];
-                    self.pos += 1;
-                    return Ok(slice.to_owned());
-                }
-                out.push_str(&self.input[start..self.pos]);
-            }
-            if self.pos >= self.bytes.len() {
-                break;
-            }
             let b = self.bytes[self.pos];
             if b == b'"' {
                 self.pos += 1;
-                return Ok(out);
+                return Ok((out_start as u32, (out.len() - out_start) as u32));
             }
             if b == b'\\' {
                 self.pos += 1;
@@ -361,6 +834,12 @@ impl<'a> JsonParser<'a> {
                     other => {
                         return Err(format!("invalid JSON escape '\\{}'", other as char));
                     }
+                }
+                let next_start = self.pos;
+                let run = find_json_str_delim(&self.bytes[next_start..]);
+                if run > 0 {
+                    out.push_str(&self.input[next_start..next_start + run]);
+                    self.pos = next_start + run;
                 }
                 continue;
             }

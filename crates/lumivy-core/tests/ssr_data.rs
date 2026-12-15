@@ -149,3 +149,23 @@ fn ssr_data_large_payload_roundtrip_with_unicode_and_escapes() {
         assert_eq!(parsed.get(&key).as_deref(), Some(expected.as_str()));
     }
 }
+
+#[test]
+fn ssr_data_overwrite_take_and_empty_json() {
+    let empty = SsrData::from_json("  { }  ").expect("empty json");
+    assert!(empty.is_empty());
+    assert_eq!(empty.len(), 0);
+    assert_eq!(empty.to_json(), "{}");
+    assert_eq!(empty.to_script_tag(), "");
+
+    let dup = SsrData::from_json(r#"{"a":"1","b":"2","a":"3"}"#).expect("dup keys");
+    assert_eq!(dup.len(), 2);
+    assert_eq!(dup.get("a").as_deref(), Some("3"));
+    assert_eq!(dup.take("b").as_deref(), Some("2"));
+    assert_eq!(dup.len(), 1);
+    assert_eq!(dup.take("b"), None);
+
+    let other = SsrData::new();
+    other.insert("a", "3");
+    assert_eq!(dup, other);
+}
