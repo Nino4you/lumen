@@ -1,12 +1,19 @@
 use crate::text::{
-    ConcatSource, DynamicText, PrefixedOwnedSource, ReactiveFnSource, SignalDisplaySource,
-    SuffixedSource,
+    ConcatSource, DynamicText, OptDynamicTextSource, PrefixedOwnedSource, ReactiveFnSource,
+    SignalDisplaySource, SuffixedSource,
 };
-use lumivy_core::{Computed, Signal};
+use lumivy_core::{untrack, Computed, Signal};
 use std::any::Any;
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
+
+/// Whether boolean values on `name` serialize to `"true"`/`"false"`
+/// instead of HTML presence/absence (`aria-*` attributes).
+#[inline]
+pub fn is_aria_bool_attr(name: &str) -> bool {
+    name.len() > 5 && name.as_bytes()[..5].eq_ignore_ascii_case(b"aria-")
+}
 
 /// Reference handle attached to a rendered DOM element via `node_ref` / `view! { <input ref={r} /> }`.
 #[derive(Clone, Default)]
@@ -63,12 +70,28 @@ pub enum AttrValue {
     Dynamic(DynamicText),
     /// Reactive presence from a closure; renders like `BoundBool`.
     DynamicBool(Rc<dyn Fn() -> bool>),
-    /// Static presence: `true` renders the bare name, `false` omits the attribute.
+    /// Static presence: `true` renders the bare name, `false` omits the attribute
+    /// (for `aria-*` attributes, renders `"true"` / `"false"`).
     StaticBool(bool),
+    /// Statically omitted attribute (e.g. `None` from `Option<A>`). Always omitted,
+    /// including on `aria-*` attributes.
+    Omitted,
+    /// Reactive optional text value: `Some(v)` sets `name="v"`, `None` omits/removes `name`.
+    DynamicOption(Rc<dyn Fn() -> Option<String>>),
 }
 
 impl AttrValue {
-    /// Untracked text form shared by SSR and hydration; `None` for bool kinds.
+    /// Construct a reactive optional attribute from a closure returning `Option<R>`.
+    #[inline]
+    pub fn dynamic_option<F, R>(f: F) -> Self
+    where
+        F: Fn() -> Option<R> + 'static,
+        R: fmt::Display,
+    {
+        Self::DynamicOption(Rc::new(move || f().map(|v| v.to_string())))
+    }
+
+    /// Untracked text form shared by SSR and hydration; `None` for bool/omitted kinds.
     #[doc(hidden)]
     #[inline]
     pub fn text_untracked(&self) -> Option<String> {
@@ -77,7 +100,11 @@ impl AttrValue {
             AttrValue::StaticStr(s) => Some((*s).to_string()),
             AttrValue::Bound(sig) => Some(sig.with_untracked(|s| s.clone())),
             AttrValue::Dynamic(dt) => Some(dt.to_string_untracked()),
-            AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_) => None,
+            AttrValue::DynamicOption(f) => untrack(|| f()),
+            AttrValue::BoundBool(_)
+            | AttrValue::DynamicBool(_)
+            | AttrValue::StaticBool(_)
+            | AttrValue::Omitted => None,
         }
     }
 }
@@ -126,8 +153,35 @@ impl<A: Into<AttrValue>> From<Option<A>> for AttrValue {
     fn from(opt: Option<A>) -> Self {
         match opt {
             Some(v) => v.into(),
-            None => Self::StaticBool(false),
+            None => Self::Omitted,
         }
+    }
+}
+
+impl From<Signal<Option<String>>> for AttrValue {
+    #[inline]
+    fn from(s: Signal<Option<String>>) -> Self {
+        Self::DynamicOption(Rc::new(move || s.with(|opt| opt.clone())))
+    }
+}
+impl From<Computed<Option<String>>> for AttrValue {
+    #[inline]
+    fn from(c: Computed<Option<String>>) -> Self {
+        let s = c.as_signal();
+        Self::DynamicOption(Rc::new(move || s.with(|opt| opt.clone())))
+    }
+}
+impl From<Signal<Option<&'static str>>> for AttrValue {
+    #[inline]
+    fn from(s: Signal<Option<&'static str>>) -> Self {
+        Self::DynamicOption(Rc::new(move || s.get().map(str::to_string)))
+    }
+}
+impl From<Computed<Option<&'static str>>> for AttrValue {
+    #[inline]
+    fn from(c: Computed<Option<&'static str>>) -> Self {
+        let s = c.as_signal();
+        Self::DynamicOption(Rc::new(move || s.get().map(str::to_string)))
     }
 }
 
@@ -183,6 +237,19 @@ macro_rules! impl_primitive_attr_values {
                     Self::Dynamic(DynamicText(Rc::new(SignalDisplaySource(c.as_signal()))))
                 }
             }
+            impl From<Signal<Option<$t>>> for AttrValue {
+                #[inline]
+                fn from(s: Signal<Option<$t>>) -> Self {
+                    Self::DynamicOption(Rc::new(move || s.get().map(|v| v.to_string())))
+                }
+            }
+            impl From<Computed<Option<$t>>> for AttrValue {
+                #[inline]
+                fn from(c: Computed<Option<$t>>) -> Self {
+                    let s = c.as_signal();
+                    Self::DynamicOption(Rc::new(move || s.get().map(|v| v.to_string())))
+                }
+            }
         )*
     };
 }
@@ -190,6 +257,26 @@ macro_rules! impl_primitive_attr_values {
 impl_primitive_attr_values!(
     char, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64
 );
+
+impl From<Signal<Option<bool>>> for AttrValue {
+    #[inline]
+    fn from(s: Signal<Option<bool>>) -> Self {
+        Self::DynamicOption(Rc::new(move || {
+            s.get()
+                .map(|v| if v { "true" } else { "false" }.to_string())
+        }))
+    }
+}
+impl From<Computed<Option<bool>>> for AttrValue {
+    #[inline]
+    fn from(c: Computed<Option<bool>>) -> Self {
+        let s = c.as_signal();
+        Self::DynamicOption(Rc::new(move || {
+            s.get()
+                .map(|v| if v { "true" } else { "false" }.to_string())
+        }))
+    }
+}
 
 impl From<Signal<&'static str>> for AttrValue {
     #[inline]
@@ -216,7 +303,10 @@ fn class_static_piece(v: &AttrValue) -> Option<&str> {
 fn is_bool_class(v: &AttrValue) -> bool {
     matches!(
         v,
-        AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_)
+        AttrValue::BoundBool(_)
+            | AttrValue::DynamicBool(_)
+            | AttrValue::StaticBool(_)
+            | AttrValue::Omitted
     )
 }
 
@@ -224,14 +314,15 @@ fn class_as_dynamic(v: AttrValue) -> Option<DynamicText> {
     match v {
         AttrValue::Bound(sig) => Some(DynamicText(Rc::new(SignalDisplaySource(sig)))),
         AttrValue::Dynamic(dt) => Some(dt),
+        AttrValue::DynamicOption(f) => Some(DynamicText(Rc::new(OptDynamicTextSource(f)))),
         _ => None,
     }
 }
 
 pub(crate) fn merge_class_attr(old: AttrValue, new: AttrValue) -> AttrValue {
-    // Bool class values contribute no class text (as in merge_class).
+    // Bool and omitted class values contribute no class text (as in merge_class).
     if is_bool_class(&old) && is_bool_class(&new) {
-        return AttrValue::StaticBool(false);
+        return AttrValue::Omitted;
     }
     if is_bool_class(&old) {
         return new;
@@ -271,6 +362,6 @@ pub(crate) fn merge_class_attr(old: AttrValue, new: AttrValue) -> AttrValue {
     match (class_as_dynamic(old), class_as_dynamic(new)) {
         (Some(o), Some(n)) => AttrValue::Dynamic(DynamicText(Rc::new(ConcatSource(o, n)))),
         (Some(dt), None) | (None, Some(dt)) => AttrValue::Dynamic(dt),
-        (None, None) => AttrValue::StaticBool(false),
+        (None, None) => AttrValue::Omitted,
     }
 }

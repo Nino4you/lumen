@@ -219,6 +219,16 @@ impl<T> Signal<T> {
         let rt = unsafe { &*sb.header.rt };
         Effect::from_raw_key(rt.on_change_in_comp(&sb.header, scope.key, f))
     }
+
+    /// Subscribe an effect owned by `scope` directly to `self` without returning
+    /// a droppable [`Effect`] handle.
+    #[doc(hidden)]
+    #[inline]
+    pub fn __spawn_on_change_in(&self, scope: Scope, f: impl FnMut() + 'static) {
+        let sb = unsafe { &*self.ptr };
+        let rt = unsafe { &*sb.header.rt };
+        let _ = rt.on_change_in_comp(&sb.header, scope.key, f);
+    }
 }
 
 impl<T: Clone> Signal<T> {
@@ -287,6 +297,7 @@ pub fn signal<T: 'static>(initial: T) -> Signal<T> {
             rt: std::ptr::null(),
             sig_id: 0,
             sub0: Cell::new(NONE_KEY),
+            #[cfg(not(target_arch = "wasm32"))]
             sub1: Cell::new(NONE_KEY),
             many_subs: UnsafeCell::new(None),
             borrow: Cell::new(borrow_init),

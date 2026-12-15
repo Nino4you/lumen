@@ -1,10 +1,12 @@
 use proc_macro::{Ident, Literal, TokenStream};
 
+#[derive(Clone)]
 pub(crate) struct AttrItem {
     pub(crate) name: String,
     pub(crate) value: AttrKind,
 }
 
+#[derive(Clone)]
 pub(crate) enum AttrKind {
     StaticLit(Literal),
     StaticEmpty,
@@ -14,6 +16,7 @@ pub(crate) enum AttrKind {
     BindChecked,
 }
 
+#[derive(Clone)]
 pub(crate) struct ElementNode {
     pub(crate) tag: String,
     pub(crate) attrs: Vec<AttrItem>,
@@ -35,6 +38,7 @@ pub(crate) struct ElementNode {
     pub(crate) children: Vec<Node>,
 }
 
+#[derive(Clone)]
 pub(crate) enum Node {
     Element(ElementNode),
     Component {

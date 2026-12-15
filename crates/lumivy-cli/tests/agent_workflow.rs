@@ -186,6 +186,11 @@ fn cli_flag_takes_precedence_over_a_shared_local_checkout() {
         assert!(output.status.success(), "{output:?}");
         let manifest = fs::read_to_string(dir.join(app).join("Cargo.toml")).unwrap();
         assert!(manifest.contains(&format!("/{expected}\"")), "{manifest}");
+        assert!(manifest.contains("default-features = false"), "{manifest}");
+        assert!(
+            manifest.contains("features = [\"wasm-alloc\"]"),
+            "{manifest}"
+        );
     }
     fs::remove_dir_all(dir).unwrap();
 }

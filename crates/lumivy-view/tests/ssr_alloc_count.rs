@@ -5,19 +5,18 @@ use lumivy_core::signal;
 use lumivy_view::{el, fragment, render_to_string, view};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 thread_local! {
     static IN_MEASURE: Cell<bool> = const { Cell::new(false) };
+    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
 struct CountingAlloc;
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if IN_MEASURE.try_with(|c| c.get()).unwrap_or(false) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            let _ = ALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
         }
         System.alloc(layout)
     }
@@ -26,7 +25,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if IN_MEASURE.try_with(|c| c.get()).unwrap_or(false) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            let _ = ALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
         }
         System.realloc(ptr, layout, new_size)
     }
@@ -45,11 +44,11 @@ fn render_to_string_100_dynamic_nodes_uses_single_allocation() {
     // Warmup so allocator / thread state is initialized.
     let _ = render_to_string(&tree);
 
-    ALLOC_COUNT.store(0, Ordering::Relaxed);
+    ALLOC_COUNT.with(|c| c.set(0));
     IN_MEASURE.with(|c| c.set(true));
     let out = render_to_string(&tree);
     IN_MEASURE.with(|c| c.set(false));
-    let allocs = ALLOC_COUNT.load(Ordering::Relaxed);
+    let allocs = ALLOC_COUNT.with(|c| c.get());
     assert!(!out.is_empty());
     assert!(
         allocs <= 1,
@@ -75,11 +74,11 @@ fn render_to_string_dynamic_attrs_uses_single_allocation() {
 
     let _ = render_to_string(&tree);
 
-    ALLOC_COUNT.store(0, Ordering::Relaxed);
+    ALLOC_COUNT.with(|c| c.set(0));
     IN_MEASURE.with(|c| c.set(true));
     let out = render_to_string(&tree);
     IN_MEASURE.with(|c| c.set(false));
-    let allocs = ALLOC_COUNT.load(Ordering::Relaxed);
+    let allocs = ALLOC_COUNT.with(|c| c.get());
     assert!(
         out.starts_with(
             r#"<p data-n="0" data-d="0" hidden inert></p><p data-n="1" data-d="2" inert></p>"#

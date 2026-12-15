@@ -2,7 +2,7 @@ use crate::backend::{svg_ns_for, DomBackend, MountQueue, NsGuard, RowEntry};
 use crate::hydrate::text_prefix_len;
 use crate::reconcile::{mount_dynamic_view, mount_keyed_list, mount_show};
 use lumivy_core::{Effect, Scope, Signal};
-use lumivy_view::{DynamicText, Element, View};
+use lumivy_view::{is_aria_bool_attr, AttrValue, DynamicText, Element, View};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -13,6 +13,7 @@ pub(super) struct MockNode(pub(super) usize);
 pub(super) struct MockNodeData {
     pub(super) is_text: bool,
     pub(super) tag_or_text: String,
+    pub(super) attrs: Vec<(String, String)>,
     pub(super) classes: Vec<String>,
     pub(super) styles: Vec<(String, String)>,
     pub(super) parent: Option<usize>,
@@ -45,6 +46,7 @@ impl MockDom {
         st.nodes.push(MockNodeData {
             is_text: false,
             tag_or_text: "root".into(),
+            attrs: Vec::new(),
             classes: Vec::new(),
             styles: Vec::new(),
             parent: None,
@@ -68,6 +70,7 @@ impl MockDom {
         st.nodes.push(MockNodeData {
             is_text: false,
             tag_or_text: "div".into(),
+            attrs: Vec::new(),
             classes: Vec::new(),
             styles: Vec::new(),
             parent: None,
@@ -86,6 +89,7 @@ impl MockDom {
         st.nodes.push(MockNodeData {
             is_text: false,
             tag_or_text: tag,
+            attrs: Vec::new(),
             classes: Vec::new(),
             styles: Vec::new(),
             parent: None,
@@ -102,6 +106,7 @@ impl MockDom {
         st.nodes.push(MockNodeData {
             is_text: true,
             tag_or_text: text,
+            attrs: Vec::new(),
             classes: Vec::new(),
             styles: Vec::new(),
             parent: None,
@@ -138,7 +143,97 @@ impl MockDom {
             .collect()
     }
 
+    pub(super) fn attr(&self, node: &MockNode, name: &str) -> Option<String> {
+        self.state.borrow().nodes[node.0]
+            .attrs
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+    }
+
+    fn set_mock_attr(st: &mut MockDomState, id: usize, name: &str, val: Option<String>) {
+        let attrs = &mut st.nodes[id].attrs;
+        attrs.retain(|(n, _)| n != name);
+        if let Some(v) = val {
+            attrs.push((name.to_string(), v));
+        }
+    }
+
+    fn set_mock_bool_attr(st: &mut MockDomState, id: usize, name: &str, on: bool) {
+        if is_aria_bool_attr(name) {
+            Self::set_mock_attr(st, id, name, Some(if on { "true" } else { "false" }.into()));
+        } else if on {
+            Self::set_mock_attr(st, id, name, Some(String::new()));
+        } else {
+            Self::set_mock_attr(st, id, name, None);
+        }
+    }
+
     fn wire_mock_element(&self, node: &MockNode, e: &Element, scope: Scope) {
+        for (name, value) in &e.attrs {
+            let id = node.0;
+            match value {
+                AttrValue::Static(s) => {
+                    Self::set_mock_attr(&mut self.state.borrow_mut(), id, name, Some(s.clone()));
+                }
+                AttrValue::StaticStr(s) => {
+                    Self::set_mock_attr(
+                        &mut self.state.borrow_mut(),
+                        id,
+                        name,
+                        Some((*s).to_string()),
+                    );
+                }
+                AttrValue::StaticBool(on) => {
+                    Self::set_mock_bool_attr(&mut self.state.borrow_mut(), id, name, *on);
+                }
+                AttrValue::Omitted => {}
+                AttrValue::Bound(sig) => {
+                    let sig = *sig;
+                    let name = name.clone();
+                    let st = self.state.clone();
+                    let _ = Effect::new_in(scope, move || {
+                        sig.with(|v| {
+                            Self::set_mock_attr(&mut st.borrow_mut(), id, &name, Some(v.clone()))
+                        });
+                    });
+                }
+                AttrValue::BoundBool(sig) => {
+                    let sig = *sig;
+                    let name = name.clone();
+                    let st = self.state.clone();
+                    let _ = Effect::new_in(scope, move || {
+                        Self::set_mock_bool_attr(&mut st.borrow_mut(), id, &name, sig.get());
+                    });
+                }
+                AttrValue::Dynamic(dt) => {
+                    let dt = dt.clone();
+                    let name = name.clone();
+                    let st = self.state.clone();
+                    let _ = Effect::new_in(scope, move || {
+                        let mut buf = String::new();
+                        dt.fmt_tracked(&mut buf);
+                        Self::set_mock_attr(&mut st.borrow_mut(), id, &name, Some(buf));
+                    });
+                }
+                AttrValue::DynamicBool(f) => {
+                    let f = f.clone();
+                    let name = name.clone();
+                    let st = self.state.clone();
+                    let _ = Effect::new_in(scope, move || {
+                        Self::set_mock_bool_attr(&mut st.borrow_mut(), id, &name, f());
+                    });
+                }
+                AttrValue::DynamicOption(f) => {
+                    let f = f.clone();
+                    let name = name.clone();
+                    let st = self.state.clone();
+                    let _ = Effect::new_in(scope, move || {
+                        Self::set_mock_attr(&mut st.borrow_mut(), id, &name, f());
+                    });
+                }
+            }
+        }
         for (cls, cond) in &e.dyn_classes {
             let cls = cls.clone();
             let cond = cond.clone();
@@ -504,6 +599,82 @@ impl DomBackend for MockDom {
         self.wire_mock_element(node, e, scope);
     }
 
+    fn split_text_utf16(&self, node: &Self::Node, utf16_offset: u32) -> Option<Self::Node> {
+        let (parent_id, byte_off, data_len) = {
+            let st = self.state.borrow();
+            let d = &st.nodes[node.0];
+            if !d.is_text {
+                return None;
+            }
+            let mut u16_seen = 0u32;
+            let mut byte_off = d.tag_or_text.len();
+            for (idx, ch) in d.tag_or_text.char_indices() {
+                if u16_seen >= utf16_offset {
+                    byte_off = idx;
+                    break;
+                }
+                u16_seen += ch.len_utf16() as u32;
+            }
+            (d.parent, byte_off, d.tag_or_text.len())
+        };
+        if byte_off >= data_len {
+            return self.next_sibling(node);
+        }
+        let parent_id = parent_id?;
+        let rest = {
+            let mut st = self.state.borrow_mut();
+            let d = &mut st.nodes[node.0];
+            let rest = d.tag_or_text[byte_off..].to_string();
+            d.tag_or_text.truncate(byte_off);
+            rest
+        };
+        let next_node = self.alloc_text(rest);
+        let mut st = self.state.borrow_mut();
+        st.nodes[next_node.0].parent = Some(parent_id);
+        let ch = &mut st.nodes[parent_id].children;
+        let pos = ch.iter().position(|&id| id == node.0).unwrap_or(ch.len());
+        ch.insert(pos + 1, next_node.0);
+        Some(next_node)
+    }
+
+    fn bind_template_click(
+        &self,
+        node: &Self::Node,
+        _is_spa_link: bool,
+        handler: Rc<dyn Fn()>,
+        scope: Scope,
+    ) {
+        self.state.borrow_mut().nodes[node.0].on_click = Some(handler);
+        let st = self.state.clone();
+        let id = node.0;
+        scope.on_cleanup(move || {
+            st.borrow_mut().nodes[id].on_click = None;
+        });
+    }
+
+    fn bind_template_class(
+        &self,
+        node: &Self::Node,
+        cls: &'static str,
+        cond: Rc<dyn Fn() -> bool>,
+        scope: Scope,
+    ) {
+        let st = self.state.clone();
+        let id = node.0;
+        let _ = Effect::new_in(scope, move || {
+            let active = cond();
+            let mut guard = st.borrow_mut();
+            let list = &mut guard.nodes[id].classes;
+            if active {
+                if !list.iter().any(|c| c == cls) {
+                    list.push(cls.to_string());
+                }
+            } else {
+                list.retain(|c| c != cls);
+            }
+        });
+    }
+
     fn build_view(&self, view: &View, scope: Scope) -> Vec<Self::Node> {
         match view {
             View::Empty => vec![],
@@ -528,6 +699,8 @@ impl DomBackend for MockDom {
                 vec![]
             }
             View::Fragment(cs) => cs.iter().flat_map(|c| self.build_view(c, scope)).collect(),
+            View::Template(_) => vec![],
+            View::AsyncSuspense(s) => self.build_view(&s.fallback(), scope),
             View::Element(e) => {
                 let node = self.alloc_el(e.tag.clone());
                 let (is_svg, child_svg) = svg_ns_for(&e.tag, self.svg.get());

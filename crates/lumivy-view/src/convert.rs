@@ -16,8 +16,8 @@ pub mod __view_convert {
     use crate::attr::AttrValue;
     use crate::event::{Event, EventHandler};
     use crate::text::{
-        dyn_computed, dyn_text, reactive, DynamicText, PrefixedSource, ReactiveFnSource,
-        ReactiveStringFnSource, SignalDisplaySource,
+        dyn_computed, dyn_text, reactive, DynamicText, OptDynamicTextSource, PrefixedSource,
+        ReactiveFnSource, ReactiveStringFnSource, SignalDisplaySource,
     };
     use crate::view::View;
     use lumivy_core::{Computed, Signal};
@@ -98,20 +98,56 @@ pub mod __view_convert {
         }
     }
 
+    #[deprecated(
+        note = "`.get()` directly inside `view!` reads a one-time snapshot and will not update reactively. Pass `{sig}`, wrap in `{move || ...}`, or use `.get_untracked()` for an intentional snapshot."
+    )]
+    #[inline(always)]
+    pub fn snapshot_get<T>(v: T) -> T {
+        v
+    }
+
     pub trait IntoAttrKind {
         fn __lumivy_into_attr(&self) -> AttrValue;
     }
-    impl<T: Into<AttrValue>> IntoAttrKind for &&&__AttrWrap<T> {
+    impl<T: Into<AttrValue>> IntoAttrKind for &&&&&&__AttrWrap<T> {
         #[inline]
         fn __lumivy_into_attr(&self) -> AttrValue {
             take_once(&self.0).into()
         }
     }
 
+    pub trait SignalOptionDisplayAttrKind {
+        fn __lumivy_into_attr(&self) -> AttrValue;
+    }
+    impl<T: fmt::Display + 'static> SignalOptionDisplayAttrKind for &&&&&__AttrWrap<Signal<Option<T>>> {
+        #[inline]
+        fn __lumivy_into_attr(&self) -> AttrValue {
+            let s = take_once(&self.0);
+            AttrValue::DynamicOption(Rc::new(move || {
+                s.with(|opt| opt.as_ref().map(ToString::to_string))
+            }))
+        }
+    }
+
+    pub trait ComputedOptionDisplayAttrKind {
+        fn __lumivy_into_attr(&self) -> AttrValue;
+    }
+    impl<T: fmt::Display + Clone + PartialEq + 'static> ComputedOptionDisplayAttrKind
+        for &&&&__AttrWrap<Computed<Option<T>>>
+    {
+        #[inline]
+        fn __lumivy_into_attr(&self) -> AttrValue {
+            let s = take_once(&self.0).as_signal();
+            AttrValue::DynamicOption(Rc::new(move || {
+                s.with(|opt| opt.as_ref().map(ToString::to_string))
+            }))
+        }
+    }
+
     pub trait SignalDisplayAttrKind {
         fn __lumivy_into_attr(&self) -> AttrValue;
     }
-    impl<T: fmt::Display + 'static> SignalDisplayAttrKind for &&__AttrWrap<Signal<T>> {
+    impl<T: fmt::Display + 'static> SignalDisplayAttrKind for &&&__AttrWrap<Signal<T>> {
         #[inline]
         fn __lumivy_into_attr(&self) -> AttrValue {
             let s = take_once(&self.0);
@@ -123,12 +159,27 @@ pub mod __view_convert {
         fn __lumivy_into_attr(&self) -> AttrValue;
     }
     impl<T: fmt::Display + Clone + PartialEq + 'static> ComputedDisplayAttrKind
-        for &__AttrWrap<Computed<T>>
+        for &&__AttrWrap<Computed<T>>
     {
         #[inline]
         fn __lumivy_into_attr(&self) -> AttrValue {
             let c = take_once(&self.0);
             AttrValue::Dynamic(DynamicText(Rc::new(SignalDisplaySource(c.as_signal()))))
+        }
+    }
+
+    pub trait FnOptionDisplayAttrKind {
+        fn __lumivy_into_attr(&self) -> AttrValue;
+    }
+    impl<F, R> FnOptionDisplayAttrKind for &__AttrWrap<F>
+    where
+        F: Fn() -> Option<R> + 'static,
+        R: fmt::Display,
+    {
+        #[inline]
+        fn __lumivy_into_attr(&self) -> AttrValue {
+            let f = take_once(&self.0);
+            AttrValue::DynamicOption(Rc::new(move || f().map(|v| v.to_string())))
         }
     }
 
@@ -162,6 +213,8 @@ pub mod __view_convert {
     impl __BoolClassValue for bool {}
     impl __BoolClassValue for Signal<bool> {}
     impl __BoolClassValue for Computed<bool> {}
+    impl __BoolClassValue for Signal<Option<bool>> {}
+    impl __BoolClassValue for Computed<Option<bool>> {}
     impl<F> __BoolClassValue for F where F: Fn() -> bool + 'static {}
     impl<A: __BoolClassValue> __BoolClassValue for Option<A> {}
 
@@ -170,7 +223,7 @@ pub mod __view_convert {
         where
             Self: __ClassExprMustProduceTextUseClassNameCondToToggle;
     }
-    impl<T: __BoolClassValue> BoolClassExprKind for &&&&__AttrWrap<T> {
+    impl<T: __BoolClassValue> BoolClassExprKind for &&&&&&&__AttrWrap<T> {
         fn __lumivy_into_class_attr(&self) -> AttrValue
         where
             Self: __ClassExprMustProduceTextUseClassNameCondToToggle,
@@ -182,17 +235,47 @@ pub mod __view_convert {
     pub trait IntoClassAttrKind {
         fn __lumivy_into_class_attr(&self) -> AttrValue;
     }
-    impl<T: Into<AttrValue>> IntoClassAttrKind for &&&__AttrWrap<T> {
+    impl<T: Into<AttrValue>> IntoClassAttrKind for &&&&&&__AttrWrap<T> {
         #[inline]
         fn __lumivy_into_class_attr(&self) -> AttrValue {
             take_once(&self.0).into()
         }
     }
 
+    pub trait SignalOptionDisplayClassAttrKind {
+        fn __lumivy_into_class_attr(&self) -> AttrValue;
+    }
+    impl<T: fmt::Display + 'static> SignalOptionDisplayClassAttrKind
+        for &&&&&__AttrWrap<Signal<Option<T>>>
+    {
+        #[inline]
+        fn __lumivy_into_class_attr(&self) -> AttrValue {
+            let s = take_once(&self.0);
+            AttrValue::DynamicOption(Rc::new(move || {
+                s.with(|opt| opt.as_ref().map(ToString::to_string))
+            }))
+        }
+    }
+
+    pub trait ComputedOptionDisplayClassAttrKind {
+        fn __lumivy_into_class_attr(&self) -> AttrValue;
+    }
+    impl<T: fmt::Display + Clone + PartialEq + 'static> ComputedOptionDisplayClassAttrKind
+        for &&&&__AttrWrap<Computed<Option<T>>>
+    {
+        #[inline]
+        fn __lumivy_into_class_attr(&self) -> AttrValue {
+            let s = take_once(&self.0).as_signal();
+            AttrValue::DynamicOption(Rc::new(move || {
+                s.with(|opt| opt.as_ref().map(ToString::to_string))
+            }))
+        }
+    }
+
     pub trait SignalDisplayClassAttrKind {
         fn __lumivy_into_class_attr(&self) -> AttrValue;
     }
-    impl<T: fmt::Display + 'static> SignalDisplayClassAttrKind for &&__AttrWrap<Signal<T>> {
+    impl<T: fmt::Display + 'static> SignalDisplayClassAttrKind for &&&__AttrWrap<Signal<T>> {
         #[inline]
         fn __lumivy_into_class_attr(&self) -> AttrValue {
             let s = take_once(&self.0);
@@ -204,12 +287,27 @@ pub mod __view_convert {
         fn __lumivy_into_class_attr(&self) -> AttrValue;
     }
     impl<T: fmt::Display + Clone + PartialEq + 'static> ComputedDisplayClassAttrKind
-        for &__AttrWrap<Computed<T>>
+        for &&__AttrWrap<Computed<T>>
     {
         #[inline]
         fn __lumivy_into_class_attr(&self) -> AttrValue {
             let c = take_once(&self.0);
             AttrValue::Dynamic(DynamicText(Rc::new(SignalDisplaySource(c.as_signal()))))
+        }
+    }
+
+    pub trait FnOptionDisplayClassAttrKind {
+        fn __lumivy_into_class_attr(&self) -> AttrValue;
+    }
+    impl<F, R> FnOptionDisplayClassAttrKind for &__AttrWrap<F>
+    where
+        F: Fn() -> Option<R> + 'static,
+        R: fmt::Display,
+    {
+        #[inline]
+        fn __lumivy_into_class_attr(&self) -> AttrValue {
+            let f = take_once(&self.0);
+            AttrValue::DynamicOption(Rc::new(move || f().map(|v| v.to_string())))
         }
     }
 
@@ -243,9 +341,15 @@ pub mod __view_convert {
             AttrValue::Dynamic(dt) => {
                 AttrValue::Dynamic(DynamicText(Rc::new(PrefixedSource(prefix, dt))))
             }
-            AttrValue::BoundBool(_) | AttrValue::DynamicBool(_) | AttrValue::StaticBool(_) => {
-                AttrValue::StaticStr(prefix)
-            }
+            AttrValue::DynamicOption(f) if prefix.is_empty() => AttrValue::DynamicOption(f),
+            AttrValue::DynamicOption(f) => AttrValue::Dynamic(DynamicText(Rc::new(
+                PrefixedSource(prefix, DynamicText(Rc::new(OptDynamicTextSource(f)))),
+            ))),
+            AttrValue::Omitted if prefix.is_empty() => AttrValue::Omitted,
+            AttrValue::BoundBool(_)
+            | AttrValue::DynamicBool(_)
+            | AttrValue::StaticBool(_)
+            | AttrValue::Omitted => AttrValue::StaticStr(prefix),
         }
     }
 
@@ -510,5 +614,55 @@ pub mod __view_convert {
         el_attr_str(&mut el, name, val);
         el.children.push(child);
         View::Element(el)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn tpl_holes() -> lumivy_core::__Buf<crate::TemplateHole> {
+        lumivy_core::__Buf::new()
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn tpl_slot(holes: &mut lumivy_core::__Buf<crate::TemplateHole>, v: View) {
+        holes.push(crate::TemplateHole::Slot(Box::new(v)));
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn tpl_click(
+        holes: &mut lumivy_core::__Buf<crate::TemplateHole>,
+        is_spa_link: bool,
+        f: Rc<dyn Fn()>,
+    ) {
+        holes.push(crate::TemplateHole::Click(is_spa_link, f));
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn tpl_class(
+        holes: &mut lumivy_core::__Buf<crate::TemplateHole>,
+        cls: &'static str,
+        f: Rc<dyn Fn() -> bool>,
+    ) {
+        holes.push(crate::TemplateHole::ClassToggle(cls, f));
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn tpl_view(
+        html: &'static str,
+        walk: &'static [u8],
+        first_tag: &'static str,
+        root_count: u8,
+        holes: lumivy_core::__Buf<crate::TemplateHole>,
+    ) -> View {
+        View::Template(crate::TemplateView {
+            html,
+            walk,
+            first_tag,
+            root_count,
+            holes,
+        })
     }
 }

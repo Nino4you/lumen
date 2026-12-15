@@ -1,5 +1,13 @@
 # Roadmap
 
+## Completed (0.2.0)
+
+- **DX footgun fixes**: `aria-*` booleans serialize to `"true"`/`"false"`, reactive `Option<T>` attributes set/remove values (`Signal`, `Computed`, closures, `attr_opt`), and `view!` warns (deprecated `snapshot_get`) when `.get()` is used directly inside a view expression.
+- **Compile-time WASM templates**: `view!` emits static HTML + walk bytecode (`TemplateView`) on `wasm32`, rendered through the arena/bridge runtime with thin-vec storage. Demo bundle is 29,905 B raw / 13,218 B gzip before wasm-opt.
+- **Async SSR streaming**: `suspense_future` + `render_to_async_writer` stream fallback shells and out-of-order `<template data-lumivy-chunk>` chunks over the dependency-free `AsyncWrite` trait.
+- **Optional headless accessibility crate**: `lumivy-a11y` with `DialogFocus` (focus trap, Tab cycling, Escape, restore), `TabsState` (roving tabindex, automatic/manual activation) and `MenuState` (navigation, activation, close), available through the optional `lumivy` feature `a11y`.
+- **Polish**: slim `lumivy new` manifest without `web-sys`, unified `lumivy dev` Rust server (Python wrapper removed), updated website/perf numbers, `.claude/` ignored.
+
 ## Completed (0.1.0 + v2 Overhaul)
 
 - **Fine-grained Reactive Core (`lumivy-core`)**: arena-backed `Copy` `Signal<T>` & `Computed<T>`, glitch-free diamond propagation, `batch()`, `untrack()`, zero-clone `with` / `with_untracked`, hierarchical `Scope` ownership, `with_ssr_scope`, `provide_context` / `use_context`, and stale-guarded `Resource<T, E>`.
@@ -8,11 +16,12 @@
 - **SPA Routing (`lumivy-router`)**: zero-alloc misses, specificity priority, percent-decoding, query parsing, typed params, navigation guards & redirect-loop detection, `link`, `nav_link`, `router_view`, `attach_popstate`.
 - **i18n (`lumivy-i18n`)**: `Locale` signal, fallback lookup, `{name}` interpolation.
 - **Design-Agnostic Core**: the Material 3 crate removed so applications bring their own CSS or component library with zero forced CSS/bundle overhead.
-- **Dev Tooling**: auto-rebuild & live-reload `scripts/dev_server.py` (`.ps1` / `.sh`) with optional `wasm-opt -Oz`.
+- **Dev Tooling**: auto-rebuild & live-reload `lumivy dev` with optional `wasm-opt -Oz`.
 - **crates.io release** — `0.1.0` of `lumivy`, `lumivy-core`, `lumivy-macros`, `lumivy-view`, `lumivy-router`, `lumivy-web`, `lumivy-i18n` and `lumivy-cli`.
 - **Agent tooling** — CLI recipes, JSON checks, native interaction helpers and browser smoke tests for the generated app, Todo and SSR hydration.
 
-## Next (0.2.0+)
+## Next (0.2.1+)
 
-- Async SSR streaming (`suspense` streaming chunks over `AsyncWrite`).
-- Optional standalone headless accessibility primitives crate (dialog focus trap, ARIA menu/tabs state machines) outside the core.
+- Push the demo bundle further toward <= 8 KB gzip and `create_10k` toward ~31 ms with further template/runtime shrinking.
+- Stream nested suspense boundaries inside resolved chunks and provide a small client swap helper.
+- Richer headless primitives (typeahead menu, combobox).

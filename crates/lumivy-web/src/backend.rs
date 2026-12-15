@@ -201,4 +201,19 @@ pub(crate) trait DomBackend: Clone + 'static {
     fn bind_existing_text_dyn(&self, node: &Self::Node, sig: Signal<String>, scope: Scope);
     fn bind_existing_text_dt(&self, node: &Self::Node, dt: &DynamicText, scope: Scope);
     fn hydrate_existing_element(&self, node: &Self::Node, el: &Element, scope: Scope);
+    fn split_text_utf16(&self, node: &Self::Node, utf16_offset: u32) -> Option<Self::Node>;
+    fn bind_template_click(
+        &self,
+        node: &Self::Node,
+        is_spa_link: bool,
+        handler: Rc<dyn Fn()>,
+        scope: Scope,
+    );
+    fn bind_template_class(
+        &self,
+        node: &Self::Node,
+        cls: &'static str,
+        cond: Rc<dyn Fn() -> bool>,
+        scope: Scope,
+    );
 }

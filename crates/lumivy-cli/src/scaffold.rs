@@ -7,7 +7,10 @@ use crate::bundle::parse_pkg_name;
 fn dependency(path: Option<&Path>) -> Result<String, String> {
     let local = Path::new("crates/lumivy");
     let Some(dir) = path.or_else(|| local.join("Cargo.toml").is_file().then_some(local)) else {
-        return Ok(format!("version = \"{}\"", env!("CARGO_PKG_VERSION")));
+        return Ok(format!(
+            "version = \"{}\", default-features = false, features = [\"wasm-alloc\"]",
+            env!("CARGO_PKG_VERSION")
+        ));
     };
     let dir = dir
         .canonicalize()
@@ -28,7 +31,10 @@ fn dependency(path: Option<&Path>) -> Result<String, String> {
         .strip_prefix(r"UNC\")
         .map_or_else(|| raw.to_owned(), |s| format!("//{s}"))
         .replace('\\', "/");
-    Ok(format!("path = {}", super::report::quote(raw)))
+    Ok(format!(
+        "path = {}, default-features = false, features = [\"wasm-alloc\"]",
+        super::report::quote(raw)
+    ))
 }
 
 fn package_name(dir: &Path) -> String {

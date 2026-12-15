@@ -75,4 +75,4 @@ it also runs `wasm-opt -Oz` unless you pass `--no-opt`. See the
 
 `lumivy build` and `lumivy dev` copy static assets into the output folder: files next to `index.html` with an asset extension (`style.css`, images, fonts, `.webmanifest`, `.txt`, `.xml`) and regular files in `public/`, preserving subfolders and skipping symbolic links. Link them as usual, e.g. `<link rel="stylesheet" href="style.css">`; changes to them trigger a live reload.
 
-The standalone Python wrapper (`scripts/dev_server.py`, `scripts/dev.ps1`, `scripts/dev.sh`) remains available with the same `--example`, `--port`, and `--release` flags.
+`lumivy dev` is the single dev server entry point; the standalone Python wrapper has been removed.

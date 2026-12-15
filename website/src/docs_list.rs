@@ -47,6 +47,12 @@ pub const DOCS: &[DocEntry] = &[
         group: "Guides",
     },
     DocEntry {
+        slug: "streaming",
+        title: "Async SSR streaming",
+        file: "streaming.md",
+        group: "Guides",
+    },
+    DocEntry {
         slug: "routing",
         title: "Routing",
         file: "routing.md",
@@ -62,6 +68,12 @@ pub const DOCS: &[DocEntry] = &[
         slug: "i18n",
         title: "Internationalization",
         file: "i18n.md",
+        group: "Guides",
+    },
+    DocEntry {
+        slug: "a11y",
+        title: "Accessibility primitives",
+        file: "a11y.md",
         group: "Guides",
     },
     DocEntry {

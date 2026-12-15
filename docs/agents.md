@@ -93,7 +93,7 @@ command exits with 1 and sets `ok` to `false`. Check `schema` before using
 fields. `version` identifies the CLI.
 
 ```json
-{"schema":1,"version":"0.1.0","command":"check","ok":true,"checks":[{"name":"native","ok":true,"output":"","diagnostics":[]}],"manifest":"Cargo.toml","tests":{"passed":1,"failed":0,"ignored":0}}
+{"schema":1,"version":"0.2.0","command":"check","ok":true,"checks":[{"name":"native","ok":true,"output":"","diagnostics":[]}],"manifest":"Cargo.toml","tests":{"passed":1,"failed":0,"ignored":0}}
 ```
 
 | Command | Result fields in schema 1 |

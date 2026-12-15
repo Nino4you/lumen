@@ -39,7 +39,7 @@ Tag shorthands live in `lumivy::html`: 110 functions, one per standard HTML elem
   - `keyed_list(rows: Signal<Vec<Signal<T>>>, key, row)` — O(1) per-row updates; minimal DOM moves, preserves node identity and child state across reorders/inserts/deletes.
   - Static lists: `each(items, key, render)`, `fragment(...)`, `when(cond, f)`.
 - **Dynamic subtree**: `dyn_view(|| ...)` — replaces subtree and disposes old child `Scope` on signal change.
-- **Suspense**: `suspense(is_loading, fallback, content)` and `suspense_resource(resource, fallback, on_error, content)`.
+- **Suspense**: `suspense(is_loading, fallback, content)` and `suspense_resource(resource, fallback, on_error, content)`. Async streaming: `suspense_future(future, fallback)` with `render_to_async_writer(&view, &mut async_writer).await`; see [streaming.md](streaming.md).
 - **Error boundaries**:
   - `error_boundary(render, fallback)` — catches unwinding panics on native/SSR targets.
   - `try_view(Result<View, E>, fallback)` and `error_boundary_reactive(|| -> Result<View, String>, fallback)` — recoverable error UI on both SSR and `wasm32` (`panic = "abort"`).
@@ -51,4 +51,5 @@ Tag shorthands live in `lumivy::html`: 110 functions, one per standard HTML elem
 - `<textarea>` rule: an attribute named `value` on a `<textarea>` renders as text content, preceded by one newline (`<textarea>\n` + escaped value + children + `</textarea>`), because the HTML parser drops exactly one leading newline. This makes `bind:value` on a textarea correct in SSR.
 - `render_to_writer(&view, &mut writer) -> std::io::Result<()>` (streaming writer, byte-identical output to `render_to_string`).
 - `render_into_buf(&view, &mut String)` (appends into caller-owned reusable buffer).
+- `render_to_async_writer(&view, &mut writer).await` streams the shell and resolved `suspense_future` chunks over `AsyncWrite`; see [streaming.md](streaming.md).
 - `crates/lumivy-view/tests/ssr_alloc_count.rs` verifies a single allocation when rendering 100 dynamic nodes. See the [performance budget](perf-budget.md) for router and SSR measurements.

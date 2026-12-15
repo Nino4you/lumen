@@ -3,6 +3,7 @@ use crate::convert::__view_convert;
 use crate::event::{Event, EventHandler};
 use crate::view::{Element, View};
 use lumivy_core::Signal;
+use std::fmt;
 use std::rc::Rc;
 
 /// Readable builder: `el("button").class("filled").onclick(|| ..).child("OK")`.
@@ -63,7 +64,7 @@ impl ElementBuilder {
         // Keep a single class attribute whatever the call order.
         if name == "class" {
             if let Some(idx) = self.attrs.iter().position(|(n, _)| n == "class") {
-                let old = std::mem::replace(&mut self.attrs[idx].1, AttrValue::StaticBool(false));
+                let old = std::mem::replace(&mut self.attrs[idx].1, AttrValue::Omitted);
                 self.attrs[idx].1 = merge_class_attr(old, value);
                 return self;
             }
@@ -72,11 +73,21 @@ impl ElementBuilder {
         self
     }
 
+    /// Set a reactive optional attribute from a closure returning `Option<R>`.
+    /// `Some(v)` sets `name="v"`; `None` omits or removes the attribute.
+    pub fn attr_opt<F, R>(self, name: &str, f: F) -> Self
+    where
+        F: Fn() -> Option<R> + 'static,
+        R: fmt::Display,
+    {
+        self.attr(name, AttrValue::dynamic_option(f))
+    }
+
     pub fn class(mut self, cls: &str) -> Self {
         // Merge into a single class attribute: readable at call sites,
         // one DOM write at render time.
         if let Some(idx) = self.attrs.iter().position(|(n, _)| n == "class") {
-            let old = std::mem::replace(&mut self.attrs[idx].1, AttrValue::StaticBool(false));
+            let old = std::mem::replace(&mut self.attrs[idx].1, AttrValue::Omitted);
             self.attrs[idx].1 = merge_class_attr(old, AttrValue::Static(cls.to_string()));
         } else {
             self.attrs

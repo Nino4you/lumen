@@ -2,5 +2,6 @@ target/
 dist/
 **/*.rs.bk
 .DS_Store
+.claude/
 
 # Cargo.lock is intentionally committed: this is a framework repo (library/binary), not ignored.

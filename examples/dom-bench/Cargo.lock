@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "lumivy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lumivy-core",
  "lumivy-i18n",
@@ -62,11 +62,11 @@ dependencies = [
 
 [[package]]
 name = "lumivy-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "lumivy-dom-bench"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lumivy",
  "wasm-bindgen",
@@ -75,18 +75,18 @@ dependencies = [
 
 [[package]]
 name = "lumivy-i18n"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lumivy-core",
 ]
 
 [[package]]
 name = "lumivy-macros"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "lumivy-router"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lumivy-core",
  "lumivy-view",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "lumivy-view"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lumivy-core",
  "lumivy-macros",
@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "lumivy-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lumivy-core",
  "lumivy-view",

@@ -8,6 +8,7 @@ mod ast;
 mod codegen;
 mod cursor;
 mod parse;
+mod template;
 mod validate;
 
 use cursor::Cursor;

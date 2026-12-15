@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 pub(crate) trait DynTextSource {
     fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result;
-    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result;
+    fn with_tracked_str(&self, f: &mut dyn FnMut(&str));
     fn est_len(&self) -> usize;
 }
 
@@ -17,7 +17,14 @@ impl DynamicText {
     /// Format with tracked signal reads into `buf` (for WASM DOM effects).
     #[inline]
     pub fn fmt_tracked(&self, buf: &mut String) {
-        let _ = self.0.fmt_tracked(buf);
+        self.0.with_tracked_str(&mut |s| buf.push_str(s));
+    }
+
+    /// Pass the tracked formatted text slice to `f` without heap allocation
+    /// when backed by a primitive stack formatter or `String` signal.
+    #[inline]
+    pub fn with_tracked_str(&self, mut f: impl FnMut(&str)) {
+        self.0.with_tracked_str(&mut f);
     }
 
     /// Format with untracked signal reads into `w` (for SSR).
@@ -48,8 +55,10 @@ impl<T: fmt::Display> DynTextSource for SignalDisplaySource<T> {
         self.0.with_untracked(|v| write!(w, "{v}"))
     }
 
-    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
-        self.0.with(|v| write!(buf, "{v}"))
+    fn with_tracked_str(&self, f: &mut dyn FnMut(&str)) {
+        let mut buf = String::new();
+        let _ = self.0.with(|v| write!(buf, "{v}"));
+        f(&buf);
     }
 
     fn est_len(&self) -> usize {
@@ -63,23 +72,26 @@ fn fmt_u64_buf(mut n: u64, out: &mut [u8; 21]) -> &str {
     let mut i = out.len();
     loop {
         i -= 1;
-        out[i] = b'0' + (n % 10) as u8;
+        unsafe {
+            *out.get_unchecked_mut(i) = b'0' + (n % 10) as u8;
+        }
         n /= 10;
         if n == 0 {
             break;
         }
     }
-    unsafe { std::str::from_utf8_unchecked(&out[i..]) }
+    unsafe { std::str::from_utf8_unchecked(out.get_unchecked(i..)) }
 }
 
 fn fmt_i64_buf(n: i64, out: &mut [u8; 21]) -> &str {
     let neg = n < 0;
-    let abs = n.unsigned_abs();
+    let mut x = n.unsigned_abs();
     let mut i = out.len();
-    let mut x = abs;
     loop {
         i -= 1;
-        out[i] = b'0' + (x % 10) as u8;
+        unsafe {
+            *out.get_unchecked_mut(i) = b'0' + (x % 10) as u8;
+        }
         x /= 10;
         if x == 0 {
             break;
@@ -87,9 +99,11 @@ fn fmt_i64_buf(n: i64, out: &mut [u8; 21]) -> &str {
     }
     if neg {
         i -= 1;
-        out[i] = b'-';
+        unsafe {
+            *out.get_unchecked_mut(i) = b'-';
+        }
     }
-    unsafe { std::str::from_utf8_unchecked(&out[i..]) }
+    unsafe { std::str::from_utf8_unchecked(out.get_unchecked(i..)) }
 }
 
 pub(crate) trait FastPrimitiveText: Copy + 'static {
@@ -144,10 +158,9 @@ impl<T: FastPrimitiveText> DynTextSource for FastSignalSource<T> {
         w.write_str(self.0.get_untracked().write_to_str(&mut buf))
     }
 
-    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+    fn with_tracked_str(&self, f: &mut dyn FnMut(&str)) {
         let mut tmp = [0u8; 21];
-        buf.push_str(self.0.get().write_to_str(&mut tmp));
-        Ok(())
+        f(self.0.get().write_to_str(&mut tmp));
     }
 
     fn est_len(&self) -> usize {
@@ -167,9 +180,8 @@ impl<F: Fn() -> String> DynTextSource for ReactiveStringFnSource<F> {
         w.write_str(&untrack(&self.0))
     }
 
-    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
-        buf.push_str(&(self.0)());
-        Ok(())
+    fn with_tracked_str(&self, f: &mut dyn FnMut(&str)) {
+        f(&(self.0)());
     }
 
     fn est_len(&self) -> usize {
@@ -189,9 +201,33 @@ where
         write!(w, "{v}")
     }
 
-    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+    fn with_tracked_str(&self, f: &mut dyn FnMut(&str)) {
+        let mut buf = String::new();
         let v = (self.0)();
-        write!(buf, "{v}")
+        let _ = write!(buf, "{v}");
+        f(&buf);
+    }
+
+    fn est_len(&self) -> usize {
+        16
+    }
+}
+
+pub(crate) struct OptDynamicTextSource(pub(crate) Rc<dyn Fn() -> Option<String>>);
+
+impl DynTextSource for OptDynamicTextSource {
+    fn fmt_untracked(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        if let Some(s) = untrack(|| (self.0)()) {
+            w.write_str(&s)?;
+        }
+        Ok(())
+    }
+
+    fn with_tracked_str(&self, f: &mut dyn FnMut(&str)) {
+        match (self.0)() {
+            Some(s) => f(&s),
+            None => f(""),
+        }
     }
 
     fn est_len(&self) -> usize {
@@ -293,9 +329,10 @@ impl DynTextSource for PrefixedSource {
         fmt_prefixed_untracked(self.0, &self.1, w)
     }
 
-    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
-        fmt_prefixed_tracked(self.0, &self.1, buf);
-        Ok(())
+    fn with_tracked_str(&self, f: &mut dyn FnMut(&str)) {
+        let mut buf = String::new();
+        fmt_prefixed_tracked(self.0, &self.1, &mut buf);
+        f(&buf);
     }
 
     fn est_len(&self) -> usize {
@@ -311,9 +348,10 @@ impl DynTextSource for PrefixedOwnedSource {
         fmt_prefixed_untracked(&self.0, &self.1, w)
     }
 
-    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
-        fmt_prefixed_tracked(&self.0, &self.1, buf);
-        Ok(())
+    fn with_tracked_str(&self, f: &mut dyn FnMut(&str)) {
+        let mut buf = String::new();
+        fmt_prefixed_tracked(&self.0, &self.1, &mut buf);
+        f(&buf);
     }
 
     fn est_len(&self) -> usize {
@@ -339,16 +377,17 @@ impl DynTextSource for SuffixedSource {
         }
     }
 
-    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+    fn with_tracked_str(&self, f: &mut dyn FnMut(&str)) {
+        let mut buf = String::new();
         let start = buf.len();
-        self.0.fmt_tracked(buf);
+        self.0.fmt_tracked(&mut buf);
         if !self.1.is_empty() {
             if buf.len() > start {
                 buf.push(' ');
             }
             buf.push_str(&self.1);
         }
-        Ok(())
+        f(&buf);
     }
 
     fn est_len(&self) -> usize {
@@ -378,15 +417,16 @@ impl DynTextSource for ConcatSource {
         }
     }
 
-    fn fmt_tracked(&self, buf: &mut String) -> fmt::Result {
+    fn with_tracked_str(&self, f: &mut dyn FnMut(&str)) {
+        let mut buf = String::new();
         let start = buf.len();
-        self.0.fmt_tracked(buf);
+        self.0.fmt_tracked(&mut buf);
         let mid = buf.len();
-        self.1.fmt_tracked(buf);
+        self.1.fmt_tracked(&mut buf);
         if mid > start && buf.len() > mid {
             buf.insert(mid, ' ');
         }
-        Ok(())
+        f(&buf);
     }
 
     fn est_len(&self) -> usize {

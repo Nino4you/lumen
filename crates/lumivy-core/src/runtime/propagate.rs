@@ -23,6 +23,9 @@ impl Runtime {
                 if state >= STATE_BATCH_UNIT {
                     if (slot.flags & FLAG_IN_PENDING_COMP) == 0 {
                         slot.flags |= FLAG_IN_PENDING_COMP;
+                        #[cfg(target_arch = "wasm32")]
+                        self.enqueue_batch(key, true);
+                        #[cfg(not(target_arch = "wasm32"))]
                         (&mut *self.pending_computeds.get()).push(key);
                     }
                     return true;
@@ -47,6 +50,9 @@ impl Runtime {
                 if state >= STATE_BATCH_UNIT {
                     if (slot.flags & FLAG_IN_PENDING_EFFECT) == 0 {
                         slot.flags |= FLAG_IN_PENDING_EFFECT;
+                        #[cfg(target_arch = "wasm32")]
+                        self.enqueue_batch(key, false);
+                        #[cfg(not(target_arch = "wasm32"))]
                         (&mut *self.pending_effects.get()).push(key);
                     }
                     return true;
@@ -76,81 +82,95 @@ impl Runtime {
     }
 
     pub(super) fn drain_effects(&self) {
-        let prev_current = self.current_comp.get();
-        let prev_scope = self.current_scope.replace(NONE_KEY);
-        let prev_sig = self.notifying_sig.replace(0);
-        let prev_comp = self.notifying_comp.get();
-        struct DrainGuard<'a> {
-            rt: &'a Runtime,
-            prev_current: CompKey,
-            prev_scope: ScopeKey,
-            prev_sig: u64,
-            prev_comp: CompKey,
-        }
-        impl Drop for DrainGuard<'_> {
-            fn drop(&mut self) {
-                self.rt.notifying_comp.set(self.prev_comp);
-                self.rt.notifying_sig.set(self.prev_sig);
-                self.rt.current_scope.set(self.prev_scope);
-                self.rt.current_comp.set(self.prev_current);
+        #[cfg(target_arch = "wasm32")]
+        {
+            while let Some(key) = unsafe { (&mut *self.effect_queue.get()).pop() } {
+                let (idx, _) = unpack_key(key);
+                unsafe {
+                    let comps = &mut *self.comps.get();
+                    comps.get_unchecked_mut(idx).flags &= !FLAG_IN_EFFECT_QUEUE;
+                }
+                self.run_comp(key);
             }
         }
-        let _dg = DrainGuard {
-            rt: self,
-            prev_current,
-            prev_scope,
-            prev_sig,
-            prev_comp,
-        };
-
-        struct SlotGuard<'a> {
-            rt: &'a Runtime,
-            idx: usize,
-            gen: u32,
-        }
-        impl Drop for SlotGuard<'_> {
-            #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
-            fn drop(&mut self) {
-                let disposed = unsafe {
-                    let comps = &mut *self.rt.comps.get();
-                    let slot = comps.get_unchecked_mut(self.idx);
-                    slot.flags &= !FLAG_RUNNING;
-                    slot.gen != self.gen
-                };
-                if disposed {
-                    self.rt.finish_disposed_running(self.idx);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let prev_current = self.current_comp.get();
+            let prev_scope = self.current_scope.replace(NONE_KEY);
+            let prev_sig = self.notifying_sig.replace(0);
+            let prev_comp = self.notifying_comp.get();
+            struct DrainGuard<'a> {
+                rt: &'a Runtime,
+                prev_current: CompKey,
+                prev_scope: ScopeKey,
+                prev_sig: u64,
+                prev_comp: CompKey,
+            }
+            impl Drop for DrainGuard<'_> {
+                fn drop(&mut self) {
+                    self.rt.notifying_comp.set(self.prev_comp);
+                    self.rt.notifying_sig.set(self.prev_sig);
+                    self.rt.current_scope.set(self.prev_scope);
+                    self.rt.current_comp.set(self.prev_current);
                 }
             }
-        }
-
-        while let Some(key) = unsafe { (&mut *self.effect_queue.get()).pop() } {
-            let (idx, gen) = unpack_key(key);
-            let Some((old_run_scope, call, data)) = (unsafe {
-                let comps = &mut *self.comps.get();
-                let slot = comps.get_unchecked_mut(idx);
-                slot.flags &= !FLAG_IN_EFFECT_QUEUE;
-                if slot.gen != gen || (slot.flags & FLAG_RUNNING) != 0 {
-                    None
-                } else {
-                    slot.call.map(|call| {
-                        slot.flags |= FLAG_RUNNING;
-                        let old = slot.run_scope;
-                        if old != NONE_KEY {
-                            slot.run_scope = NONE_KEY;
-                        }
-                        (old, call, slot.data)
-                    })
-                }
-            }) else {
-                continue;
+            let _dg = DrainGuard {
+                rt: self,
+                prev_current,
+                prev_scope,
+                prev_sig,
+                prev_comp,
             };
-            if old_run_scope != NONE_KEY {
-                self.dispose_scope(old_run_scope, false);
+
+            struct SlotGuard<'a> {
+                rt: &'a Runtime,
+                idx: usize,
+                gen: u32,
             }
-            self.current_comp.set(key);
-            self.notifying_comp.set(key);
-            let _sg = SlotGuard { rt: self, idx, gen };
-            unsafe { call(data) };
+            impl Drop for SlotGuard<'_> {
+                #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+                fn drop(&mut self) {
+                    let disposed = unsafe {
+                        let comps = &mut *self.rt.comps.get();
+                        let slot = comps.get_unchecked_mut(self.idx);
+                        slot.flags &= !FLAG_RUNNING;
+                        slot.gen != self.gen
+                    };
+                    if disposed {
+                        self.rt.finish_disposed_running(self.idx);
+                    }
+                }
+            }
+
+            while let Some(key) = unsafe { (&mut *self.effect_queue.get()).pop() } {
+                let (idx, gen) = unpack_key(key);
+                let Some((old_run_scope, call, data)) = (unsafe {
+                    let comps = &mut *self.comps.get();
+                    let slot = comps.get_unchecked_mut(idx);
+                    slot.flags &= !FLAG_IN_EFFECT_QUEUE;
+                    if slot.gen != gen || (slot.flags & FLAG_RUNNING) != 0 {
+                        None
+                    } else {
+                        slot.call.map(|call| {
+                            slot.flags |= FLAG_RUNNING;
+                            let old = slot.run_scope;
+                            if old != NONE_KEY {
+                                slot.run_scope = NONE_KEY;
+                            }
+                            (old, call, slot.data)
+                        })
+                    }
+                }) else {
+                    continue;
+                };
+                if old_run_scope != NONE_KEY {
+                    self.dispose_scope::<false>(old_run_scope);
+                }
+                self.current_comp.set(key);
+                self.notifying_comp.set(key);
+                let _sg = SlotGuard { rt: self, idx, gen };
+                unsafe { call(data) };
+            }
         }
     }
 
@@ -286,7 +306,7 @@ impl Runtime {
                     continue;
                 };
                 if old_run_scope != NONE_KEY {
-                    self.dispose_scope(old_run_scope, false);
+                    self.dispose_scope::<false>(old_run_scope);
                 }
                 self.current_comp.set(key);
                 self.notifying_comp.set(key);
@@ -346,7 +366,7 @@ impl Runtime {
         };
 
         if old_run_scope != NONE_KEY {
-            self.dispose_scope(old_run_scope, false);
+            self.dispose_scope::<false>(old_run_scope);
         }
 
         struct LeafFastGuard<'a> {
@@ -417,21 +437,16 @@ impl Runtime {
             self.notify_spilled(header);
             return;
         }
-        let sub1 = header.sub1.get();
-        if sub1 == NONE_KEY {
-            {
-                let _prop = self.enter_prop();
-                let alive = self.notify_one(sub0, header.sig_id);
-                if !alive && header.sub0.get() == sub0 {
-                    header.sub0.set(NONE_KEY);
-                }
+        {
+            let _prop = self.enter_prop();
+            let alive = self.notify_one(sub0, header.sig_id);
+            if !alive && header.sub0.get() == sub0 {
+                header.sub0.set(NONE_KEY);
             }
-            if self.state.get() == 0 {
-                self.flush_effects();
-            }
-            return;
         }
-        self.notify_two(header, sub0, sub1);
+        if self.state.get() == 0 {
+            self.flush_effects();
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -500,6 +515,7 @@ impl Runtime {
         self.notify_spilled(header);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     fn notify_two(&self, header: &SignalHeader, sub0: CompKey, sub1: CompKey) {
         {
@@ -529,12 +545,11 @@ impl Runtime {
     #[cfg(target_arch = "wasm32")]
     #[inline(never)]
     fn notify_spilled(&self, header: &SignalHeader) {
-        let subs: Vec<CompKey> = unsafe {
+        let subs: crate::__Buf<CompKey> = unsafe {
             match (*header.many_subs.get()).as_deref() {
                 Some(v) => v.clone(),
                 None => {
                     header.sub0.set(NONE_KEY);
-                    header.sub1.set(NONE_KEY);
                     return;
                 }
             }
@@ -542,7 +557,7 @@ impl Runtime {
         {
             let _prop = self.enter_prop();
             let mut any_dead = false;
-            for k in subs {
+            for &k in subs.as_slice() {
                 if !self.notify_one(k, header.sig_id) {
                     any_dead = true;
                 }
@@ -700,7 +715,7 @@ impl Runtime {
                         continue;
                     };
                     if old_run_scope != NONE_KEY {
-                        self.dispose_scope(old_run_scope, false);
+                        self.dispose_scope::<false>(old_run_scope);
                     }
                     self.current_comp.set(k);
                     self.notifying_comp.set(k);

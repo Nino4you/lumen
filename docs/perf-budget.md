@@ -25,7 +25,7 @@ Latest measured release results (Windows x86_64):
 | `ssr_data_json_100` (100-entry JSON roundtrip) | ~7.8 us/roundtrip | flat single-buffer slab + SIMD scan | `bench_all`, `ssr_data.rs` |
 | `router_miss_50` / `router_miss_500` / `router_partial_miss_10` | ~12.2 / ~9.7 / ~35.9 ns | **0 heap allocs** on miss | `bench_all`, `zero_alloc_miss.rs` |
 | `router_hit_50` / `router_hit_50_zero_alloc` (`resolve_with`) | ~181.6 ns / ~52.4 ns | **0 heap allocs** via `resolve_with` | `bench_all`, `zero_alloc_miss.rs` |
-| `lumivy_demo_bg.wasm` (`--profile wasm-release` + `wasm-bindgen`) | **35,513 B raw / 15,225 B gzip** | <= 45,000 B raw / <= 18,000 B gzip | `cargo run -p lumivy-cli -- build --example demo --release --no-opt` |
+| `lumivy_demo_bg.wasm` (`--profile wasm-release` + `wasm-bindgen`) | **29,905 B raw / 13,218 B gzip** | <= 45,000 B raw / <= 18,000 B gzip | `cargo run -p lumivy-cli -- build --example demo --release --no-opt` |
 
 The bundle measurements use Rust on Windows, `wasm-bindgen` 0.2.130
 and gzip level 9 without a filename. Release builds preserve target features
@@ -37,7 +37,7 @@ even if the app never calls into `web-sys`.
 For historical comparison it also checks a fully stripped intermediate with
 `CARGO_PROFILE_WASM_RELEASE_STRIP=true` (950,000 B before `wasm-bindgen`).
 
-*Tip:* For minimal production bundles, use `--profile wasm-release` + `wasm-bindgen` (and optionally `wasm-opt -Oz`, integrated into `lumivy build` / `scripts/dev_server.py --release`) and serve with gzip/brotli compression.
+*Tip:* For minimal production bundles, use `--profile wasm-release` + `wasm-bindgen` (and optionally `wasm-opt -Oz`, integrated into `lumivy build` / `lumivy dev --release`) and serve with gzip/brotli compression.
 
 ## Live Browser DOM Benchmark (`examples/dom-bench`)
 

@@ -25,10 +25,12 @@ pub mod event;
 pub mod html;
 pub mod interpolate;
 mod ssr;
+mod stream;
+pub mod template;
 mod text;
 mod view;
 
-pub use attr::{AttrOutput, AttrValue, NodeRef};
+pub use attr::{is_aria_bool_attr, AttrOutput, AttrValue, NodeRef};
 pub use builder::{el, ElementBuilder};
 pub use control::{
     dyn_view, error_boundary, error_boundary_reactive, for_each, keyed_list, portal, show, show_or,
@@ -41,6 +43,8 @@ pub use each::each;
 pub use event::{current_event, Event, EventHandler, EventSource};
 pub use interpolate::{interpolate, TextPart};
 pub use ssr::{render_into_buf, render_to_string, render_to_writer};
+pub use stream::{render_to_async_writer, suspense_future, AsyncSuspenseView, AsyncWrite};
+pub use template::{TemplateHole, TemplateView};
 pub use text::{bound_text, dyn_computed, dyn_text, reactive, DynamicText};
 pub use view::{fragment, static_text, text, Element, View};
 

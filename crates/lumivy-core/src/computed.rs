@@ -32,6 +32,11 @@ impl<T: Clone + PartialEq + 'static> Computed<T> {
         explicit_owner: Option<ScopeKey>,
         mut f: impl FnMut() -> T + 'static,
     ) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::runtime::enable_run_scope_dispose_hook();
+            crate::runtime::enable_comp_disposed_hook();
+        }
         let inner = signal(untrack(&mut f));
         let comp = RT.with(|rt| {
             let owner = explicit_owner.or_else(|| rt.resolve_owner_scope());

@@ -1,4 +1,5 @@
 use super::Runtime;
+use crate::__Buf;
 use std::any::{Any, TypeId};
 use std::cell::{Cell, UnsafeCell};
 use std::rc::Rc;
@@ -57,25 +58,31 @@ pub(crate) struct CompSlot {
     pub(crate) run_scope: ScopeKey,
     pub(crate) gen: u32,
     pub(crate) flags: u8,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) owner_scope: ScopeKey,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) drop_fn: Option<unsafe fn(*mut ())>,
 }
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<CompSlot>() == 32);
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct CompMeta {
     pub(crate) owner_scope: ScopeKey,
     pub(crate) drop_fn: Option<unsafe fn(*mut ())>,
     pub(crate) known_sigs: [u64; 4],
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl CompMeta {
-    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[inline(always)]
     pub(crate) fn has_known_sig(&self, sig_id: u64) -> bool {
         let k = &self.known_sigs;
         k[0] == sig_id || k[1] == sig_id || k[2] == sig_id || k[3] == sig_id
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[inline(always)]
     pub(crate) fn record_known_sig(&mut self, sig_id: u64) {
         if self.has_known_sig(sig_id) {
             return;
@@ -98,13 +105,13 @@ pub(crate) struct ScopeSlot {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) inline_comps: [CompKey; 4],
     pub(crate) parent: ScopeKey,
-    pub(crate) comps: Vec<CompKey>,
-    pub(crate) children: Vec<ScopeKey>,
-    pub(crate) cleanups: Vec<Box<dyn FnOnce()>>,
+    pub(crate) comps: __Buf<CompKey>,
+    pub(crate) children: __Buf<ScopeKey>,
+    pub(crate) cleanups: __Buf<Box<dyn FnOnce()>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) signals: Vec<usize>,
     #[cfg(target_arch = "wasm32")]
-    pub(crate) signals: Vec<SignalDrop>,
+    pub(crate) signals: __Buf<SignalDrop>,
 }
 
 impl ScopeSlot {
@@ -132,14 +139,14 @@ pub(crate) struct ContextEntry {
 }
 
 pub(crate) struct CursorQueue {
-    items: Vec<CompKey>,
+    items: __Buf<CompKey>,
     head: usize,
 }
 
 impl CursorQueue {
     pub(crate) const fn new() -> Self {
         Self {
-            items: Vec::new(),
+            items: __Buf::new(),
             head: 0,
         }
     }
@@ -176,10 +183,11 @@ pub(crate) struct SignalHeader {
     pub(crate) rt: *const Runtime,
     pub(crate) sig_id: u64,
     pub(crate) sub0: Cell<CompKey>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sub1: Cell<CompKey>,
     // Boxed so the inline header stays <= 48 B (1 cache line for scalar signals).
     #[allow(clippy::box_collection)]
-    pub(crate) many_subs: UnsafeCell<Option<Box<Vec<CompKey>>>>,
+    pub(crate) many_subs: UnsafeCell<Option<Box<__Buf<CompKey>>>>,
     pub(crate) borrow: Cell<u32>,
 }
 

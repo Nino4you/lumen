@@ -148,6 +148,39 @@ pub(crate) struct Bundle {
     pub(crate) js: PathBuf,
 }
 
+/// Rust flags for release bundles: strip build and cargo paths from panic
+/// locations. Uses `CARGO_ENCODED_RUSTFLAGS` (0x1f-separated) so paths with
+/// spaces survive. Returns `None` if the caller already remaps paths.
+fn release_rustflags() -> Option<String> {
+    let mut flags: Vec<String> = match std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+        Ok(enc) => enc
+            .split('\x1f')
+            .filter(|f| !f.is_empty())
+            .map(String::from)
+            .collect(),
+        Err(_) => std::env::var("RUSTFLAGS")
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(String::from)
+            .collect(),
+    };
+    if flags.iter().any(|f| f.starts_with("--remap-path-prefix")) {
+        return None;
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        flags.push(format!("--remap-path-prefix={}=.", cwd.display()));
+    }
+    let home = std::env::var("CARGO_HOME").or_else(|_| {
+        std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .map(|h| format!("{h}/.cargo"))
+    });
+    if let Ok(home) = home {
+        flags.push(format!("--remap-path-prefix={home}=c"));
+    }
+    Some(flags.join("\x1f"))
+}
+
 pub(crate) fn build_once(
     opts: &BuildOpts,
     manifest: &Path,
@@ -174,6 +207,10 @@ pub(crate) fn build_once(
     ]);
 
     let profile_dir = if opts.release {
+        if let Some(flags) = release_rustflags() {
+            cmd.env_remove("RUSTFLAGS");
+            cmd.env("CARGO_ENCODED_RUSTFLAGS", flags);
+        }
         if has_wasm_release_profile(manifest) {
             cmd.args(["--profile", "wasm-release"]);
             "wasm-release"
