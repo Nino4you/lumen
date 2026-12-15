@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `StreamOptions::with_client_swap()` the stream carries the inline
   `$lumivySwap` helper (`STREAM_SWAP_JS`), so resolved chunks replace their
   fallbacks without other client code.
+- `lumivy-a11y`: `MenuState::handle_char` for menu typeahead, the reusable
+  `Typeahead` search and `ComboboxState` for the ARIA combobox pattern.
 
 ### Fixed
 

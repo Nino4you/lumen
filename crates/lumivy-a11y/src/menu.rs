@@ -1,6 +1,7 @@
 //! ARIA menu state machine.
 
 use crate::key::{Key, KeyPress};
+use crate::typeahead::Typeahead;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
@@ -18,6 +19,7 @@ pub struct MenuState {
     active: Option<usize>,
     open: bool,
     loop_focus: bool,
+    typeahead: Typeahead,
 }
 
 impl MenuState {
@@ -27,6 +29,7 @@ impl MenuState {
             active: None,
             open: false,
             loop_focus: true,
+            typeahead: Typeahead::new(),
         }
     }
 
@@ -66,6 +69,27 @@ impl MenuState {
     pub fn close(&mut self) {
         self.open = false;
         self.active = None;
+        self.typeahead.reset();
+    }
+
+    /// Type-to-select: handle a printable character typed at `now_ms`
+    /// (e.g. `event.timeStamp`) and focus the next item whose label starts
+    /// with the typed text. `labels` holds the item labels in order.
+    pub fn handle_char<S: AsRef<str>>(
+        &mut self,
+        ch: char,
+        now_ms: u64,
+        labels: &[S],
+    ) -> Option<MenuAction> {
+        if !self.open || ch.is_control() {
+            return None;
+        }
+        let n = labels.len().min(self.count);
+        let next = self
+            .typeahead
+            .search(ch, now_ms, self.active, &labels[..n])?;
+        self.active = Some(next);
+        Some(MenuAction::Focus(next))
     }
 
     pub fn handle_key(&mut self, press: KeyPress) -> Option<MenuAction> {
