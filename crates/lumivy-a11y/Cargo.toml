@@ -1,0 +1,18 @@
+[package]
+name = "lumivy-a11y"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Optional headless accessibility state machines (dialog focus trap, tabs, menu) for Lumivy."
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

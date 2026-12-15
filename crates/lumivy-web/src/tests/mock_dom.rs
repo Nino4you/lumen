@@ -700,6 +700,7 @@ impl DomBackend for MockDom {
             }
             View::Fragment(cs) => cs.iter().flat_map(|c| self.build_view(c, scope)).collect(),
             View::Template(_) => vec![],
+            View::AsyncSuspense(s) => self.build_view(&s.fallback(), scope),
             View::Element(e) => {
                 let node = self.alloc_el(e.tag.clone());
                 let (is_svg, child_svg) = svg_ns_for(&e.tag, self.svg.get());

@@ -2,6 +2,7 @@ use crate::attr::{AttrValue, NodeRef};
 use crate::builder::ElementBuilder;
 use crate::control::{DynamicView, KeyedListView, ShowView};
 use crate::event::EventHandler;
+use crate::stream::AsyncSuspenseView;
 use crate::template::TemplateView;
 use crate::text::{dyn_computed, dyn_text, fast_signal_text, DynamicText};
 use lumivy_core::{Computed, Signal};
@@ -54,6 +55,8 @@ pub enum View {
     Fragment(Vec<View>),
     /// Precompiled static HTML template with dynamic holes (emitted by `view!` on `wasm32`).
     Template(TemplateView),
+    /// Async streaming suspense boundary (`suspense_future`).
+    AsyncSuspense(AsyncSuspenseView),
     Empty,
 }
 

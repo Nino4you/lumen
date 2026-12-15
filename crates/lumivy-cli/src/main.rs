@@ -126,7 +126,7 @@ mod tests {
         let cargo = fs::read_to_string(tmp.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("[workspace]"));
         assert!(cargo.contains(&format!(
-            "lumivy = {{ version = \"{}\" }}",
+            "lumivy = {{ version = \"{}\", default-features = false, features = [\"wasm-alloc\"] }}",
             env!("CARGO_PKG_VERSION")
         )));
         let _ = fs::remove_dir_all(&tmp);

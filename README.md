@@ -95,7 +95,8 @@ names, see [migrating from Lumen](docs/agents.md#migrating-from-lumen).
 
 - **Reactivity & Data** — `signal`, `Effect`, `Computed`, `batch()`, hierarchical
   `Scope` (`provide_context` / `use_context`), `create_resource` with stale-write
-  protection + `suspense`, and allocation-free borrowed reads (`with` / `with_untracked`)
+  protection + `suspense`, async SSR streaming via `suspense_future` /
+  `render_to_async_writer`, and allocation-free borrowed reads (`with` / `with_untracked`)
 - **Views** — declarative `view!` macro (`class:active={cond}`, `style:opacity={val}`,
   `ref={node_ref}`, `on:mount={..}`, PascalCase `<Card>...</Card>` syntax, zero-alloc
   static literals), builder API, `show`/`show_or`, keyed `for_each`/`keyed_list`,
@@ -110,6 +111,7 @@ names, see [migrating from Lumen](docs/agents.md#migrating-from-lumen).
 - **Design-agnostic** — pure semantic HTML/SVG with fine-grained `class:` and
   `style:` bindings; bring any CSS framework or component library
 - **i18n** — a small, dependency-free localization crate (`lumivy-i18n`)
+- **Accessibility** — optional headless `lumivy-a11y` crate (dialog focus trap, tabs, menu) behind the `a11y` feature
 
 ## Quick start
 
@@ -125,7 +127,7 @@ Serve the demo in a real browser (requires the
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130
 cargo run -p lumivy-cli -- dev --example todo-app --port 8080   # auto-rebuild + live reload
-cargo run -p lumivy-cli -- build --example demo --release       # ~113 KiB raw / ~42 KiB gzip WASM before wasm-opt
+cargo run -p lumivy-cli -- build --example demo --release       # ~29 KiB raw / ~13 KiB gzip WASM before wasm-opt
 ```
 
 Or run the fullstack SSR + Hydration app (`examples/fullstack-app`):
@@ -145,6 +147,7 @@ cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 | `lumivy-web` | WASM DOM renderer (native builds use SSR) |
 | `lumivy-router` | Routing, params, query strings, SPA outlets |
 | `lumivy-i18n` | Localization primitives |
+| `lumivy-a11y` | Optional headless accessibility state machines (dialog, tabs, menu) |
 | `lumivy-cli` | Zero-dependency Rust CLI (`new`, `templates`, `guide`, `doctor`, `check`, `dev`, `build`) |
 | `lumivy` | Facade re-exporting the crates above |
 | `examples/demo` | Counter demo (native SSR + WASM) |
@@ -154,8 +157,9 @@ cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 
 ## Status
 
-Lumivy is at **0.1.0**: the core (`Copy` signals, `Scope`, contexts,
-resources, `view!`, single-alloc SSR, hydration, routing, i18n, forms)
+Lumivy is at **0.2.0**: the core (`Copy` signals, `Scope`, contexts,
+resources, `view!`, compile-time WASM templates, single-alloc SSR, async SSR
+streaming, hydration, routing, i18n, forms, optional a11y primitives)
 is tested and builds for both native and `wasm32-unknown-unknown`. See the
 [documentation index](docs/README.md), [tutorial](docs/tutorial.md), [syntax guide](docs/syntax.md),
 [roadmap](docs/ROADMAP.md), and [performance budget](docs/perf-budget.md).

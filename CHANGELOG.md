@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+### Added
+
+- `lumivy-a11y`: optional, dependency-free headless accessibility primitives
+  (`DialogFocus`, `TabsState`, `MenuState`) with the optional `lumivy` feature
+  `a11y`.
+- Async SSR streaming: `suspense_future` and `render_to_async_writer` stream
+  fallback shells and resolved `<template data-lumivy-chunk>` chunks over the
+  new dependency-free `AsyncWrite` trait.
+- Compile-time static HTML templates (`TemplateView`) and walk bytecode for
+  `wasm32` views, plus thin-vec storage and arena bridge support.
+- Reactive `Option<T>` attributes (`Signal<Option<T>>`, `Computed<Option<T>>`,
+  closures, `ElementBuilder::attr_opt`) and `aria-*` booleans serialized as
+  `"true"`/`"false"`.
+- `view!` deprecation warning for snapshot `.get()` inside view expressions.
+
+### Changed
+
+- `lumivy new` scaffolds depend on `lumivy` with `default-features = false`
+  and `features = ["wasm-alloc"]`, keeping `web-sys`/`js-sys` out of starter
+  bundles.
+- Unified the dev server on the built-in Rust `lumivy dev`; the standalone
+  Python dev-server wrapper was removed.
+- Updated bundle, SSR and browser benchmark numbers across docs and website.
+
+### Removed
+
+- `scripts/dev_server.py`, `scripts/dev.ps1` and `scripts/dev.sh`; use
+  `lumivy dev --example <name> --port <port>` instead.
+
 ## [0.1.0] - 2026-12-14
 
 First release on crates.io. The repository moved to

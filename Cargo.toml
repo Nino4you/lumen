@@ -7,13 +7,14 @@ members = [
     "crates/lumivy-router",
     "crates/lumivy-web",
     "crates/lumivy-i18n",
+    "crates/lumivy-a11y",
     "crates/lumivy-cli",
     "crates/lumivy",
     "examples/demo",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.81"

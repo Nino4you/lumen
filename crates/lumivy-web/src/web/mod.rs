@@ -441,6 +441,10 @@ fn mount_into(view: &View, backend: &WebDom, parent_id: u32, scope: Scope) {
         View::Template(tpl) => {
             static_tpl::mount_into_parent(tpl, backend, parent_id, scope);
         }
+        View::AsyncSuspense(s) => {
+            let fallback = s.fallback();
+            mount_into(&fallback, backend, parent_id, scope);
+        }
         View::Element(e) => {
             mount_element_impl(e, backend, parent_id, scope);
         }
@@ -544,6 +548,7 @@ fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<ArenaRef> {
             nodes
         }
         View::Template(tpl) => static_tpl::build_detached(tpl, backend, scope),
+        View::AsyncSuspense(s) => build_web(&s.fallback(), backend, scope),
         View::Element(e) => vec![build_web_element(e, backend, scope)],
     }
 }

@@ -237,7 +237,8 @@ fn check_children(
             | View::Show(_)
             | View::KeyedList(_)
             | View::Portal { .. }
-            | View::Template(_) => {
+            | View::Template(_)
+            | View::AsyncSuspense(_) => {
                 return false;
             }
         }

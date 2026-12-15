@@ -24,6 +24,7 @@ pub(super) fn estimate_capacity(view: &View) -> usize {
             .iter()
             .fold(0usize, |n, c| n.saturating_add(estimate_capacity(c))),
         View::Template(t) => t.html.len(),
+        View::AsyncSuspense(_) => 64,
         View::Element(e) => {
             let mut n = e.tag.len().saturating_add(2);
             for (name, value) in &e.attrs {

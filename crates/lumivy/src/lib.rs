@@ -13,6 +13,8 @@
 //! assert_eq!(render_to_string(&v), "<button>Count: 0</button>");
 //! ```
 
+#[cfg(feature = "a11y")]
+pub use lumivy_a11y as a11y;
 pub use lumivy_core::{
     batch, computed, create_hydrated_resource, create_resource, create_resource_with_initial,
     current_scope, effect, provide_context, provide_ssr_data, signal, untrack, use_context,
@@ -47,9 +49,10 @@ pub mod router {
 
 pub use lumivy_view::{
     bound_text, dyn_computed, dyn_text, each, error_boundary, html, interpolate, reactive,
-    render_into_buf, render_to_string, render_to_writer, static_text, text, try_view, when,
-    AttrOutput, AttrValue, DynamicText, DynamicView, Element, ElementBuilder, Event, EventSource,
-    Key, KeyedListView, NodeRef, ShowView, TextPart, View,
+    render_into_buf, render_to_async_writer, render_to_string, render_to_writer, static_text,
+    suspense_future, text, try_view, when, AsyncSuspenseView, AsyncWrite, AttrOutput, AttrValue,
+    DynamicText, DynamicView, Element, ElementBuilder, Event, EventSource, Key, KeyedListView,
+    NodeRef, ShowView, TextPart, View,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use lumivy_view::{

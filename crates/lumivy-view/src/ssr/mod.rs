@@ -11,7 +11,30 @@ use buf::{estimate_capacity, HtmlSink, SsrBuf, SSR_STACK_CAP};
 use escape::is_void_tag;
 use lumivy_core::untrack;
 use std::cell::RefCell;
+use std::future::Future;
 use std::mem::MaybeUninit;
+use std::pin::Pin;
+
+pub(crate) type PendingFuture = (usize, Pin<Box<dyn Future<Output = View>>>);
+
+#[derive(Default)]
+pub(crate) struct StreamCtx {
+    pub(crate) pending: Vec<PendingFuture>,
+}
+
+fn push_usize_sink<S: HtmlSink>(out: &mut S, mut n: usize) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+}
 
 #[inline]
 fn render_bool_attr<S: HtmlSink>(name: &str, on: bool, out: &mut S) {
@@ -131,7 +154,7 @@ fn option_label(e: &Element) -> String {
 }
 
 #[inline]
-fn render_element_with_attrs<S: HtmlSink>(e: &Element, out: &mut S) {
+fn render_element_with_attrs<S: HtmlSink>(e: &Element, out: &mut S, ctx: &mut Option<StreamCtx>) {
     out.push_open_tag_start(&e.tag);
     let tag_len = e.tag.len();
     let is_textarea = tag_len == 8 && e.tag == "textarea";
@@ -367,7 +390,7 @@ fn render_element_with_attrs<S: HtmlSink>(e: &Element, out: &mut S) {
                 View::Text(s) => out.escape_str(s),
                 View::Dynamic(sig) => sig.with_untracked(|s| out.escape_str(s)),
                 View::Empty => {}
-                _ => render_into_sink(c, out),
+                _ => render_into_sink_with(c, out, ctx),
             }
             if out.has_error() {
                 return;
@@ -377,7 +400,7 @@ fn render_element_with_attrs<S: HtmlSink>(e: &Element, out: &mut S) {
     }
 }
 
-fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
+fn render_into_sink_with<S: HtmlSink>(view: &View, out: &mut S, ctx: &mut Option<StreamCtx>) {
     match view {
         View::Empty => {}
         View::Text(s) => out.escape_str(s),
@@ -386,26 +409,26 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
         View::DynamicText(dt) => out.write_dt(dt),
         View::DynamicView(dv) => {
             let sub = dv.build_untracked();
-            render_into_sink(&sub, out);
+            render_into_sink_with(&sub, out, ctx);
         }
         View::Show(sv) => {
             let branch = sv.eval_cond_untracked();
             let sub = untrack(|| sv.build_branch(branch));
-            render_into_sink(&sub, out);
+            render_into_sink_with(&sub, out, ctx);
         }
         View::KeyedList(kl) => {
             kl.for_each_ssr(&mut |row_view| {
                 if !out.has_error() {
-                    render_into_sink(&row_view, out);
+                    render_into_sink_with(&row_view, out, ctx);
                 }
             });
         }
         View::Portal { child, .. } => {
-            render_into_sink(child, out);
+            render_into_sink_with(child, out, ctx);
         }
         View::Fragment(children) => {
             for c in children {
-                render_into_sink(c, out);
+                render_into_sink_with(c, out, ctx);
                 if out.has_error() {
                     return;
                 }
@@ -414,11 +437,31 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
         View::Template(t) => {
             out.push_str(t.html);
         }
+        View::AsyncSuspense(s) => {
+            let streaming = ctx.is_some();
+            if streaming {
+                out.push_str("<!--lumivy:b:");
+                push_usize_sink(out, s.id());
+                out.push_str("-->");
+            }
+            let fallback = s.fallback();
+            render_into_sink_with(&fallback, out, ctx);
+            if streaming {
+                out.push_str("<!--/lumivy:b:");
+                push_usize_sink(out, s.id());
+                out.push_str("-->");
+                if let Some((id, future)) = s.take_future() {
+                    if let Some(ctx) = ctx.as_mut() {
+                        ctx.pending.push((id, future));
+                    }
+                }
+            }
+        }
         View::Element(e) => {
             if e.attrs.is_empty() && e.dyn_classes.is_empty() && e.dyn_styles.is_empty() {
                 let tag = e.tag.as_str();
                 if tag.len() == 6 && (tag == "option" || tag == "select") {
-                    render_element_with_attrs(e, out);
+                    render_element_with_attrs(e, out, ctx);
                     return;
                 }
                 out.push_open_tag_simple(tag);
@@ -429,7 +472,7 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
                             View::Text(s) => out.escape_str(s),
                             View::Dynamic(sig) => sig.with_untracked(|s| out.escape_str(s)),
                             View::Empty => {}
-                            _ => render_into_sink(c, out),
+                            _ => render_into_sink_with(c, out, ctx),
                         }
                         if out.has_error() {
                             return;
@@ -439,9 +482,13 @@ fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
                 }
                 return;
             }
-            render_element_with_attrs(e, out);
+            render_element_with_attrs(e, out, ctx);
         }
     }
+}
+
+fn render_into_sink<S: HtmlSink>(view: &View, out: &mut S) {
+    render_into_sink_with(view, out, &mut None);
 }
 
 /// Append rendered HTML into a caller-owned reusable `String` buffer.
@@ -459,4 +506,16 @@ pub fn render_to_string(view: &View) -> String {
     let mut buf = SsrBuf::new(stack.as_mut_ptr() as *mut u8);
     render_into_sink(view, &mut buf);
     buf.into_string()
+}
+
+/// Render the streaming shell with boundary markers and take its pending
+/// futures for the async writer.
+pub(crate) fn render_streaming_shell(view: &View) -> (String, Vec<PendingFuture>) {
+    let mut stack: [MaybeUninit<u8>; SSR_STACK_CAP] =
+        [const { MaybeUninit::uninit() }; SSR_STACK_CAP];
+    let mut buf = SsrBuf::new(stack.as_mut_ptr() as *mut u8);
+    let mut ctx = Some(StreamCtx::default());
+    render_into_sink_with(view, &mut buf, &mut ctx);
+    let pending = ctx.map(|c| c.pending).unwrap_or_default();
+    (buf.into_string(), pending)
 }
