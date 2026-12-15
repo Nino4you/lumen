@@ -7,12 +7,16 @@ application.
 - `DialogFocus` — focus trap, tab cycling, Escape dismissal and focus restore.
 - `TabsState` — roving tabindex, horizontal/vertical arrow keys, optional
   automatic or manual activation.
-- `MenuState` — menu open/close, arrow/Home/End navigation and activation.
+- `MenuState` — menu open/close, arrow/Home/End navigation, activation and
+  typeahead (`handle_char`).
+- `ComboboxState` — ARIA combobox with a listbox popup: open/close,
+  highlight, selection and Escape clearing.
+- `Typeahead` — type-to-select search for any list of labels.
 
 Enable the optional facade feature to use it through `lumivy`:
 
 ```toml
-lumivy = { version = "0.2.0", features = ["a11y"] }
+lumivy = { version = "0.2.1", features = ["a11y"] }
 ```
 
 ```rust

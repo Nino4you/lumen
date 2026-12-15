@@ -43,7 +43,10 @@ pub use each::each;
 pub use event::{current_event, Event, EventHandler, EventSource};
 pub use interpolate::{interpolate, TextPart};
 pub use ssr::{render_into_buf, render_to_string, render_to_writer};
-pub use stream::{render_to_async_writer, suspense_future, AsyncSuspenseView, AsyncWrite};
+pub use stream::{
+    render_to_async_writer, render_to_async_writer_with, suspense_future, AsyncSuspenseView,
+    AsyncWrite, StreamOptions, STREAM_SWAP_JS,
+};
 pub use template::{TemplateHole, TemplateView};
 pub use text::{bound_text, dyn_computed, dyn_text, reactive, DynamicText};
 pub use view::{fragment, static_text, text, Element, View};

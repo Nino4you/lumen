@@ -49,10 +49,11 @@ pub mod router {
 
 pub use lumivy_view::{
     bound_text, dyn_computed, dyn_text, each, error_boundary, html, interpolate, reactive,
-    render_into_buf, render_to_async_writer, render_to_string, render_to_writer, static_text,
-    suspense_future, text, try_view, when, AsyncSuspenseView, AsyncWrite, AttrOutput, AttrValue,
-    DynamicText, DynamicView, Element, ElementBuilder, Event, EventSource, Key, KeyedListView,
-    NodeRef, ShowView, TextPart, View,
+    render_into_buf, render_to_async_writer, render_to_async_writer_with, render_to_string,
+    render_to_writer, static_text, suspense_future, text, try_view, when, AsyncSuspenseView,
+    AsyncWrite, AttrOutput, AttrValue, DynamicText, DynamicView, Element, ElementBuilder, Event,
+    EventSource, Key, KeyedListView, NodeRef, ShowView, StreamOptions, TextPart, View,
+    STREAM_SWAP_JS,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use lumivy_view::{

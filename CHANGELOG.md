@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-15
+
+### Added
+
+- Nested async streaming: a `suspense_future` inside a resolved chunk streams
+  its own chunk instead of keeping its fallback.
+- `render_to_async_writer_with` and `StreamOptions`. With
+  `StreamOptions::with_client_swap()` the stream carries the inline
+  `$lumivySwap` helper (`STREAM_SWAP_JS`), so resolved chunks replace their
+  fallbacks without other client code.
+- `lumivy-a11y`: `MenuState::handle_char` for menu typeahead, the reusable
+  `Typeahead` search and `ComboboxState` for the ARIA combobox pattern.
+
+### Fixed
+
+- Release builds in directories with spaces: the CLI passes
+  `--remap-path-prefix` through `CARGO_ENCODED_RUSTFLAGS`.
+- The site lists and exports the streaming and accessibility guides.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
