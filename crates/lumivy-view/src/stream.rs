@@ -4,7 +4,7 @@
 //! the initial shell and stream their resolved content later as a
 //! `<template data-lumivy-chunk="ID">...</template>` chunk.
 
-use crate::ssr::{render_streaming_shell, render_to_string};
+use crate::ssr::render_streaming_shell;
 use crate::view::View;
 use std::cell::RefCell;
 use std::future::Future;
@@ -152,14 +152,62 @@ fn push_usize(out: &mut String, mut n: usize) {
     out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
 }
 
+/// Inline client helper that moves a streamed chunk into its boundary.
+///
+/// Defines `$lumivySwap(id)`: it replaces the nodes between
+/// `<!--lumivy:b:ID-->` and `<!--/lumivy:b:ID-->` with the content of
+/// `<template data-lumivy-chunk="ID">` and removes the template. Boundaries
+/// inside the chunk keep their markers until their own chunk arrives.
+pub const STREAM_SWAP_JS: &str = "function $lumivySwap(i){\
+var d=document,t=d.querySelector('template[data-lumivy-chunk=\"'+i+'\"]');if(!t)return;\
+var s='lumivy:b:'+i,e='/lumivy:b:'+i,w=d.createTreeWalker(d,128),a,n;\
+while(n=w.nextNode())if(n.data===s){a=n;break}\
+if(a){var p=a.parentNode,c=a.nextSibling;\
+while(c&&!(c.nodeType===8&&c.data===e)){n=c.nextSibling;p.removeChild(c);c=n}\
+p.insertBefore(t.content,c);if(c)p.removeChild(c);p.removeChild(a)}\
+t.remove()}";
+
+/// Options for [`render_to_async_writer_with`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StreamOptions {
+    /// Emit [`STREAM_SWAP_JS`] once before the first chunk and a
+    /// `<script>$lumivySwap(ID)</script>` after each chunk, so the browser
+    /// swaps resolved content in without any other client code.
+    pub client_swap: bool,
+}
+
+impl StreamOptions {
+    /// Options with the inline client swap enabled.
+    pub fn with_client_swap() -> Self {
+        Self { client_swap: true }
+    }
+}
+
 /// Render a view to an async writer, streaming suspense fallbacks first and
 /// resolved [`suspense_future`] chunks as their futures complete.
+///
+/// Same as [`render_to_async_writer_with`] with default [`StreamOptions`].
 pub async fn render_to_async_writer<W: AsyncWrite + Unpin + ?Sized>(
     view: &View,
     writer: &mut W,
 ) -> Result<(), W::Error> {
+    render_to_async_writer_with(view, writer, StreamOptions::default()).await
+}
+
+/// Render a view to an async writer with [`StreamOptions`].
+///
+/// The shell is written and flushed first. Each resolved boundary is rendered
+/// again as a streaming shell, so `suspense_future` boundaries inside it get
+/// their own chunks instead of rendering their fallback for good.
+pub async fn render_to_async_writer_with<W: AsyncWrite + Unpin + ?Sized>(
+    view: &View,
+    writer: &mut W,
+    options: StreamOptions,
+) -> Result<(), W::Error> {
     let (shell, mut pending) = render_streaming_shell(view);
     write_chunk(writer, shell.as_bytes()).await?;
+    let mut swap_written = false;
 
     while !pending.is_empty() {
         let ready = std::future::poll_fn(|cx: &mut Context<'_>| {
@@ -175,13 +223,25 @@ pub async fn render_to_async_writer<W: AsyncWrite + Unpin + ?Sized>(
         // once a waker wakes this task.
         if let Some((index, resolved)) = ready {
             let (id, _) = pending.remove(index);
-            let html = render_to_string(&resolved);
-            let mut chunk = String::with_capacity(html.len() + 64);
+            let (html, nested) = render_streaming_shell(&resolved);
+            pending.extend(nested);
+            let mut chunk = String::with_capacity(html.len() + 96);
+            if options.client_swap && !swap_written {
+                swap_written = true;
+                chunk.push_str("<script>");
+                chunk.push_str(STREAM_SWAP_JS);
+                chunk.push_str("</script>");
+            }
             chunk.push_str("<template data-lumivy-chunk=\"");
             push_usize(&mut chunk, id);
             chunk.push_str("\">");
             chunk.push_str(&html);
             chunk.push_str("</template>");
+            if options.client_swap {
+                chunk.push_str("<script>$lumivySwap(");
+                push_usize(&mut chunk, id);
+                chunk.push_str(")</script>");
+            }
             write_chunk(writer, chunk.as_bytes()).await?;
         }
     }

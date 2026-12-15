@@ -1,5 +1,9 @@
 # Roadmap
 
+## Done for 0.2.1 (unreleased)
+
+- **Nested async streaming**: boundaries inside a resolved chunk stream their own chunks; `StreamOptions::with_client_swap()` adds the inline `$lumivySwap` helper.
+
 ## Completed (0.2.0)
 
 - **DX footgun fixes**: `aria-*` booleans serialize to `"true"`/`"false"`, reactive `Option<T>` attributes set/remove values (`Signal`, `Computed`, closures, `attr_opt`), and `view!` warns (deprecated `snapshot_get`) when `.get()` is used directly inside a view expression.
@@ -23,5 +27,4 @@
 ## Next (0.2.1+)
 
 - Push the demo bundle further toward <= 8 KB gzip and `create_10k` toward ~31 ms with further template/runtime shrinking.
-- Stream nested suspense boundaries inside resolved chunks and provide a small client swap helper.
 - Richer headless primitives (typeahead menu, combobox).

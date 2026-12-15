@@ -17,6 +17,9 @@ in the first shell, and their resolved views arrive later as out-of-order
 - `render_to_async_writer(&view, &mut writer).await` — writes and flushes the
   shell, then polls all pending boundary futures concurrently. Each resolved
   view is written and flushed as soon as its future completes.
+- `render_to_async_writer_with(&view, &mut writer, options).await` — the same
+  with `StreamOptions`. `StreamOptions::with_client_swap()` adds the inline
+  swap helper, so the browser needs no other code.
 
 ```rust
 use lumivy::{render_to_async_writer, suspense_future, view};
@@ -56,9 +59,44 @@ Each resolved boundary is streamed as a template chunk:
 
 A client runtime can replace the marked fallback range with the chunk's
 template content. Chunks are emitted in completion order, not registration
-order. Boundaries nested inside an already-resolved chunk render synchronously
-with their fallback. The initial shell and every chunk are flushed separately,
-so a server can start sending the fallback before slower futures resolve.
+order. The initial shell and every chunk are flushed separately, so a server
+can start sending the fallback before slower futures resolve.
+
+### Nested boundaries
+
+A resolved chunk is rendered as a streaming shell again. A `suspense_future`
+inside it keeps its own markers and fallback in the parent chunk and streams
+its own chunk later. A nested chunk always follows its parent chunk.
+
+### Client swap
+
+`StreamOptions::with_client_swap()` writes `STREAM_SWAP_JS` once, before the
+first chunk, and a call after every chunk:
+
+```html
+<template data-lumivy-chunk="1"><p class="ready">Loaded</p></template><script>$lumivySwap(1)</script>
+```
+
+`$lumivySwap(id)` replaces the nodes between the boundary markers with the
+template content, then removes the markers and the template. To use your own
+client code instead, keep the default options and include `STREAM_SWAP_JS` or
+an equivalent yourself.
+
+```rust
+use lumivy::{render_to_async_writer_with, StreamOptions, View};
+
+async fn respond(page: &View) -> Vec<u8> {
+    let mut out = Vec::new();
+    render_to_async_writer_with(page, &mut out, StreamOptions::with_client_swap())
+        .await
+        .unwrap();
+    out
+}
+```
+
+Browser mounting and hydration render the fallback of every async boundary.
+Do not hydrate a region whose content was swapped in by a stream: hydration
+would expect the fallback there.
 
 `render_to_string`, `render_to_writer` and browser mounting keep rendering the
 fallback, so the same view tree still works without async streaming.
