@@ -59,6 +59,18 @@ pub const DOCS: &[DocEntry] = &[
         group: "Guides",
     },
     DocEntry {
+        slug: "server-functions",
+        title: "Server functions",
+        file: "server-functions.md",
+        group: "Guides",
+    },
+    DocEntry {
+        slug: "forms",
+        title: "Form validation",
+        file: "forms.md",
+        group: "Guides",
+    },
+    DocEntry {
         slug: "wasm-and-hydration",
         title: "WASM and hydration",
         file: "wasm-and-hydration.md",
@@ -80,6 +92,18 @@ pub const DOCS: &[DocEntry] = &[
         slug: "ci-local",
         title: "Local CI checks",
         file: "ci-local.md",
+        group: "Project",
+    },
+    DocEntry {
+        slug: "stability",
+        title: "API stability",
+        file: "stability.md",
+        group: "Project",
+    },
+    DocEntry {
+        slug: "migration",
+        title: "Migration guide",
+        file: "migration.md",
         group: "Project",
     },
     DocEntry {

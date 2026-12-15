@@ -16,4 +16,4 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-lumivy-core = { path = "../lumivy-core", version = "0.2.1" }
+lumivy-core = { path = "../lumivy-core", version = "0.3.0" }

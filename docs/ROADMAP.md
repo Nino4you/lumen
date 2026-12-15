@@ -1,5 +1,15 @@
 # Roadmap
 
+## Completed (0.3.0)
+
+- **Hydration of streamed content**: `suspense_stream(key, future, fallback, view)` streams `Transfer` data with its chunk; the browser hydrates swapped regions in place, waits for chunks still in flight, and loads on the client when nothing was streamed. `suspense_future` now runs in the browser too.
+- **Server functions**: `server_fn!` keeps the body on the server and turns the call into a `POST` on `wasm32`; `ServerFns` routes requests in any HTTP stack. The dependency-free `Transfer` JSON codec (`transfer!` for structs and unit enums) carries arguments, results and streamed data.
+- **Nested routes and layouts**: `Routes`, `Outlet` and `routes_view` keep layouts mounted while only the changed level re-renders.
+- **State-preserving hot reload**: `hot_signal` survives `lumivy dev` rebuilds; CSS-only changes swap stylesheets without a reload.
+- **Form validation**: headless `Form` / `Field` with rules, touched/submitted visibility and server errors.
+- **Async runtime**: `spawn_local`, `TaskHandle`, `fetch_text`, and a native `block_on`.
+- **Path to 1.0**: [API stability review](stability.md) and [migration guide](migration.md).
+
 ## Completed (0.2.1)
 
 - **Nested async streaming**: boundaries inside a resolved chunk stream their own chunks; `StreamOptions::with_client_swap()` adds the inline `$lumivySwap` helper.
@@ -25,6 +35,7 @@
 - **crates.io release** — `0.1.0` of `lumivy`, `lumivy-core`, `lumivy-macros`, `lumivy-view`, `lumivy-router`, `lumivy-web`, `lumivy-i18n` and `lumivy-cli`.
 - **Agent tooling** — CLI recipes, JSON checks, native interaction helpers and browser smoke tests for the generated app, Todo and SSR hydration.
 
-## Next (0.2.1+)
+## Next (toward 1.0)
 
-- Push the demo bundle further toward <= 8 KB gzip and `create_10k` toward ~31 ms with further template/runtime shrinking.
+- Work through [Before 1.0](stability.md#before-10): `#[non_exhaustive]` public enums, a `Router::current` accessor, one error boundary, `SsrData` on `Transfer`, and the remaining provisional APIs.
+- Collect feedback on the 0.3 async APIs (`suspense_stream`, server functions, forms) in real apps before promoting them to stable.

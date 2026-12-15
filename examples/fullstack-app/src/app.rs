@@ -29,6 +29,8 @@ input{font:inherit;padding:.55rem .8rem;border:1px solid var(--border);border-ra
 button{font:inherit;padding:.5rem .95rem;border-radius:.5rem;border:1px solid var(--border);background:var(--card);color:var(--fg);cursor:pointer}
 button.primary{background:var(--accent);color:var(--accent-fg);border-color:transparent}
 .err{padding:.75rem;border-radius:.5rem;border:1px solid #ef4444;color:#ef4444}
+.entries{margin:0;padding-left:1.2rem;display:grid;gap:.35rem}
+label{display:grid;gap:.3rem}
 .modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.45);display:grid;place-items:center;padding:1rem;z-index:50}
 .modal-card{background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:.75rem;padding:1.25rem;max-width:24rem;width:100%;display:grid;gap:.75rem}
 "#;
@@ -102,6 +104,7 @@ fn NavBar(router: Router) -> View {
                 {nav_link(&router, "/", "active", lumivy::reactive(move || i_home.t_tracked("nav.home")))}
                 {nav_link(&router, "/notes", "active", lumivy::reactive(move || i_notes.t_tracked("nav.notes")))}
                 {nav_link(&router, "/admin", "active", lumivy::reactive(move || i_admin.t_tracked("nav.admin")))}
+                {nav_link(&router, "/guestbook", "active", "Gästebuch")}
             </nav>
             <div class="actions">
                 <button
@@ -343,7 +346,10 @@ pub fn build_app(initial_path: &str, auto_resolve_resource: bool) -> (View, Rout
     };
     provide_context(ctx.clone());
 
-    let router = Router::with_path(&["/", "/notes", "/admin", "/login"], initial_path);
+    let router = Router::with_path(
+        &["/", "/notes", "/admin", "/login", "/guestbook"],
+        initial_path,
+    );
     router.add_route_guard("/admin", move |_| {
         if logged_in.get_untracked() {
             GuardDecision::Allow
@@ -387,6 +393,7 @@ pub fn build_app(initial_path: &str, auto_resolve_resource: bool) -> (View, Rout
                     Some("/notes") => notes_page(),
                     Some("/login") => login_page(r),
                     Some("/admin") => admin_page(r),
+                    Some("/guestbook") => crate::guestbook::guestbook_page(),
                     _ => view! { <section class="page"><div class="card"><h1>"404"</h1></div></section> },
                 }
             })}

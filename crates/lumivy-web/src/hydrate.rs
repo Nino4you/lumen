@@ -444,10 +444,7 @@ pub(crate) fn hydrate_view<B: DomBackend>(
             out
         }
         View::Template(tpl) => hydrate_template(backend, tpl, view, parent, cursor, scope),
-        View::AsyncSuspense(s) => {
-            let fallback = s.fallback();
-            hydrate_view(backend, &fallback, parent, cursor, scope)
-        }
+        View::AsyncSuspense(s) => backend.hydrate_async(s, parent, cursor, scope),
         View::Portal { target, child } => {
             backend.mount_portal(target, child, scope);
             Vec::new()

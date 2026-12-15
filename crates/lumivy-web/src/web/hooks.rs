@@ -19,7 +19,7 @@ use super::{flush_mounts_impl, mount_fallback_owned_impl, WebDom};
 use crate::backend::DomBackend;
 use crate::reconcile::{mount_dynamic_view, mount_keyed_list, mount_show};
 use lumivy_core::Scope;
-use lumivy_view::{DynamicView, Element, KeyedListView, ShowView, View};
+use lumivy_view::{AsyncSuspenseView, DynamicView, Element, KeyedListView, ShowView, View};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -35,6 +35,9 @@ type TplClassFn = fn(ArenaRef, &'static str, Rc<dyn Fn() -> bool>, Scope);
 type DirectEvFn = fn(&ArenaRef, &Element, Scope);
 type DirectDispatchFn = fn(u32);
 type CurrentEvWrapFn = fn(bool, &dyn Fn());
+type AsyncMountFn = fn(&WebDom, &AsyncSuspenseView, Scope) -> Vec<ArenaRef>;
+type AsyncHydrateFn =
+    fn(&WebDom, &AsyncSuspenseView, &ArenaRef, &mut Option<ArenaRef>, Scope) -> Vec<ArenaRef>;
 
 lumivy_core::__local_storage! {
     static KEYED_MOUNT: Cell<Option<KeyedMountFn>> = const { Cell::new(None) };
@@ -71,6 +74,13 @@ lumivy_core::__local_storage! {
 }
 lumivy_core::__local_storage! {
     static CURRENT_EV_WRAP: Cell<Option<CurrentEvWrapFn>> = const { Cell::new(None) };
+}
+
+lumivy_core::__local_storage! {
+    static ASYNC_MOUNT: Cell<Option<AsyncMountFn>> = const { Cell::new(None) };
+}
+lumivy_core::__local_storage! {
+    static ASYNC_HYDRATE: Cell<Option<AsyncHydrateFn>> = const { Cell::new(None) };
 }
 
 fn run_with_current_event(is_spa_link: bool, handler: &dyn Fn()) {
@@ -141,6 +151,25 @@ pub fn enable_current_event() {
     CURRENT_EV_WRAP.with(|c| c.set(Some(run_with_current_event)));
 }
 
+/// Run `suspense_future` / `suspense_stream` futures in the browser and
+/// hydrate streamed boundaries.
+#[inline]
+pub fn enable_async() {
+    enable_element();
+    ASYNC_MOUNT.with(|c| c.set(Some(crate::async_region::mount_async::<WebDom>)));
+    ASYNC_HYDRATE.with(|c| c.set(Some(crate::async_region::hydrate_async::<WebDom>)));
+}
+
+#[inline]
+pub(super) fn async_mount() -> Option<AsyncMountFn> {
+    ASYNC_MOUNT.with(Cell::get)
+}
+
+#[inline]
+pub(super) fn async_hydrate() -> Option<AsyncHydrateFn> {
+    ASYNC_HYDRATE.with(Cell::get)
+}
+
 pub(crate) fn install_all() {
     enable_element();
     enable_tpl_class();
@@ -150,6 +179,7 @@ pub(crate) fn install_all() {
     enable_portal();
     enable_rich_bindings();
     enable_direct_events();
+    enable_async();
 }
 
 #[inline]

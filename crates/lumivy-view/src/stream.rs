@@ -6,6 +6,7 @@
 
 use crate::ssr::render_streaming_shell;
 use crate::view::View;
+use lumivy_core::Transfer;
 use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
@@ -15,13 +16,19 @@ use std::task::{Context, Poll};
 
 static NEXT_BOUNDARY_ID: AtomicUsize = AtomicUsize::new(1);
 
-type BoxedViewFuture = Pin<Box<dyn Future<Output = View>>>;
+/// Builds the resolved view inside the scope that will own it.
+pub type ViewThunk = Box<dyn FnOnce() -> View>;
+type BoxedThunkFuture = Pin<Box<dyn Future<Output = ViewThunk>>>;
+type Decoder = Rc<dyn Fn(&str) -> Option<ViewThunk>>;
 
 /// One streaming suspense boundary.
 pub struct AsyncSuspenseView {
     id: usize,
-    future: RefCell<Option<BoxedViewFuture>>,
+    key: Option<Rc<str>>,
+    future: RefCell<Option<BoxedThunkFuture>>,
     fallback: Rc<dyn Fn() -> View>,
+    encoded: Rc<RefCell<Option<String>>>,
+    decode: Option<Decoder>,
 }
 
 impl AsyncSuspenseView {
@@ -31,8 +38,14 @@ impl AsyncSuspenseView {
     {
         Self {
             id: NEXT_BOUNDARY_ID.fetch_add(1, Ordering::Relaxed),
-            future: RefCell::new(Some(Box::pin(future))),
+            key: None,
+            future: RefCell::new(Some(Box::pin(async move {
+                let view = future.await;
+                Box::new(move || view) as ViewThunk
+            }))),
             fallback,
+            encoded: Rc::new(RefCell::new(None)),
+            decode: None,
         }
     }
 
@@ -40,26 +53,138 @@ impl AsyncSuspenseView {
         self.id
     }
 
+    /// The stable key of a [`suspense_stream`] boundary.
+    pub fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
+    /// The marker label: the key of a keyed boundary, else the numeric id.
+    pub fn label(&self) -> String {
+        match &self.key {
+            Some(k) => k.to_string(),
+            None => self.id.to_string(),
+        }
+    }
+
     pub fn fallback(&self) -> View {
         (self.fallback)()
     }
 
-    pub(crate) fn take_future(&self) -> Option<(usize, BoxedViewFuture)> {
-        self.future.borrow_mut().take().map(|f| (self.id, f))
+    /// Build the resolved view from a transferred value (keyed boundaries).
+    pub fn decode(&self, raw: &str) -> Option<ViewThunk> {
+        self.decode.as_ref().and_then(|d| d(raw))
     }
+
+    #[doc(hidden)]
+    pub fn __decoder(&self) -> Option<Decoder> {
+        self.decode.clone()
+    }
+
+    /// Take the future that resolves the boundary. Renderers call this once.
+    #[doc(hidden)]
+    pub fn __take_future(&self) -> Option<Pin<Box<dyn Future<Output = ViewThunk>>>> {
+        self.future.borrow_mut().take()
+    }
+
+    pub(crate) fn take_pending(&self) -> Option<Pending> {
+        self.__take_future().map(|future| Pending {
+            label: self.label(),
+            future,
+            encoded: self.key.as_ref().map(|_| self.encoded.clone()),
+        })
+    }
+}
+
+pub(crate) struct Pending {
+    label: String,
+    future: BoxedThunkFuture,
+    encoded: Option<Rc<RefCell<Option<String>>>>,
 }
 
 /// Create a streaming suspense boundary driven by any `Future<Output = View>`.
 ///
-/// Synchronous rendering (`render_to_string`, `render_to_writer`, browser mount)
-/// renders `fallback`. [`render_to_async_writer`] writes the fallback in the
-/// initial shell, then awaits the future and streams the resolved view as a
-/// template chunk.
+/// Synchronous rendering (`render_to_string`, `render_to_writer`) renders
+/// `fallback`. [`render_to_async_writer`] writes the fallback in the initial
+/// shell, then awaits the future and streams the resolved view as a template
+/// chunk. In the browser the future runs on the client and replaces the
+/// fallback when it resolves. Use [`suspense_stream`] when the browser should
+/// hydrate the streamed content instead of loading it again.
 pub fn suspense_future<F>(future: F, fallback: impl Fn() -> View + 'static) -> View
 where
     F: Future<Output = View> + 'static,
 {
     View::AsyncSuspense(AsyncSuspenseView::new(future, Rc::new(fallback)))
+}
+
+/// Keep marker and selector safe: ASCII letters, digits, `_`, `-`, `.`, `:`.
+fn clean_key(key: &str) -> Rc<str> {
+    let mut out = String::with_capacity(key.len() + 1);
+    if key.is_empty() || key.bytes().all(|b| b.is_ascii_digit()) {
+        out.push('k');
+    }
+    for c in key.chars() {
+        out.push(match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '-' | '.' | ':' => c,
+            _ => '_',
+        });
+    }
+    Rc::from(out)
+}
+
+/// A hydratable streaming boundary with a stable `key`.
+///
+/// The server awaits `load`, renders `view(value)` into the streamed chunk and
+/// sends `value` along as [`Transfer`] JSON. The browser rebuilds the same
+/// view from that value and hydrates the streamed DOM, so `load` does not run
+/// twice. When no streamed value exists (client navigation, plain SSR) the
+/// browser runs `load` itself and swaps out the fallback.
+///
+/// Keys must be unique on the page. Characters outside `[A-Za-z0-9_.:-]`
+/// become `_`.
+///
+/// ```rust
+/// use lumivy_view::{render_to_string, suspense_stream, view};
+///
+/// let v = suspense_stream(
+///     "greeting",
+///     async { "Hallo".to_string() },
+///     || view! { <p>"Laden..."</p> },
+///     |text: String| view! { <p>{text}</p> },
+/// );
+/// assert_eq!(render_to_string(&v), "<p>Laden...</p>");
+/// ```
+pub fn suspense_stream<T, F>(
+    key: impl AsRef<str>,
+    load: F,
+    fallback: impl Fn() -> View + 'static,
+    view: impl Fn(T) -> View + 'static,
+) -> View
+where
+    T: Transfer + 'static,
+    F: Future<Output = T> + 'static,
+{
+    let view: Rc<dyn Fn(T) -> View> = Rc::new(view);
+    let encoded: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let enc = encoded.clone();
+    let render = view.clone();
+    let future = async move {
+        let value = load.await;
+        *enc.borrow_mut() = Some(value.to_transfer());
+        Box::new(move || render(value)) as ViewThunk
+    };
+    let decode: Decoder = Rc::new(move |raw: &str| {
+        let value = T::from_transfer(raw)?;
+        let view = view.clone();
+        Some(Box::new(move || view(value)) as ViewThunk)
+    });
+    View::AsyncSuspense(AsyncSuspenseView {
+        id: NEXT_BOUNDARY_ID.fetch_add(1, Ordering::Relaxed),
+        key: Some(clean_key(key.as_ref())),
+        future: RefCell::new(Some(Box::pin(future))),
+        fallback: Rc::new(fallback),
+        encoded,
+        decode: Some(decode),
+    })
 }
 
 /// Minimal async byte sink used by [`render_to_async_writer`].
@@ -138,34 +263,33 @@ async fn write_chunk<W: AsyncWrite + Unpin + ?Sized>(
     std::future::poll_fn(|cx| Pin::new(&mut *writer).poll_flush(cx)).await
 }
 
-fn push_usize(out: &mut String, mut n: usize) {
-    let mut buf = [0u8; 20];
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
-}
-
 /// Inline client helper that moves a streamed chunk into its boundary.
 ///
 /// Defines `$lumivySwap(id)`: it replaces the nodes between
 /// `<!--lumivy:b:ID-->` and `<!--/lumivy:b:ID-->` with the content of
-/// `<template data-lumivy-chunk="ID">` and removes the template. Boundaries
-/// inside the chunk keep their markers until their own chunk arrives.
+/// `<template data-lumivy-chunk="ID">` and removes the template. The markers
+/// stay, so a hydrating client finds the region, and boundaries inside the
+/// chunk wait for their own chunk. A transferred value is kept in
+/// `window.$lumivyData[ID]`; `window.$lumivyOn(ID)` runs when set.
 pub const STREAM_SWAP_JS: &str = "function $lumivySwap(i){\
 var d=document,t=d.querySelector('template[data-lumivy-chunk=\"'+i+'\"]');if(!t)return;\
+var v=t.getAttribute('data-lumivy-value');if(v!==null)(window.$lumivyData||(window.$lumivyData={}))[i]=v;\
 var s='lumivy:b:'+i,e='/lumivy:b:'+i,w=d.createTreeWalker(d,128),a,n;\
 while(n=w.nextNode())if(n.data===s){a=n;break}\
 if(a){var p=a.parentNode,c=a.nextSibling;\
 while(c&&!(c.nodeType===8&&c.data===e)){n=c.nextSibling;p.removeChild(c);c=n}\
-p.insertBefore(t.content,c);if(c)p.removeChild(c);p.removeChild(a)}\
-t.remove()}";
+p.insertBefore(t.content,c)}\
+t.remove();if(window.$lumivyOn)$lumivyOn(i)}";
+
+fn push_attr_escaped(out: &mut String, s: &str) {
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("&quot;"),
+            '&' => out.push_str("&amp;"),
+            _ => out.push(c),
+        }
+    }
+}
 
 /// Options for [`render_to_async_writer_with`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -211,9 +335,9 @@ pub async fn render_to_async_writer_with<W: AsyncWrite + Unpin + ?Sized>(
 
     while !pending.is_empty() {
         let ready = std::future::poll_fn(|cx: &mut Context<'_>| {
-            for (index, (_, future)) in pending.iter_mut().enumerate() {
-                if let Poll::Ready(resolved) = future.as_mut().poll(cx) {
-                    return Poll::Ready(Some((index, resolved)));
+            for (index, p) in pending.iter_mut().enumerate() {
+                if let Poll::Ready(thunk) = p.future.as_mut().poll(cx) {
+                    return Poll::Ready(Some((index, thunk)));
                 }
             }
             Poll::Pending
@@ -221,11 +345,14 @@ pub async fn render_to_async_writer_with<W: AsyncWrite + Unpin + ?Sized>(
         .await;
         // The future list is non-empty, so a ready result is always produced
         // once a waker wakes this task.
-        if let Some((index, resolved)) = ready {
-            let (id, _) = pending.remove(index);
+        if let Some((index, thunk)) = ready {
+            let done = pending.remove(index);
+            let resolved = thunk();
             let (html, nested) = render_streaming_shell(&resolved);
             pending.extend(nested);
-            let mut chunk = String::with_capacity(html.len() + 96);
+            let value = done.encoded.and_then(|e| e.borrow_mut().take());
+            let extra = value.as_ref().map_or(0, String::len);
+            let mut chunk = String::with_capacity(html.len() + extra + 128);
             if options.client_swap && !swap_written {
                 swap_written = true;
                 chunk.push_str("<script>");
@@ -233,14 +360,20 @@ pub async fn render_to_async_writer_with<W: AsyncWrite + Unpin + ?Sized>(
                 chunk.push_str("</script>");
             }
             chunk.push_str("<template data-lumivy-chunk=\"");
-            push_usize(&mut chunk, id);
-            chunk.push_str("\">");
+            chunk.push_str(&done.label);
+            chunk.push('"');
+            if let Some(v) = &value {
+                chunk.push_str(" data-lumivy-value=\"");
+                push_attr_escaped(&mut chunk, v);
+                chunk.push('"');
+            }
+            chunk.push('>');
             chunk.push_str(&html);
             chunk.push_str("</template>");
             if options.client_swap {
-                chunk.push_str("<script>$lumivySwap(");
-                push_usize(&mut chunk, id);
-                chunk.push_str(")</script>");
+                chunk.push_str("<script>$lumivySwap(\"");
+                chunk.push_str(&done.label);
+                chunk.push_str("\")</script>");
             }
             write_chunk(writer, chunk.as_bytes()).await?;
         }

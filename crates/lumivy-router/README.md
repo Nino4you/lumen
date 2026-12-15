@@ -22,6 +22,7 @@ Features:
 - **Specificity sorting**: `static > :param > *` wildcard.
 - **Navigation guards**: `add_guard`, `add_route_guard`, `try_navigate`, redirect-loop detection (`NavOutcome`).
 - **SPA UI**: `link`, `nav_link` (with active class toggle), `router_view`, `navigate_browser`, `attach_popstate`.
+- **Nested routes**: `Routes` with layouts, `Outlet` and `routes_view`; layouts stay mounted while child pages change.
 
 See [`docs/routing.md`](../../docs/routing.md).
 

@@ -28,3 +28,38 @@
 - `link(&router, "/about", "About")` — renders `<a href="/about" data-lumivy-link="">About</a>`; `lumivy-web` prevents full-page reload on click and calls `router.navigate_browser`.
 - `nav_link(&router, "/users/42", "active", "Ada")` — like `link`, plus reactively toggles `active` class and `aria-current="page"`.
 - `router_view(&router, |matched| ...)` — mounts the active route view inside a child `Scope` and disposes the previous page's `Scope` on navigation.
+
+## Nested Routes & Layouts
+
+`Routes` describes a route tree. A layout renders once for every path below
+it and shows the matched child through its `Outlet`:
+
+```rust
+use lumivy::router::{routes_view, Outlet, Routes};
+use lumivy::view;
+
+let routes = Routes::new()
+    .route("/", |_| view! { <h1>"Home"</h1> })
+    .layout(
+        "/settings",
+        |outlet: Outlet| view! { <section><nav>"Menu"</nav>{outlet}</section> },
+        Routes::new()
+            .route("", |_| view! { <p>"Overview"</p> })
+            .route("users/:id", |p| view! { <p>"User " {p["id"].clone()}</p> }),
+    )
+    .fallback(|| view! { <h1>"404"</h1> });
+
+let router = routes.router_at("/settings/users/7");
+let page = routes_view(&router, &routes);
+```
+
+- Child paths are relative to the layout; `""` is the layout's own page.
+  Layouts nest to any depth.
+- `routes.router()` / `routes.router_at(path)` build a `Router` with all
+  patterns, so guards, `link` and `nav_link` work as before.
+- `routes_view` keeps one reactive level per depth. Navigating from
+  `/settings/users/7` to `/settings/users/8` re-renders the page only; the
+  layout and its signals stay mounted. A layout is rebuilt only when the path
+  leaves it.
+- `Outlet::params()` gives the layout the params of the full match.
+- The fallback renders when nothing matches.

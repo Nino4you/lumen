@@ -10,35 +10,45 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 /// Thread-safe reload sequence broadcaster for SSE clients and polling fallback.
+/// Each bump is a full reload or a stylesheet-only refresh.
 struct ReloadBus {
-    state: Mutex<u64>,
+    // (current version, last version that needs a full reload)
+    state: Mutex<(u64, u64)>,
     cv: Condvar,
 }
 
 impl ReloadBus {
     fn new(initial: u64) -> Self {
         Self {
-            state: Mutex::new(initial),
+            state: Mutex::new((initial, initial)),
             cv: Condvar::new(),
         }
     }
 
     fn current(&self) -> u64 {
-        *self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).0
     }
 
-    fn bump(&self) -> u64 {
+    fn bump_kind(&self, css_only: bool) -> u64 {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = guard.wrapping_add(1);
-        let v = *guard;
+        guard.0 = guard.0.wrapping_add(1);
+        if !css_only {
+            guard.1 = guard.0;
+        }
+        let v = guard.0;
         self.cv.notify_all();
         v
+    }
+
+    /// `true` if any bump after `seen` needs a full reload.
+    fn needs_reload_since(&self, seen: u64) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).1 > seen
     }
 
     fn wait_change(&self, last: u64, timeout: Duration) -> Option<u64> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let deadline = Instant::now() + timeout;
-        while *guard == last {
+        while guard.0 == last {
             let now = Instant::now();
             if now >= deadline {
                 return None;
@@ -48,19 +58,75 @@ impl ReloadBus {
                 .wait_timeout(guard, deadline - now)
                 .unwrap_or_else(|e| e.into_inner());
             guard = next_guard;
-            if res.timed_out() && *guard == last {
+            if res.timed_out() && guard.0 == last {
                 return None;
             }
         }
-        Some(*guard)
+        Some(guard.0)
     }
+}
+
+/// `true` when every changed watched file is a stylesheet.
+fn only_css_changed(
+    prev: &BTreeMap<PathBuf, SystemTime>,
+    cur: &BTreeMap<PathBuf, SystemTime>,
+) -> bool {
+    let is_css = |p: &PathBuf| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("css"))
+    };
+    let mut any = false;
+    for (p, t) in cur {
+        if prev.get(p) != Some(t) {
+            any = true;
+            if !is_css(p) {
+                return false;
+            }
+        }
+    }
+    for p in prev.keys() {
+        if !cur.contains_key(p) {
+            any = true;
+            if !is_css(p) {
+                return false;
+            }
+        }
+    }
+    any
 }
 
 const LIVE_RELOAD_SNIPPET: &str = r#"<script>
 (function(){
+  window.$lumivyHot = true;
+  var S = null;
+  try { S = window.sessionStorage; } catch (e) {}
+  if (S) {
+    try {
+      if (S.getItem('lumivy:hot') !== '1') {
+        for (var i = S.length - 1; i >= 0; i--) {
+          var k = S.key(i);
+          if (k && k.indexOf('lumivy:hot:') === 0) S.removeItem(k);
+        }
+      }
+      S.removeItem('lumivy:hot');
+    } catch (e) {}
+  }
+  function reload(){
+    try { if (S) S.setItem('lumivy:hot', '1'); } catch (e) {}
+    location.reload();
+  }
+  function css(){
+    var l = document.querySelectorAll('link[rel="stylesheet"]');
+    for (var i = 0; i < l.length; i++) {
+      var h = l[i].getAttribute('href').replace(/[?&]lumivy-css=\d+$/, '');
+      l[i].setAttribute('href', h + (h.indexOf('?') < 0 ? '?' : '&') + 'lumivy-css=' + Date.now());
+    }
+  }
   if (typeof EventSource !== 'undefined') {
     var es = new EventSource('/__lumivy_events');
-    es.addEventListener('reload', function(){ location.reload(); });
+    es.addEventListener('reload', reload);
+    es.addEventListener('css', css);
     return;
   }
   var ver = null;
@@ -69,7 +135,7 @@ const LIVE_RELOAD_SNIPPET: &str = r#"<script>
       .then(function(r){ return r.text(); })
       .then(function(v){
         if (ver === null) { ver = v; }
-        else if (v !== ver) { location.reload(); }
+        else if (v !== ver) { reload(); }
       })
       .catch(function(){});
   }, 700);
@@ -174,8 +240,13 @@ fn serve_sse_events(mut stream: TcpStream, bus: &ReloadBus) {
     loop {
         match bus.wait_change(ver, Duration::from_secs(20)) {
             Some(next) => {
+                let kind = if bus.needs_reload_since(ver) {
+                    "reload"
+                } else {
+                    "css"
+                };
                 ver = next;
-                let msg = format!("event: reload\ndata: {ver}\n\n");
+                let msg = format!("event: {kind}\ndata: {ver}\n\n");
                 if stream.write_all(msg.as_bytes()).is_err() || stream.flush().is_err() {
                     break;
                 }
@@ -270,10 +341,11 @@ pub(crate) fn cmd_dev(opts: BuildOpts, port: u16) -> Result<(), String> {
         thread::sleep(Duration::from_millis(600));
         let cur = scan_mtimes(&watch_roots, &ignore);
         if cur != prev {
+            let css_only = only_css_changed(&prev, &cur);
             prev = cur;
             match build_once(&opts_watch, &manifest_watch, true) {
                 Ok(_) => {
-                    bus_watch.bump();
+                    bus_watch.bump_kind(css_only);
                 }
                 Err(e) => eprintln!("[lumivy] rebuild error: {e}"),
             }
@@ -319,8 +391,35 @@ mod tests {
         let bus_c = Arc::clone(&bus);
         let handle = thread::spawn(move || bus_c.wait_change(1, Duration::from_secs(2)));
         thread::sleep(Duration::from_millis(20));
-        let next = bus.bump();
+        let next = bus.bump_kind(false);
         assert_eq!(next, 2);
         assert_eq!(handle.join().unwrap(), Some(2));
+    }
+
+    #[test]
+    fn css_changes_refresh_styles_without_reload() {
+        let t0 = SystemTime::UNIX_EPOCH;
+        let t1 = t0 + Duration::from_secs(1);
+        let prev = BTreeMap::from([
+            (PathBuf::from("style.css"), t0),
+            (PathBuf::from("src/lib.rs"), t0),
+        ]);
+        let mut cur = prev.clone();
+        assert!(!only_css_changed(&prev, &cur), "nothing changed");
+        cur.insert(PathBuf::from("style.css"), t1);
+        assert!(only_css_changed(&prev, &cur));
+        cur.insert(PathBuf::from("src/lib.rs"), t1);
+        assert!(!only_css_changed(&prev, &cur));
+
+        let bus = ReloadBus::new(1);
+        bus.bump_kind(true);
+        assert!(!bus.needs_reload_since(1));
+        bus.bump_kind(false);
+        bus.bump_kind(true);
+        assert!(bus.needs_reload_since(2), "a reload between wins");
+        assert!(!bus.needs_reload_since(3));
+
+        let html = inject_live_reload("<body></body>");
+        assert!(html.contains("$lumivyHot") && html.contains("addEventListener('css'"));
     }
 }

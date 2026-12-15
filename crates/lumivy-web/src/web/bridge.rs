@@ -238,6 +238,7 @@ export function lumivy_op(op, a, b, c) {
             return a === 0 ? +!!e.ctrlKey : a === 1 ? +!!e.shiftKey : a === 2 ? +!!e.altKey : +!!e.metaKey;
         }
         case 24: return (CUR_EV instanceof MouseEvent) ? CUR_EV.button : 0;
+        case 25: return (NODES[a] && NODES[a] === NODES[b]) ? 1 : 0;
         default: return 0;
     }
 }
@@ -339,6 +340,7 @@ export function lumivy_str_get(op, id, arg) {
     if (op === 6) {
         return (CUR_EV instanceof DragEvent && CUR_EV.dataTransfer) ? CUR_EV.dataTransfer.getData(arg) : undefined;
     }
+    if (op === 7) { const n = NODES[id]; return (n && n.nodeType === 8) ? n.data : undefined; }
     return undefined;
 }
 
@@ -854,6 +856,14 @@ pub(super) fn next_sibling(node_id: u32) -> Option<ArenaRef> {
 #[inline]
 pub(super) fn is_text_node(id: u32) -> bool {
     lumivy_op(10, id, 0, 0) != 0
+}
+
+pub(super) fn same_node(a: u32, b: u32) -> bool {
+    lumivy_op(25, a, b, 0) != 0
+}
+
+pub(super) fn comment_data(id: u32) -> Option<String> {
+    lumivy_str_get(7, id, "")
 }
 
 pub(super) fn split_text_at(node_id: u32, utf16_offset: u32) -> Option<ArenaRef> {

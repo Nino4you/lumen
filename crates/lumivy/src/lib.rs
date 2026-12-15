@@ -15,11 +15,13 @@
 
 #[cfg(feature = "a11y")]
 pub use lumivy_a11y as a11y;
+pub use lumivy_core::task;
+pub use lumivy_core::transfer;
 pub use lumivy_core::{
     batch, computed, create_hydrated_resource, create_resource, create_resource_with_initial,
     current_scope, effect, provide_context, provide_ssr_data, signal, untrack, use_context,
     use_ssr_data, with_ssr_scope, Computed, Effect, Resource, ResourceSetter, ResourceState, Scope,
-    Signal, SsrData, SSR_DATA_SCRIPT_ID,
+    Signal, SsrData, TaskHandle, Transfer, SSR_DATA_SCRIPT_ID,
 };
 pub use lumivy_i18n as i18n;
 #[cfg(not(target_arch = "wasm32"))]
@@ -45,20 +47,24 @@ pub mod router {
         lumivy_web::__hooks::enable_dyn_view();
         lumivy_router::router_view(router, render)
     }
+
+    pub fn routes_view(router: &Router, routes: &Routes) -> lumivy_view::View {
+        lumivy_web::__hooks::enable_dyn_view();
+        lumivy_router::routes_view(router, routes)
+    }
 }
 
 pub use lumivy_view::{
     bound_text, dyn_computed, dyn_text, each, error_boundary, html, interpolate, reactive,
     render_into_buf, render_to_async_writer, render_to_async_writer_with, render_to_string,
-    render_to_writer, static_text, suspense_future, text, try_view, when, AsyncSuspenseView,
-    AsyncWrite, AttrOutput, AttrValue, DynamicText, DynamicView, Element, ElementBuilder, Event,
-    EventSource, Key, KeyedListView, NodeRef, ShowView, StreamOptions, TextPart, View,
-    STREAM_SWAP_JS,
+    render_to_writer, static_text, text, try_view, when, AsyncSuspenseView, AsyncWrite, AttrOutput,
+    AttrValue, DynamicText, DynamicView, Element, ElementBuilder, Event, EventSource, Key,
+    KeyedListView, NodeRef, ShowView, StreamOptions, TextPart, View, ViewThunk, STREAM_SWAP_JS,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use lumivy_view::{
     current_event, dyn_view, el, error_boundary_reactive, for_each, fragment, keyed_list, portal,
-    show, show_or, suspense, suspense_resource,
+    show, show_or, suspense, suspense_future, suspense_resource, suspense_stream,
 };
 
 #[doc(hidden)]
@@ -172,6 +178,30 @@ mod wasm_facade {
     }
 
     #[inline]
+    pub fn suspense_future<F>(future: F, fallback: impl Fn() -> View + 'static) -> View
+    where
+        F: std::future::Future<Output = View> + 'static,
+    {
+        __hooks::enable_async();
+        lumivy_view::suspense_future(future, fallback)
+    }
+
+    #[inline]
+    pub fn suspense_stream<T, F>(
+        key: impl AsRef<str>,
+        load: F,
+        fallback: impl Fn() -> View + 'static,
+        view: impl Fn(T) -> View + 'static,
+    ) -> View
+    where
+        T: lumivy_core::Transfer + 'static,
+        F: std::future::Future<Output = T> + 'static,
+    {
+        __hooks::enable_async();
+        lumivy_view::suspense_stream(key, load, fallback, view)
+    }
+
+    #[inline]
     pub fn for_each<T: Clone + 'static, K: Into<Key> + 'static>(
         items: Signal<Vec<T>>,
         key: impl Fn(&T) -> K + 'static,
@@ -195,9 +225,13 @@ mod wasm_facade {
 #[cfg(target_arch = "wasm32")]
 pub use wasm_facade::{
     current_event, dyn_view, el, error_boundary_reactive, for_each, fragment, keyed_list, portal,
-    show, show_or, suspense, suspense_resource,
+    show, show_or, suspense, suspense_future, suspense_resource, suspense_stream,
 };
 
+pub mod form;
+mod hot;
+pub mod server;
+pub use hot::hot_signal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod testing;
 
@@ -207,9 +241,9 @@ pub use lumivy_web::{
 };
 #[cfg(all(target_arch = "wasm32", feature = "web-sys"))]
 pub use lumivy_web::{__hydrate_lazy as hydrate, __mount_lazy as mount, node_ref_element};
+pub use lumivy_web::{fetch_text, read_ssr_data, spawn_local, FetchResponse, Mount};
 #[cfg(not(target_arch = "wasm32"))]
 pub use lumivy_web::{hydrate, mount};
-pub use lumivy_web::{read_ssr_data, Mount};
 
 /// Build and render an app inside a fresh SSR scope. The returned HTML
 /// outlives the signals, contexts and effects created during rendering.

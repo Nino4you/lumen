@@ -1,0 +1,158 @@
+use lumivy_core::task::{block_on, run_until_stalled};
+use lumivy_core::{spawn_local, transfer, Transfer};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+#[derive(Debug, Clone, PartialEq)]
+struct Item {
+    id: u64,
+    name: String,
+    price: f64,
+    tags: Vec<String>,
+    note: Option<String>,
+    kind: Kind,
+}
+transfer!(Item {
+    id,
+    name,
+    price,
+    tags,
+    note,
+    kind
+});
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Book,
+    Game,
+}
+transfer!(
+    enum Kind {
+        Book,
+        Game,
+    }
+);
+
+#[test]
+fn struct_roundtrip_skips_unknown_and_defaults_missing_options() {
+    let item = Item {
+        id: 9,
+        name: "Quote \" and \\ and \n and </script> and \u{2028}".into(),
+        price: 12.5,
+        tags: vec!["a".into(), "ü".into()],
+        note: Some("ok".into()),
+        kind: Kind::Game,
+    };
+    let json = item.to_transfer();
+    assert!(!json.contains("</script>"));
+    assert!(!json.contains('\u{2028}'));
+    assert_eq!(Item::from_transfer(&json), Some(item.clone()));
+
+    let loose = r#" { "extra": {"x":[1,2,{"y":null}]}, "kind":"Book", "id": 1,
+        "name":"n", "price": -1e3, "tags": [] } "#;
+    let parsed = Item::from_transfer(loose).expect("parses");
+    assert_eq!(parsed.note, None);
+    assert_eq!(parsed.price, -1000.0);
+    assert_eq!(parsed.kind, Kind::Book);
+}
+
+#[test]
+fn rejects_bad_input() {
+    assert_eq!(u8::from_transfer("300"), None);
+    assert_eq!(String::from_transfer("\"open"), None);
+    assert_eq!(Vec::<u32>::from_transfer("[1,2"), None);
+    assert_eq!(u32::from_transfer("1 2"), None, "trailing data");
+    assert_eq!(Kind::from_transfer("\"Movie\""), None);
+    assert_eq!(Item::from_transfer(r#"{"id":1}"#), None, "missing field");
+}
+
+#[test]
+fn std_types_roundtrip() {
+    let v: (i32, bool, Option<char>) = (-4, true, Some('x'));
+    assert_eq!(
+        <(i32, bool, Option<char>)>::from_transfer(&v.to_transfer()),
+        Some(v)
+    );
+    let mut map = BTreeMap::new();
+    map.insert("k".to_string(), vec![1u8, 2]);
+    assert_eq!(BTreeMap::from_transfer(&map.to_transfer()), Some(map));
+    let ok: Result<u32, String> = Ok(3);
+    let err: Result<u32, String> = Err("no".into());
+    assert_eq!(ok.to_transfer(), r#"{"ok":3}"#);
+    assert_eq!(Result::from_transfer(&err.to_transfer()), Some(err));
+    assert_eq!(
+        String::from_transfer(r#""\ud83d\ude00 \u00fc""#),
+        Some("\u{1F600} ü".into())
+    );
+    assert!(f64::from_transfer(&f64::NAN.to_transfer())
+        .unwrap()
+        .is_nan());
+}
+
+struct Gate(Rc<Cell<bool>>, Rc<RefCell<Option<Waker>>>);
+
+impl Future for Gate {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0.get() {
+            Poll::Ready(())
+        } else {
+            *self.1.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+#[test]
+fn spawn_runs_on_wake_and_abort_drops() {
+    let open = Rc::new(Cell::new(false));
+    let waker = Rc::new(RefCell::new(None));
+    let done = Rc::new(Cell::new(0));
+
+    let d = done.clone();
+    let gate = Gate(open.clone(), waker.clone());
+    let task = spawn_local(async move {
+        gate.await;
+        d.set(d.get() + 1);
+    });
+    run_until_stalled();
+    assert!(task.is_pending());
+    assert_eq!(done.get(), 0);
+
+    open.set(true);
+    waker.borrow_mut().take().unwrap().wake();
+    run_until_stalled();
+    assert_eq!(done.get(), 1);
+    assert!(!task.is_pending());
+
+    let d = done.clone();
+    let gate = Gate(Rc::new(Cell::new(false)), Rc::new(RefCell::new(None)));
+    let task = spawn_local(async move {
+        gate.await;
+        d.set(100);
+    });
+    run_until_stalled();
+    task.abort();
+    assert!(!task.is_pending());
+    run_until_stalled();
+    assert_eq!(done.get(), 1);
+}
+
+#[test]
+fn nested_spawn_and_block_on() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let l = log.clone();
+    spawn_local(async move {
+        l.borrow_mut().push(1);
+        let l2 = l.clone();
+        spawn_local(async move { l2.borrow_mut().push(2) });
+    });
+    let v = block_on(async { 40 + 2 });
+    run_until_stalled();
+    assert_eq!(v, 42);
+    assert_eq!(*log.borrow(), vec![1, 2]);
+}

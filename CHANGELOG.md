@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- Hydratable streaming: `suspense_stream(key, future, fallback, view)` sends
+  its data as JSON with the chunk (`data-lumivy-value`). The browser
+  hydrates a swapped region in place, hydrates a late chunk when it arrives,
+  and runs the future itself when nothing was streamed.
+- Server functions: `server_fn!`, `ServerFns`, `ServerFnError` and the
+  `/_lumivy/fn/` route prefix (`lumivy::server`).
+- `Transfer` (`lumivy::transfer`): a dependency-free JSON codec for std
+  types, with `transfer!` for structs and unit enums.
+- Async runtime: `spawn_local`, `TaskHandle`, `lumivy::task` with
+  `run_until_stalled` and native `block_on`; `fetch_text` in the browser.
+- Nested routes with layouts: `Routes`, `Outlet`, `routes_view`.
+- Headless form validation: `lumivy::form` (`Form`, `Field`, `rules`).
+- `hot_signal`: state that survives `lumivy dev` rebuilds.
+- Guides for server functions, forms, API stability and migration; the
+  fullstack example gained a guestbook that uses all of the above.
+
+### Changed
+
+- `suspense_future` boundaries run their future in the browser after mount
+  or hydration instead of keeping the fallback.
+- Stream protocol: `$lumivySwap` takes a string label (`$lumivySwap("1")`)
+  and keeps the boundary markers for hydration.
+- `lumivy dev` swaps stylesheets on CSS-only changes instead of reloading.
+
 ## [0.2.1] - 2026-12-15
 
 ### Added

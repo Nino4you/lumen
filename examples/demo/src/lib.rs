@@ -43,6 +43,18 @@ pub struct SyntaxGuideDoctests;
 pub struct AgentGuideDoctests;
 
 #[cfg(doctest)]
+#[doc = include_str!("../../../docs/streaming.md")]
+pub struct StreamingDoctests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/forms.md")]
+pub struct FormsDoctests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/server-functions.md")]
+pub struct ServerFunctionsDoctests;
+
+#[cfg(doctest)]
 #[doc = include_str!("../../../docs/tutorial.md")]
 pub struct TutorialDeDoctests;
 

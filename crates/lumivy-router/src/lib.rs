@@ -8,6 +8,7 @@
 pub mod browser;
 mod encoding;
 mod guard;
+mod nested;
 mod route;
 mod router;
 mod trie;
@@ -19,6 +20,7 @@ pub type Params = BTreeMap<String, String>;
 
 pub use encoding::{parse_query, percent_decode};
 pub use guard::{GuardDecision, NavOutcome, NavRequest};
+pub use nested::{routes_view, Outlet, Routes};
 pub use route::Route;
 pub use router::{link, nav_link, router_view, MemoryHistory, Router};
 pub use typed::{get_bool, get_i64, get_str, TypedParams};

@@ -5,3 +5,4 @@ dist/
 .claude/
 
 # Cargo.lock is intentionally committed: this is a framework repo (library/binary), not ignored.
+__pycache__/

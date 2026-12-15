@@ -350,6 +350,134 @@ and return `Result<Mount, String>`. Keep the handle for temporary views.
 For the page root, use `.unwrap_or_else(|e| panic!("{e}")).forget()`. See
 `examples/fullstack-app` for data transfer with `SsrData`.
 
+## validation
+
+Validate form fields and show errors after blur or submit.
+
+```rust
+use lumivy::form::{rules, Form};
+use lumivy::{render_to_string, show, testing, view};
+
+let form = Form::new();
+let email = form.field(
+    String::new(),
+    [rules::required("Required"), rules::email("Not an e-mail")],
+);
+let ui = view! {
+    <form id="f" on:submit={move || { form.submit(); }}>
+        <input id="email" bind:value={email.value} on:blur={move || email.touch()}
+            aria-invalid={move || email.invalid()} />
+        {show(move || email.invalid(), move || view! {
+            <p role="alert">{move || email.visible_error().unwrap_or_default()}</p>
+        })}
+    </form>
+};
+assert!(!render_to_string(&ui).contains("alert"));
+testing::submit(&ui, "f").unwrap();
+assert!(render_to_string(&ui).contains("Required"));
+testing::input(&ui, "email", "ada@example.org").unwrap();
+assert!(form.is_valid());
+```
+
+`Form` and `Field` are `Copy`. Rules return the first message that fails.
+`field_with` takes one closure for checks across fields. Show server
+errors with `field.set_error(msg)`; the next edit clears them.
+
+## server
+
+Call server code from the browser with `server_fn!`.
+
+```rust
+use lumivy::server::{ServerFnError, ServerFns};
+use lumivy::server_fn;
+
+server_fn! {
+    pub async fn greet(name: String) -> Result<String, ServerFnError> {
+        if name.is_empty() {
+            return Err("name missing".into());
+        }
+        Ok(format!("Hello {name}"))
+    }
+}
+
+fn main() {
+    let fns = ServerFns::new().with(greet::route());
+    let reply = fns.call(greet::PATH, r#"{"name":"Ada"}"#.into()).unwrap();
+    assert_eq!(lumivy::task::block_on(reply), r#"{"ok":"Hello Ada"}"#);
+}
+```
+
+Native builds keep the body; `wasm32` builds send a `POST` to the
+function's `PATH`. On the server pass `POST /_lumivy/fn/*` requests to
+`ServerFns::call`. Arguments and results implement `Transfer`; derive it
+for structs with `transfer!(Entry { id, name })`. In the browser run calls
+with `lumivy::spawn_local(async move { ... })`.
+
+## streaming
+
+Stream slow data with the page and hydrate it without a second request.
+
+```rust
+use lumivy::{render_to_string, suspense_stream, view};
+
+async fn load() -> Vec<String> { vec!["Ada".into()] }
+
+let page = suspense_stream(
+    "names",
+    load(),
+    || view! { <p>"Loading"</p> },
+    |names: Vec<String>| view! { <p>{names.join(", ")}</p> },
+);
+assert!(render_to_string(&page).contains("Loading"));
+```
+
+Serve it with `render_to_async_writer_with(&page, &mut out,
+StreamOptions::with_client_swap())`. The data is any `Transfer` type and
+travels with the chunk. Keys must be unique per page. Without streaming
+the browser shows the fallback and runs the future itself.
+
+## layouts
+
+Share a layout between nested routes.
+
+```rust
+use lumivy::router::{routes_view, Outlet, Routes};
+use lumivy::{render_to_string, view};
+
+let routes = Routes::new()
+    .route("/", |_| view! { <h1>"Home"</h1> })
+    .layout(
+        "/admin",
+        |outlet: Outlet| view! { <main><nav>"Admin"</nav>{outlet}</main> },
+        Routes::new()
+            .route("", |_| view! { <p>"Overview"</p> })
+            .route("users/:id", |p| view! { <p>{p["id"].clone()}</p> }),
+    )
+    .fallback(|| view! { <h1>"404"</h1> });
+let router = routes.router_at("/admin/users/7");
+let page = routes_view(&router, &routes);
+assert_eq!(render_to_string(&page), "<main><nav>Admin</nav><p>7</p></main>");
+router.navigate("/admin");
+assert_eq!(render_to_string(&page), "<main><nav>Admin</nav><p>Overview</p></main>");
+```
+
+Child paths are relative; `""` is the layout's own page. Navigating between
+children keeps the layout and its state mounted.
+
+## hot
+
+Keep state across `lumivy dev` rebuilds.
+
+```rust
+let count = lumivy::hot_signal("counter", 0i32);
+count.set(2);
+assert_eq!(count.get(), 2);
+```
+
+Under `lumivy dev` the value survives the automatic reload after a rebuild.
+A manual reload and production builds start from the initial value. Keys
+must be unique. CSS changes are applied without a reload.
+
 ## errors
 
 Diagnose common compile errors and stale UI.

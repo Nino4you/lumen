@@ -211,7 +211,38 @@ def hydrate(page, dist):
         expect(page.get_by_text("Klicks: 1", exact=True)).to_be_visible()
         page.locator('a[href="/admin"]').click()
         expect(page).to_have_url(url + "/login")
+
+        # Client navigation loads the list through a server function.
+        calls = []
+        page.on("request", lambda r: calls.append(r.url) if "/_lumivy/fn/" in r.url else None)
+        page.locator('a[href="/guestbook"]').click()
+        expect(page.get_by_text("Gestreamt und hydriert.")).to_be_visible()
+        assert any(u.endswith("::list_entries") for u in calls), calls
+        page.get_by_role("button", name="Eintragen").click()
+        expect(page.get_by_text("Bitte einen Namen angeben.")).to_be_visible()
+        page.locator("#gb-name").fill("Browser")
+        page.locator("#gb-message").fill("spam")
+        page.get_by_role("button", name="Eintragen").click()
+        expect(page.get_by_text("Der Server lehnt diese Nachricht ab.")).to_be_visible()
+        page.locator("#gb-message").fill("Hallo vom Test")
+        page.get_by_role("button", name="Eintragen").click()
+        expect(page.get_by_text("Hallo vom Test")).to_be_visible()
+
+        # A direct load streams the list and hydrates it without another call.
+        calls.clear()
+        page.goto(url + "/guestbook")
+        page.wait_for_selector("#guestbook-form.ready")
+        expect(page.get_by_text("Hallo vom Test")).to_be_visible()
+        assert not any(u.endswith("::list_entries") for u in calls), calls
+        assert page.locator("template[data-lumivy-chunk]").count() == 0
+        assert page.locator(".loading").count() == 0
+        page.locator("#gb-name").fill("Zweiter")
+        page.locator("#gb-message").fill("Nach der Hydration")
+        page.get_by_role("button", name="Eintragen").click()
+        expect(page.get_by_text("Nach der Hydration")).to_be_visible()
+        expect(page.locator(".entries li")).to_have_count(3)
     print("ok: SSR reuse, data transfer, portal, navigation, form and guard")
+    print("ok: server functions, streamed hydration and form validation")
 
 
 def website(page, root):

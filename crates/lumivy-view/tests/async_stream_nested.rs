@@ -117,7 +117,7 @@ fn client_swap_adds_script_once_and_a_call_per_chunk() {
     let first_chunk = text.find("<template data-lumivy-chunk=").unwrap();
     assert!(script < first_chunk, "helper precedes the first chunk");
     for id in [&outer, &inner] {
-        let call = format!("</template><script>$lumivySwap({id})</script>");
+        let call = format!("</template><script>$lumivySwap(\"{id}\")</script>");
         assert_eq!(text.matches(&call).count(), 1, "{text}");
     }
 }
