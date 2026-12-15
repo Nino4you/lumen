@@ -10,7 +10,7 @@ pub fn app() -> (View, Signal<i64>) {
         <main class="page">
             <h1>"Hallo von Lumivy"</h1>
             <div class="card">
-                <p>{move || format!("Klicks: {}", count.get())}</p>
+                <p>"Klicks: " {count}</p>
             </div>
             <button type="button" on:click={move || count.update(|n| *n += 1)}>
                 "Zähler erhöhen"

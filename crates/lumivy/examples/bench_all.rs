@@ -455,6 +455,27 @@ fn bench_router_hit_50() {
         samples.push(t.elapsed().as_nanos() as f64 / ITERS as f64);
     }
     println!("router_hit_50: median={:.3} ns/resolve", median(samples));
+
+    reset_allocs();
+    let matched = router.resolve_with(black_box(path), |pat, params| {
+        (pat.len(), params[0].1.len())
+    });
+    let (allocs, bytes) = read_allocs();
+    assert!(matched.is_some());
+    let mut z_samples = Vec::with_capacity(RUNS);
+    for _ in 0..RUNS {
+        let t = Instant::now();
+        for _ in 0..ITERS {
+            black_box(router.resolve_with(black_box(path), |pat, params| {
+                (pat.len(), params[0].1.len())
+            }));
+        }
+        z_samples.push(t.elapsed().as_nanos() as f64 / ITERS as f64);
+    }
+    println!(
+        "router_hit_50_zero_alloc: median={:.3} ns/resolve | allocs={allocs} bytes={bytes}",
+        median(z_samples)
+    );
 }
 
 fn bench_ssr_data_json_100() {

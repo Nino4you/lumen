@@ -1,0 +1,254 @@
+use crate::{guide, VERSION};
+use std::path::{Component, Path, PathBuf};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Cmd {
+    Help,
+    Version,
+    New {
+        dir: PathBuf,
+        lumivy_path: Option<PathBuf>,
+        template: String,
+    },
+    Templates,
+    Guide(guide::Query),
+    Doctor {
+        wasm: bool,
+    },
+    Check {
+        build: BuildOpts,
+        wasm: bool,
+    },
+    Build(BuildOpts),
+    Dev {
+        build: BuildOpts,
+        port: u16,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BuildOpts {
+    pub(crate) example: Option<String>,
+    pub(crate) manifest_path: Option<PathBuf>,
+    pub(crate) out_dir: Option<PathBuf>,
+    pub(crate) release: bool,
+    pub(crate) no_opt: bool,
+}
+
+pub(crate) fn help() -> String {
+    format!(
+        "lumivy {VERSION} — CLI for Lumivy apps
+
+  lumivy new <dir> [--template <name>] [--lumivy-path <path>]  Scaffold an app
+  lumivy templates                         List starter apps (default counter)
+  lumivy guide [topic]                     List topics or read an offline recipe
+  lumivy guide --search <term>             Find recipes mentioning a symbol or phrase
+  lumivy doctor [--wasm]                   Check tools and optional browser prerequisites
+  lumivy check [PROJECT] [--wasm]          Run native tests, optionally check the WASM lib
+  lumivy build [PROJECT] [OPTIONS]         Build a WASM + wasm-bindgen bundle
+  lumivy dev [PROJECT] [OPTIONS] [--port <port>]  Watch and serve on localhost
+
+PROJECT (choose one, default ./Cargo.toml or todo-app at the repository root)
+  --example <name>        Directory under examples/
+  --manifest-path <path>  Path to Cargo.toml
+
+LOCAL SOURCE FOR NEW APPS
+  --lumivy-path <path>    Path to crates/lumivy (also via LUMIVY_PATH)
+  Default                 Local checkout at the repository root, otherwise Git
+
+OPTIONS
+  --out-dir <dir>         Bundle directory (default target/dist-<name>)
+  --release               Optimize WASM using wasm-release when available
+  --no-opt                Skip wasm-opt
+  --port <port>           HTTP port for dev (default 8080, 0 selects a free port)
+  --json                  One JSON result on stdout, except for dev
+  -h, --help              Show help
+  -V, --version           Show version"
+    )
+}
+
+fn value(args: &[String], i: usize) -> Result<&str, String> {
+    args.get(i)
+        .map(String::as_str)
+        .filter(|v| !v.is_empty() && !v.starts_with('-'))
+        .ok_or_else(|| format!("missing value after {}", args[i - 1]))
+}
+
+pub(crate) fn parse_args(args: &[String]) -> Result<Cmd, String> {
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        return Ok(Cmd::Help);
+    }
+    match args[0].as_str() {
+        "-h" | "--help" | "help" => Ok(Cmd::Help),
+        "-V" | "--version" | "version" => Ok(Cmd::Version),
+        "templates" if args.len() == 1 => Ok(Cmd::Templates),
+        "guide" => match &args[1..] {
+            [] => Ok(Cmd::Guide(guide::Query::Index)),
+            [topic] if !topic.starts_with('-') => {
+                Ok(Cmd::Guide(guide::Query::Topic(topic.clone())))
+            }
+            [flag, term] if flag == "--search" && !term.trim().is_empty() => Ok(Cmd::Guide(
+                guide::Query::Search(term.trim().to_ascii_lowercase()),
+            )),
+            _ => Err("usage: lumivy guide [topic | --search <term>]".into()),
+        },
+        "doctor" => match &args[1..] {
+            [] => Ok(Cmd::Doctor { wasm: false }),
+            [v] if v == "--wasm" => Ok(Cmd::Doctor { wasm: true }),
+            _ => Err("usage: lumivy doctor [--wasm]".into()),
+        },
+        "check" => {
+            let wasm = args.iter().any(|s| s == "--wasm");
+            let project: Vec<_> = args[1..]
+                .iter()
+                .filter(|s| *s != "--wasm")
+                .cloned()
+                .collect();
+            let build = parse_build_opts(&project, false)?.0;
+            if build.release || build.no_opt || build.out_dir.is_some() {
+                return Err("check accepts --example or --manifest-path, --wasm and --json".into());
+            }
+            Ok(Cmd::Check { build, wasm })
+        }
+        "new" => {
+            let mut dir: Option<PathBuf> = None;
+            let mut lumivy_path: Option<PathBuf> = None;
+            let mut template = String::from("counter");
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--template" => {
+                        i += 1;
+                        template = value(args, i)?.to_string();
+                    }
+                    "--lumivy-path" => {
+                        i += 1;
+                        let v = value(args, i)?;
+                        lumivy_path = Some(PathBuf::from(v));
+                    }
+                    s if s.starts_with('-') => {
+                        return Err(format!("unknown flag for `new`: {s}"));
+                    }
+                    s => {
+                        if dir.is_some() {
+                            return Err(format!("unexpected extra argument: {s}"));
+                        }
+                        dir = Some(PathBuf::from(s));
+                    }
+                }
+                i += 1;
+            }
+            let dir = dir.ok_or_else(|| "usage: lumivy new <dir>".to_string())?;
+            Ok(Cmd::New {
+                dir,
+                lumivy_path,
+                template,
+            })
+        }
+        "build" => Ok(Cmd::Build(parse_build_opts(&args[1..], false)?.0)),
+        "dev" => {
+            let (build, port) = parse_build_opts(&args[1..], true)?;
+            Ok(Cmd::Dev { build, port })
+        }
+        other => Err(format!("unknown command `{other}` (try --help)")),
+    }
+}
+
+fn parse_build_opts(args: &[String], allow_port: bool) -> Result<(BuildOpts, u16), String> {
+    let mut opts = BuildOpts {
+        example: None,
+        manifest_path: None,
+        out_dir: None,
+        release: false,
+        no_opt: false,
+    };
+    let mut port = 8080u16;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--example" => {
+                i += 1;
+                let v = value(args, i)?;
+                if !matches!(
+                    Path::new(v).components().collect::<Vec<_>>().as_slice(),
+                    [Component::Normal(_)]
+                ) {
+                    return Err("--example requires a single directory name under examples/".into());
+                }
+                opts.example = Some(v.to_owned());
+            }
+            "--manifest-path" => {
+                i += 1;
+                let v = value(args, i)?;
+                opts.manifest_path = Some(PathBuf::from(v));
+            }
+            "--out-dir" => {
+                i += 1;
+                let v = value(args, i)?;
+                opts.out_dir = Some(PathBuf::from(v));
+            }
+            "--release" => opts.release = true,
+            "--no-opt" => opts.no_opt = true,
+            "--port" if allow_port => {
+                i += 1;
+                let v = value(args, i)?;
+                port = v
+                    .parse::<u16>()
+                    .map_err(|_| format!("invalid port `{v}`"))?;
+            }
+            other => return Err(format!("unknown option `{other}`")),
+        }
+        i += 1;
+    }
+    if opts.example.is_some() && opts.manifest_path.is_some() {
+        return Err("choose either --example or --manifest-path".into());
+    }
+    Ok((opts, port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(slice: &[&str]) -> Vec<String> {
+        slice.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn parses_cli_commands() {
+        assert_eq!(parse_args(&[]).unwrap(), Cmd::Help);
+        assert_eq!(parse_args(&s(&["--version"])).unwrap(), Cmd::Version);
+        assert_eq!(
+            parse_args(&s(&["new", "my-app"])).unwrap(),
+            Cmd::New {
+                dir: PathBuf::from("my-app"),
+                lumivy_path: None,
+                template: "counter".into(),
+            }
+        );
+        assert_eq!(
+            parse_args(&s(&["build", "--example", "demo", "--release", "--no-opt"])).unwrap(),
+            Cmd::Build(BuildOpts {
+                example: Some("demo".into()),
+                manifest_path: None,
+                out_dir: None,
+                release: true,
+                no_opt: true,
+            })
+        );
+        assert_eq!(
+            parse_args(&s(&["dev", "--example", "todo-app", "--port", "9090"])).unwrap(),
+            Cmd::Dev {
+                build: BuildOpts {
+                    example: Some("todo-app".into()),
+                    manifest_path: None,
+                    out_dir: None,
+                    release: false,
+                    no_opt: false,
+                },
+                port: 9090,
+            }
+        );
+        assert!(parse_args(&s(&["unknown"])).is_err());
+    }
+}

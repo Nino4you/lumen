@@ -1,0 +1,434 @@
+use crate::args::BuildOpts;
+use crate::dev::inject_live_reload;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub(crate) fn resolve_manifest(opts: &BuildOpts) -> Result<PathBuf, String> {
+    if let Some(m) = &opts.manifest_path {
+        if m.is_file() {
+            return Ok(m.clone());
+        }
+        return Err(format!("manifest not found: {}", m.display()));
+    }
+    if let Some(ex) = &opts.example {
+        let p = PathBuf::from("examples").join(ex).join("Cargo.toml");
+        if p.exists() {
+            return Ok(p);
+        }
+        return Err(format!("example manifest not found: {}", p.display()));
+    }
+    let local = PathBuf::from("Cargo.toml");
+    let todo = PathBuf::from("examples")
+        .join("todo-app")
+        .join("Cargo.toml");
+    if todo.exists() && local.exists() {
+        let text = fs::read_to_string(&local).unwrap_or_default();
+        if text.contains("[workspace]") && !text.contains("[package]") {
+            return Ok(todo);
+        }
+    }
+    if local.is_file() {
+        Ok(local)
+    } else {
+        Err("no Cargo.toml found in current directory".to_string())
+    }
+}
+
+pub(crate) fn parse_pkg_name(cargo_toml: &str) -> Option<String> {
+    parse_name_in(cargo_toml, "[package]")
+}
+
+fn parse_name_in(cargo_toml: &str, section: &str) -> Option<String> {
+    let mut in_package = false;
+    for raw in cargo_toml.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            in_package = line == section;
+            continue;
+        }
+        if in_package {
+            if let Some(rest) = line.strip_prefix("name") {
+                let rest = rest.trim_start();
+                if let Some(val) = rest.strip_prefix('=') {
+                    let val = val.split('#').next()?.trim().trim_matches(['"', '\'']);
+                    return Some(val.replace('-', "_"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_json_str(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\":\"");
+    let start = json.find(&needle)? + needle.len();
+    let mut chars = json[start..].chars();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => out.push(match chars.next()? {
+                c @ ('\\' | '"' | '/') => c,
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                'u' => {
+                    let mut code = 0;
+                    for _ in 0..4 {
+                        code = code * 16 + chars.next()?.to_digit(16)?;
+                    }
+                    char::from_u32(code)?
+                }
+                _ => return None,
+            }),
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn resolve_target_and_pkg(manifest: &Path) -> Result<(PathBuf, String), String> {
+    let cargo_txt =
+        fs::read_to_string(manifest).map_err(|e| format!("read {}: {e}", manifest.display()))?;
+    let pkg = parse_name_in(&cargo_txt, "[lib]")
+        .or_else(|| parse_pkg_name(&cargo_txt))
+        .ok_or_else(|| format!("missing [package] name in {}", manifest.display()))?;
+
+    let out = Command::new("cargo")
+        .args([
+            "metadata",
+            "--manifest-path",
+            &manifest.to_string_lossy(),
+            "--no-deps",
+            "--format-version",
+            "1",
+        ])
+        .output()
+        .map_err(|e| format!("failed to run cargo metadata: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    let json = String::from_utf8_lossy(&out.stdout);
+    let target = extract_json_str(&json, "target_directory")
+        .ok_or_else(|| "cargo metadata missing target_directory".to_string())?;
+    Ok((PathBuf::from(target), pkg))
+}
+
+fn has_wasm_release_profile(manifest: &Path) -> bool {
+    let mut dir = manifest.parent();
+    while let Some(d) = dir {
+        let root_toml = d.join("Cargo.toml");
+        if let Ok(txt) = fs::read_to_string(&root_toml) {
+            if txt.contains("[profile.wasm-release]") {
+                return true;
+            }
+            if txt.contains("[workspace]") {
+                return false;
+            }
+        }
+        dir = d.parent();
+    }
+    false
+}
+
+fn command_exists(name: &str) -> bool {
+    Command::new(name)
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+pub(crate) struct Bundle {
+    pub(crate) dir: PathBuf,
+    pub(crate) wasm: PathBuf,
+    pub(crate) js: PathBuf,
+}
+
+pub(crate) fn build_once(
+    opts: &BuildOpts,
+    manifest: &Path,
+    live_reload: bool,
+) -> Result<Bundle, String> {
+    let (target_dir, pkg_name) = resolve_target_and_pkg(manifest)?;
+    let app_dir = manifest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let dist_dir = opts
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| target_dir.join(format!("dist-{pkg_name}")));
+
+    let mut cmd = Command::new("cargo");
+    cmd.args([
+        "build",
+        "--lib",
+        "--manifest-path",
+        &manifest.to_string_lossy(),
+        "--target",
+        "wasm32-unknown-unknown",
+    ]);
+
+    let profile_dir = if opts.release {
+        if has_wasm_release_profile(manifest) {
+            cmd.args(["--profile", "wasm-release"]);
+            "wasm-release"
+        } else {
+            cmd.arg("--release");
+            "release"
+        }
+    } else {
+        "debug"
+    };
+
+    eprintln!(
+        "[lumivy] building {} ({profile_dir})...",
+        manifest.display()
+    );
+    let status = cmd
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("failed to run cargo build: {e}"))?;
+    if !status.success() {
+        return Err("cargo build failed".to_string());
+    }
+
+    let wasm_in = target_dir
+        .join("wasm32-unknown-unknown")
+        .join(profile_dir)
+        .join(format!("{pkg_name}.wasm"));
+    if !wasm_in.exists() {
+        return Err(format!("missing wasm artifact: {}", wasm_in.display()));
+    }
+
+    fs::create_dir_all(&dist_dir).map_err(|e| format!("create dist dir: {e}"))?;
+    let resolved = dist_dir
+        .canonicalize()
+        .map_err(|e| format!("resolve output directory: {e}"))?;
+    let source = app_dir
+        .canonicalize()
+        .map_err(|e| format!("resolve app directory: {e}"))?;
+    if source.starts_with(&resolved) || resolved.starts_with(source.join("public")) {
+        return Err(
+            "choose a separate --out-dir outside public/ and distinct from the project root".into(),
+        );
+    }
+    let mut bindgen = Command::new("wasm-bindgen");
+    if opts.release {
+        bindgen.args(["--remove-name-section", "--remove-producers-section"]);
+    }
+    let wb_status = bindgen
+        .args(["--target", "web", "--no-typescript", "--out-dir"])
+        .arg(&dist_dir)
+        .arg(&wasm_in)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("failed to run wasm-bindgen (see `lumivy doctor --wasm`): {e}"))?;
+    if !wb_status.success() {
+        return Err("wasm-bindgen failed".to_string());
+    }
+
+    let bg_wasm = dist_dir.join(format!("{pkg_name}_bg.wasm"));
+    if opts.release && bg_wasm.exists() && !opts.no_opt {
+        let before = fs::metadata(&bg_wasm).map(|m| m.len()).unwrap_or(0);
+        if command_exists("wasm-opt") {
+            let opt_status = Command::new("wasm-opt")
+                .args([
+                    "-Oz",
+                    "--enable-bulk-memory",
+                    &bg_wasm.to_string_lossy(),
+                    "-o",
+                    &bg_wasm.to_string_lossy(),
+                ])
+                .stdout(std::process::Stdio::null())
+                .status();
+            if let Ok(s) = opt_status {
+                if s.success() {
+                    let after = fs::metadata(&bg_wasm).map(|m| m.len()).unwrap_or(before);
+                    let pct = if before > 0 && after <= before {
+                        ((before - after) as f64 / before as f64) * 100.0
+                    } else {
+                        0.0
+                    };
+                    eprintln!("[lumivy] wasm-opt -Oz: {before} -> {after} bytes ({pct:.1}% saved)");
+                }
+            }
+        } else {
+            eprintln!(
+                "[lumivy] tip: install wasm-opt (binaryen) for smaller --release bundles, or pass --no-opt"
+            );
+        }
+    }
+
+    if let Ok(meta) = fs::metadata(&bg_wasm) {
+        eprintln!(
+            "[lumivy] bundle: {} ({} bytes)",
+            bg_wasm.display(),
+            meta.len()
+        );
+    }
+
+    let index_src = app_dir.join("index.html");
+    if index_src.exists() {
+        let html = fs::read_to_string(&index_src).map_err(|e| format!("read index.html: {e}"))?;
+        let final_html = if live_reload {
+            inject_live_reload(&html)
+        } else {
+            html
+        };
+        fs::write(dist_dir.join("index.html"), final_html)
+            .map_err(|e| format!("write dist index.html: {e}"))?;
+    }
+    let copied = copy_static_assets(app_dir, &dist_dir)?;
+    if copied > 0 {
+        eprintln!("[lumivy] copied {copied} static asset(s)");
+    }
+
+    Ok(Bundle {
+        js: dist_dir.join(format!("{pkg_name}.js")),
+        wasm: bg_wasm,
+        dir: dist_dir,
+    })
+}
+
+/// Extensions of files next to `index.html` that `build` copies to dist
+/// (stylesheets, images, fonts, manifests).
+const ASSET_EXTS: &[&str] = &[
+    "css",
+    "svg",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "avif",
+    "ico",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "webmanifest",
+    "txt",
+    "xml",
+];
+
+pub(crate) fn is_asset(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ASSET_EXTS.iter().any(|a| a.eq_ignore_ascii_case(e)))
+}
+
+/// Copies static assets into `dist`: every file in `public/` (keeping its
+/// folders) and asset files next to `index.html`, e.g. `style.css`.
+/// Returns how many files were copied.
+fn copy_static_assets(app_dir: &Path, dist_dir: &Path) -> Result<usize, String> {
+    let mut copied = 0;
+    if let Ok(entries) = fs::read_dir(app_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if entry.file_type().is_ok_and(|ty| ty.is_file()) && is_asset(&p) {
+                fs::copy(&p, dist_dir.join(entry.file_name()))
+                    .map_err(|e| format!("copy {}: {e}", p.display()))?;
+                copied += 1;
+            }
+        }
+    }
+    let public = app_dir.join("public");
+    if public.is_symlink() {
+        return Ok(copied);
+    }
+    let mut stack = vec![public.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let ty = entry
+                .file_type()
+                .map_err(|e| format!("read {}: {e}", p.display()))?;
+            let rel = p.strip_prefix(&public).unwrap_or(&p);
+            if ty.is_dir() {
+                fs::create_dir_all(dist_dir.join(rel))
+                    .map_err(|e| format!("create {}: {e}", rel.display()))?;
+                stack.push(p);
+            } else if ty.is_file() {
+                fs::copy(&p, dist_dir.join(rel))
+                    .map_err(|e| format!("copy {}: {e}", p.display()))?;
+                copied += 1;
+            }
+        }
+    }
+    Ok(copied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+
+    #[test]
+    fn parses_cargo_toml_and_metadata_json() {
+        let toml = "[package]\nname = \"lumivy-todo-app\"\nversion = \"0.1.0\"\n";
+        assert_eq!(parse_pkg_name(toml).as_deref(), Some("lumivy_todo_app"));
+
+        let json = r#"{"packages":[],"target_directory":"C:\\Dev\\lumivy\\target","version":1}"#;
+        assert_eq!(
+            extract_json_str(json, "target_directory").as_deref(),
+            Some(r"C:\Dev\lumivy\target")
+        );
+    }
+
+    #[test]
+    fn copies_assets_next_to_index_and_public_dir() {
+        let base = env::temp_dir().join(format!("lumivy_cli_assets_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let app = base.join("app");
+        let dist = base.join("dist");
+        fs::create_dir_all(app.join("public/fonts")).unwrap();
+        fs::create_dir_all(&dist).unwrap();
+        fs::write(app.join("style.css"), "body{}").unwrap();
+        fs::write(app.join("logo.SVG"), "<svg/>").unwrap();
+        fs::write(app.join("Cargo.toml"), "[package]").unwrap();
+        fs::write(app.join("notes.md"), "x").unwrap();
+        fs::write(app.join("public/robots.txt"), "User-agent: *").unwrap();
+        fs::write(app.join("public/fonts/a.woff2"), "x").unwrap();
+        fs::write(app.join("public/data.bin"), "x").unwrap();
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(app.join("public"), app.join("public/loop")).unwrap();
+        assert_eq!(copy_static_assets(&app, &dist).unwrap(), 5);
+        assert_eq!(
+            fs::read_to_string(dist.join("style.css")).unwrap(),
+            "body{}"
+        );
+        assert!(dist.join("logo.SVG").exists());
+        assert!(dist.join("robots.txt").exists());
+        assert!(dist.join("fonts/a.woff2").exists());
+        assert!(dist.join("data.bin").exists(), "public/ is copied as is");
+        assert!(!dist.join("Cargo.toml").exists());
+        assert!(!dist.join("notes.md").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn standalone_workspace_stops_wasm_release_lookup() {
+        let base = env::temp_dir().join(format!("lumivy_cli_ws_{}", std::process::id()));
+        let child = base.join("examples").join("sub");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&child).unwrap();
+        fs::write(
+            base.join("Cargo.toml"),
+            "[workspace]\n[profile.wasm-release]\nopt-level = \"z\"\n",
+        )
+        .unwrap();
+        let child_manifest = child.join("Cargo.toml");
+        fs::write(&child_manifest, "[package]\nname = \"sub\"\n[workspace]\n").unwrap();
+        assert!(!has_wasm_release_profile(&child_manifest));
+        let _ = fs::remove_dir_all(&base);
+    }
+}

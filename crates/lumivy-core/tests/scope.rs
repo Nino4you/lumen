@@ -227,3 +227,25 @@ fn with_ssr_scope_reclaims_signals_and_effects() {
     }
     assert_eq!(drops.get(), 500);
 }
+
+#[test]
+fn on_change_in_skips_initial_run_and_disposes_with_scope() {
+    let s = signal(10u32);
+    let scope = Scope::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen_a = seen.clone();
+    let seen_b = seen.clone();
+
+    let _e1 = s.on_change_in(scope, move || seen_a.borrow_mut().push(s.get_untracked()));
+    let _e2 = s.on_change_in(scope, move || {
+        seen_b.borrow_mut().push(s.get_untracked() * 10);
+    });
+    assert!(seen.borrow().is_empty());
+
+    s.set(20);
+    assert_eq!(*seen.borrow(), vec![20, 200]);
+
+    scope.dispose();
+    s.set(30);
+    assert_eq!(*seen.borrow(), vec![20, 200]);
+}

@@ -79,9 +79,11 @@ names, see [migrating from Lumen](docs/agents.md#migrating-from-lumen).
   effects run, so an effect never observes a half-updated diamond of
   dependencies. `batch()` coalesces bursts into one run per effect.
 - **Measured, not promised.** A `set()` that reaches one effect costs
-  roughly **8.4 ns** (`~4.0 ns/set` batched), SSR over 100 dynamic nodes
-  uses **1 allocation**, and router misses do **0 allocations** (release
-  builds). Both benchmark suites ship with the repo:
+  roughly **6.1 ns** (`~2.9 ns/set` batched), SSR over 100 dynamic nodes
+  takes **~2.3 µs** with **1 allocation**, and router misses take
+  **~10–12 ns** with **0 allocations** (release builds; see
+  [performance budget](docs/perf-budget.md) for Chromium DOM numbers). Both
+  benchmark suites ship with the repo:
   `cargo run -p lumivy-core --example bench_signals --release` and
   `cargo run -p lumivy --example bench_all --release`.
 - **Design-agnostic.** No built-in design system or CSS opinionation is

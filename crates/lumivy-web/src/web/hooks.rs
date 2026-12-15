@@ -1,0 +1,183 @@
+//! Lazy per-feature renderer hooks for `wasm32`.
+//!
+//! Constructors in the `lumivy` facade (and `lumivy::view!`) enable only the
+//! DOM renderer features an app actually constructs. Under LTO, any hook whose
+//! enabler is never called stays provably `None` and LLVM dead-code-eliminates
+//! the entire subsystem (e.g. `KeyedList` + `<template>` compiler, `Show`,
+//! `Portal`, rich bindings, direct DOM listeners, `WebEvent`).
+//!
+//! Calling `lumivy_web::{mount, hydrate, mount_app, hydrate_app}` directly
+//! invokes [`install_all`] so standalone `lumivy-web` users always get the full
+//! renderer without needing facade wrappers.
+
+use super::bindings::{wire_direct_events_impl, wire_rich_bindings_impl};
+use super::bridge::{self, ArenaRef};
+use super::delegated::dispatch_direct_impl;
+use super::event::with_dom_event;
+use super::WebDom;
+use crate::backend::DomBackend;
+use crate::reconcile::{mount_dynamic_view, mount_keyed_list, mount_show};
+use lumivy_core::Scope;
+use lumivy_view::{DynamicView, Element, KeyedListView, ShowView, View};
+use std::cell::Cell;
+
+type KeyedMountFn = fn(&WebDom, &KeyedListView, Scope) -> Vec<ArenaRef>;
+type ShowMountFn = fn(&WebDom, &ShowView, Scope) -> Vec<ArenaRef>;
+type DynMountFn = fn(&WebDom, &DynamicView, Scope) -> Vec<ArenaRef>;
+type PortalMountFn = fn(&WebDom, &str, &View, Scope);
+type RichBindFn = fn(&WebDom, &ArenaRef, &Element, Scope, bool);
+type DirectEvFn = fn(&ArenaRef, &Element, Scope);
+type DirectDispatchFn = fn(u32);
+type CurrentEvWrapFn = fn(bool, &dyn Fn());
+
+lumivy_core::__local_storage! {
+    static KEYED_MOUNT: Cell<Option<KeyedMountFn>> = const { Cell::new(None) };
+}
+lumivy_core::__local_storage! {
+    static SHOW_MOUNT: Cell<Option<ShowMountFn>> = const { Cell::new(None) };
+}
+lumivy_core::__local_storage! {
+    static DYN_MOUNT: Cell<Option<DynMountFn>> = const { Cell::new(None) };
+}
+lumivy_core::__local_storage! {
+    static PORTAL_MOUNT: Cell<Option<PortalMountFn>> = const { Cell::new(None) };
+}
+lumivy_core::__local_storage! {
+    static RICH_BIND: Cell<Option<RichBindFn>> = const { Cell::new(None) };
+}
+lumivy_core::__local_storage! {
+    static DIRECT_EV: Cell<Option<DirectEvFn>> = const { Cell::new(None) };
+}
+lumivy_core::__local_storage! {
+    static DIRECT_DISPATCH: Cell<Option<DirectDispatchFn>> = const { Cell::new(None) };
+}
+lumivy_core::__local_storage! {
+    static CURRENT_EV_WRAP: Cell<Option<CurrentEvWrapFn>> = const { Cell::new(None) };
+}
+
+fn run_with_current_event(is_spa_link: bool, handler: &dyn Fn()) {
+    with_dom_event(|| {
+        if is_spa_link {
+            bridge::ev_prevent_default();
+        }
+        handler();
+    });
+}
+
+fn mount_portal_impl(backend: &WebDom, target: &str, child: &View, scope: Scope) {
+    backend.mount_portal(target, child, scope);
+}
+
+#[inline]
+pub fn enable_keyed_list() {
+    KEYED_MOUNT.with(|c| c.set(Some(mount_keyed_list::<WebDom>)));
+}
+
+#[inline]
+pub fn enable_show() {
+    SHOW_MOUNT.with(|c| c.set(Some(mount_show::<WebDom>)));
+}
+
+#[inline]
+pub fn enable_dyn_view() {
+    DYN_MOUNT.with(|c| c.set(Some(mount_dynamic_view::<WebDom>)));
+}
+
+#[inline]
+pub fn enable_portal() {
+    PORTAL_MOUNT.with(|c| c.set(Some(mount_portal_impl)));
+}
+
+#[inline]
+pub fn enable_rich_bindings() {
+    RICH_BIND.with(|c| c.set(Some(wire_rich_bindings_impl)));
+}
+
+#[inline]
+pub fn enable_direct_events() {
+    DIRECT_EV.with(|c| c.set(Some(wire_direct_events_impl)));
+    DIRECT_DISPATCH.with(|c| c.set(Some(dispatch_direct_impl)));
+    CURRENT_EV_WRAP.with(|c| c.set(Some(run_with_current_event)));
+}
+
+#[inline]
+pub fn enable_current_event() {
+    CURRENT_EV_WRAP.with(|c| c.set(Some(run_with_current_event)));
+}
+
+pub(crate) fn install_all() {
+    enable_keyed_list();
+    enable_show();
+    enable_dyn_view();
+    enable_portal();
+    enable_rich_bindings();
+    enable_direct_events();
+}
+
+#[inline]
+pub(super) fn call_keyed_list(backend: &WebDom, kl: &KeyedListView, scope: Scope) -> Vec<ArenaRef> {
+    match KEYED_MOUNT.with(Cell::get) {
+        Some(f) => f(backend, kl, scope),
+        None => Vec::new(),
+    }
+}
+
+#[inline]
+pub(super) fn call_show(backend: &WebDom, sv: &ShowView, scope: Scope) -> Vec<ArenaRef> {
+    match SHOW_MOUNT.with(Cell::get) {
+        Some(f) => f(backend, sv, scope),
+        None => Vec::new(),
+    }
+}
+
+#[inline]
+pub(super) fn call_dyn_view(backend: &WebDom, dv: &DynamicView, scope: Scope) -> Vec<ArenaRef> {
+    match DYN_MOUNT.with(Cell::get) {
+        Some(f) => f(backend, dv, scope),
+        None => Vec::new(),
+    }
+}
+
+#[inline]
+pub(super) fn call_portal(backend: &WebDom, target: &str, child: &View, scope: Scope) {
+    if let Some(f) = PORTAL_MOUNT.with(Cell::get) {
+        f(backend, target, child, scope);
+    }
+}
+
+#[inline]
+pub(super) fn call_rich_bindings(
+    backend: &WebDom,
+    el: &ArenaRef,
+    e: &Element,
+    scope: Scope,
+    set_static_attrs: bool,
+) {
+    if let Some(f) = RICH_BIND.with(Cell::get) {
+        f(backend, el, e, scope, set_static_attrs);
+    }
+}
+
+#[inline]
+pub(super) fn call_direct_events(el: &ArenaRef, e: &Element, scope: Scope) {
+    if let Some(f) = DIRECT_EV.with(Cell::get) {
+        f(el, e, scope);
+    }
+}
+
+#[inline]
+pub(super) fn call_direct_dispatch(id: u32) {
+    if let Some(f) = DIRECT_DISPATCH.with(Cell::get) {
+        f(id);
+    }
+}
+
+#[inline]
+pub(super) fn current_event_wrap() -> Option<CurrentEvWrapFn> {
+    CURRENT_EV_WRAP.with(Cell::get)
+}
+
+#[inline]
+pub(super) fn has_rich_bindings() -> bool {
+    RICH_BIND.with(Cell::get).is_some()
+}

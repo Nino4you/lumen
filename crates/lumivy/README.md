@@ -14,6 +14,18 @@ binds one effect per text/attribute node, so an update rewrites only the
 nodes that read the changed signal. The same view tree renders on the
 server (SSR string rendering) and in the browser (WASM).
 
+## Features
+
+- `wasm-alloc` (default): compact allocator for single-threaded wasm32.
+- `web-sys` (default): `mount`/`hydrate` on a `web_sys::Element`,
+  `node_ref_element` and `Event::raw`. `mount_app` and `hydrate_app` do not
+  need it. Without it the bundle links neither `web-sys` nor `js-sys`
+  (about 1.5 KB smaller gzip):
+
+```toml
+lumivy = { version = "0.1", default-features = false, features = ["wasm-alloc"] }
+```
+
 ## Testing and agent tools
 
 On native targets, `lumivy::testing` invokes event handlers by id.

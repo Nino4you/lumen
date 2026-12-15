@@ -82,7 +82,6 @@ dependencies = [
  "lumivy-core",
  "lumivy-view",
  "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use super::parse_pkg_name;
+use crate::bundle::parse_pkg_name;
 
 fn dependency(path: Option<&Path>) -> Result<String, String> {
     let local = Path::new("crates/lumivy");
