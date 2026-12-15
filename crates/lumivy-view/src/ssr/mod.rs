@@ -11,29 +11,13 @@ use buf::{estimate_capacity, HtmlSink, SsrBuf, SSR_STACK_CAP};
 use escape::is_void_tag;
 use lumivy_core::untrack;
 use std::cell::RefCell;
-use std::future::Future;
 use std::mem::MaybeUninit;
-use std::pin::Pin;
 
-pub(crate) type PendingFuture = (usize, Pin<Box<dyn Future<Output = View>>>);
+pub(crate) type PendingFuture = crate::stream::Pending;
 
 #[derive(Default)]
 pub(crate) struct StreamCtx {
     pub(crate) pending: Vec<PendingFuture>,
-}
-
-fn push_usize_sink<S: HtmlSink>(out: &mut S, mut n: usize) {
-    let mut buf = [0u8; 20];
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
 }
 
 #[inline]
@@ -439,20 +423,21 @@ fn render_into_sink_with<S: HtmlSink>(view: &View, out: &mut S, ctx: &mut Option
         }
         View::AsyncSuspense(s) => {
             let streaming = ctx.is_some();
+            let label = if streaming { s.label() } else { String::new() };
             if streaming {
                 out.push_str("<!--lumivy:b:");
-                push_usize_sink(out, s.id());
+                out.push_str(&label);
                 out.push_str("-->");
             }
             let fallback = s.fallback();
             render_into_sink_with(&fallback, out, ctx);
             if streaming {
                 out.push_str("<!--/lumivy:b:");
-                push_usize_sink(out, s.id());
+                out.push_str(&label);
                 out.push_str("-->");
-                if let Some((id, future)) = s.take_future() {
+                if let Some(p) = s.take_pending() {
                     if let Some(ctx) = ctx.as_mut() {
-                        ctx.pending.push((id, future));
+                        ctx.pending.push(p);
                     }
                 }
             }

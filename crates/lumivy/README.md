@@ -8,6 +8,8 @@ and access to the underlying crates.
 - `lumivy_view` — `view!`, `View`, `el`, `text`, `show`, `for_each`, `keyed_list`, `error_boundary`, `portal`, `NodeRef`, `render_to_string` / `render_to_writer`
 - `lumivy_web` — `mount_app` and `hydrate_app` on WASM, `mount`, `hydrate`, `Mount`
 - `lumivy_router` as `lumivy::router` and `lumivy_i18n` as `lumivy::i18n`
+- `suspense_stream`, `spawn_local`, `fetch_text` and `Transfer` for async data that streams and hydrates
+- `lumivy::server` (`server_fn!`), `lumivy::form` (headless validation) and `hot_signal`
 
 Lumivy uses fine-grained signals instead of a virtual DOM: the renderer
 binds one effect per text/attribute node, so an update rewrites only the

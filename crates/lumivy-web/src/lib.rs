@@ -8,6 +8,8 @@
 //! [`lumivy_view::render_to_string`] so the same code path is testable without a browser.
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod async_region;
+#[cfg(any(target_arch = "wasm32", test))]
 mod backend;
 #[cfg(any(target_arch = "wasm32", test))]
 mod hydrate;
@@ -179,6 +181,49 @@ pub fn hydrate_app(id: &str, build: impl FnOnce() -> View) -> Result<Mount, Stri
 #[doc(hidden)]
 pub fn __hydrate_app_lazy(id: &str, build: impl FnOnce() -> View) -> Result<Mount, String> {
     web::attach_app::<true>(id, build)
+}
+
+/// Spawn a `!Send` future. In the browser it runs on the microtask queue;
+/// on native targets call [`lumivy_core::task::run_until_stalled`] to drive it.
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_local(
+    fut: impl std::future::Future<Output = ()> + 'static,
+) -> lumivy_core::TaskHandle {
+    web::stream::spawn_local(fut)
+}
+
+/// Native fallback for [`spawn_local`]: queues on the thread's executor.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_local(
+    fut: impl std::future::Future<Output = ()> + 'static,
+) -> lumivy_core::TaskHandle {
+    lumivy_core::spawn_local(fut)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use web::fetch::{fetch_text, FetchResponse};
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use web::hot as __hot;
+
+/// A finished HTTP response.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+/// Native fallback for the browser `fetch`: always an error.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_text(
+    _method: &str,
+    url: &str,
+    _body: Option<String>,
+    _content_type: &str,
+) -> impl std::future::Future<Output = Result<FetchResponse, String>> {
+    let err = format!("fetch_text({url}) is only available in the browser");
+    async move { Err(err) }
 }
 
 /// Read serialized SSR transfer data embedded by [`lumivy_core::SsrData::to_script_tag`].

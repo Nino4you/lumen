@@ -34,6 +34,17 @@ Skip duplicate initial client fetches after SSR by serializing preloaded payload
 - **Server**: populate `SsrData::new()` (`insert(key, value)`), provide it inside `with_ssr_scope(|| { provide_ssr_data(ssr.clone()); ... })`, and embed `ssr.to_script_tag()` (`<script id="__lumivy_ssr_data__" type="application/json">...</script>` with `<`/`>`/`&` JSON-escaped against `</script>` breakout).
 - **Client**: read with `lumivy::read_ssr_data()`, call `provide_ssr_data(ssr)` in the hydration `Scope`, and create resources via `create_hydrated_resource(key, source, decode, fetcher)` (or `create_resource_with_initial`). The first read consumes the entry and skips `fetcher`, while subsequent `source` changes or `.refetch()` fetch normally.
 
+## Async Work in the Browser
+
+- `lumivy::spawn_local(future)` runs a future on the page's microtask queue
+  and returns a `TaskHandle` (`abort()`, `is_pending()`). Native code uses
+  the same executor from `lumivy::task` (`run_until_stalled`, `block_on`).
+- `lumivy::fetch_text(method, url, body, content_type)` is a small `fetch`
+  wrapper returning `FetchResponse { status, body }`. Server functions use it.
+- `suspense_future` and `suspense_stream` boundaries load in the browser after
+  mount, and streamed regions hydrate in place (see
+  [streaming](streaming.md#hydrating-streamed-content)).
+
 ## DOM Features
 
 - **`NodeRef` + `on:mount`**:
@@ -71,7 +82,12 @@ and producer metadata at the wasm-bindgen step. With `wasm-opt` on `PATH`
 it also runs `wasm-opt -Oz` unless you pass `--no-opt`. See the
 [measured bundle sizes](perf-budget.md).
 
-`lumivy dev` uses Server-Sent Events (`/__lumivy_events` with `/__lumivy_version` polling fallback) for instant browser reload after rebuilds.
+`lumivy dev` uses Server-Sent Events (`/__lumivy_events` with `/__lumivy_version` polling fallback) for instant browser reload after rebuilds. When only CSS files changed, the page keeps running and reloads its stylesheets instead.
+
+State that should survive the reload after a rebuild goes into
+`lumivy::hot_signal("key", init)`. Under `lumivy dev` its value is kept in
+`sessionStorage`; a manual reload, production builds and native code start
+from `init`. Keys must be unique.
 
 `lumivy build` and `lumivy dev` copy static assets into the output folder: files next to `index.html` with an asset extension (`style.css`, images, fonts, `.webmanifest`, `.txt`, `.xml`) and regular files in `public/`, preserving subfolders and skipping symbolic links. Link them as usual, e.g. `<link rel="stylesheet" href="style.css">`; changes to them trigger a live reload.
 

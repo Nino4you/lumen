@@ -1,0 +1,80 @@
+# Migration Guide
+
+Each section lists what you have to change when you upgrade. Releases not
+listed need no changes. See [API stability](stability.md) for what may still
+change before 1.0, and the [changelog](../CHANGELOG.md) for everything new.
+
+## 0.2 to 0.3
+
+Most apps only bump the version. Check these points if you stream SSR or
+write your own client code.
+
+### `suspense_future` runs in the browser
+
+Before 0.3 the browser rendered the fallback of every `suspense_future`
+forever. Now it runs the future after mount or hydration and replaces the
+fallback. If a boundary used a server-only future, gate it with
+`#[cfg(not(target_arch = "wasm32"))]`, or move the work into a
+[server function](server-functions.md) and load it with `suspense_stream`.
+
+### Stream protocol
+
+- Swap calls quote their label: `$lumivySwap("1")` instead of
+  `$lumivySwap(1)`. Labels are strings because `suspense_stream` boundaries
+  use their key (`<!--lumivy:b:names-->`).
+- `$lumivySwap` keeps the `<!--lumivy:b:..-->` markers after the swap so
+  hydration can find the region. Code that looked for missing markers to
+  detect a finished swap should check for the template instead.
+- Chunks of `suspense_stream` carry `data-lumivy-value` with JSON.
+
+Server and browser must run the same version. If you wrote your own swap
+code, compare it with `STREAM_SWAP_JS`.
+
+### Hydrating streamed regions
+
+The 0.2 advice "do not hydrate streamed content" no longer applies. Replace
+`suspense_future` with `suspense_stream` where the data should survive
+hydration:
+
+```rust,ignore
+// 0.2
+suspense_future(async { view_for(load().await) }, fallback)
+// 0.3
+suspense_stream("key", load(), fallback, view_for)
+```
+
+The data type implements `Transfer`; for your own structs add
+`transfer!(MyType { field_a, field_b })`.
+
+### `lumivy dev`
+
+- CSS changes no longer reload the page; the dev server swaps stylesheets.
+- The live-reload snippet sets `window.$lumivyHot`. Production builds do not.
+
+### New API, no changes needed
+
+`suspense_stream`, `spawn_local`, `fetch_text`, `server_fn!`, `form`,
+`hot_signal`, nested `Routes`/`Outlet`/`routes_view`, `Transfer`.
+
+## 0.1 to 0.2
+
+- `lumivy new` projects depend on `lumivy` with
+  `default-features = false, features = ["wasm-alloc"]`. Older projects keep
+  working; switch to drop `web-sys` from the bundle.
+- The Python dev server and `scripts/dev.*` were removed. Use
+  `lumivy dev --example <name> --port <port>`.
+- `aria-*` attributes with `bool` values now render `"true"` / `"false"`
+  instead of being present or absent.
+- `view!` warns when a view expression calls `.get()` directly. Pass the
+  signal or a closure (`{count}` or `{move || count.get()}`) so the value
+  stays reactive.
+
+## Lumen to Lumivy
+
+See [migrating from Lumen](agents.md#migrating-from-lumen).
+
+## Toward 1.0
+
+The planned breaking changes are listed under
+[Before 1.0](stability.md#before-10). Each will land in a minor release with
+a deprecation period and a section here.

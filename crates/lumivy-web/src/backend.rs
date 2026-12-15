@@ -1,6 +1,8 @@
-use lumivy_core::{Scope, Signal};
-use lumivy_view::{DynamicText, Element, Key, View};
+use lumivy_core::{Scope, Signal, TaskHandle};
+use lumivy_view::{AsyncSuspenseView, DynamicText, Element, Key, View};
 use std::cell::RefCell;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 
 const FX_K: u64 = 0x517c_c1b7_2722_0a95;
@@ -216,4 +218,28 @@ pub(crate) trait DomBackend: Clone + 'static {
         cond: Rc<dyn Fn() -> bool>,
         scope: Scope,
     );
+
+    // Async boundaries and streamed chunks
+    /// `true` if both handles point at the same DOM node.
+    fn same_node(&self, a: &Self::Node, b: &Self::Node) -> bool {
+        a == b
+    }
+    /// Data of a comment node; `None` for other nodes.
+    fn comment_data(&self, node: &Self::Node) -> Option<String>;
+    /// Value sent with streamed chunk `label`, once it was swapped in.
+    fn chunk_value(&self, label: &str) -> Option<String>;
+    /// Call `cb` once after streamed chunk `label` is swapped in.
+    fn on_chunk(&self, label: &str, cb: Box<dyn FnOnce()>);
+    fn spawn(&self, fut: Pin<Box<dyn Future<Output = ()>>>) -> TaskHandle {
+        lumivy_core::spawn_local(fut)
+    }
+    fn hydrate_async(
+        &self,
+        s: &AsyncSuspenseView,
+        parent: &Self::Node,
+        cursor: &mut Option<Self::Node>,
+        scope: Scope,
+    ) -> Vec<Self::Node> {
+        crate::async_region::hydrate_async(self, s, parent, cursor, scope)
+    }
 }

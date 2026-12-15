@@ -2,8 +2,11 @@ mod bindings;
 pub(crate) mod bridge;
 mod delegated;
 mod event;
+pub(crate) mod fetch;
 pub mod hooks;
+pub mod hot;
 mod static_tpl;
+pub(crate) mod stream;
 mod template;
 
 use crate::backend::{svg_ns_for, DomBackend, NsGuard, RowEntry};
@@ -12,7 +15,7 @@ use crate::Mount;
 use bindings::wire_element_bindings;
 use bridge::ArenaRef;
 use lumivy_core::{__Buf, __FastCell, Effect, Scope, Signal};
-use lumivy_view::{DynamicText, Element, View};
+use lumivy_view::{AsyncSuspenseView, DynamicText, Element, View};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -167,6 +170,42 @@ impl DomBackend for WebDom {
 
     fn build_view(&self, view: &View, scope: Scope) -> Vec<Self::Node> {
         build_web(view, self, scope)
+    }
+
+    fn same_node(&self, a: &Self::Node, b: &Self::Node) -> bool {
+        a.id() == b.id() || bridge::same_node(a.id(), b.id())
+    }
+
+    fn comment_data(&self, node: &Self::Node) -> Option<String> {
+        bridge::comment_data(node.id())
+    }
+
+    fn chunk_value(&self, label: &str) -> Option<String> {
+        stream::chunk_value(label)
+    }
+
+    fn on_chunk(&self, label: &str, cb: Box<dyn FnOnce()>) {
+        stream::on_chunk(label, cb);
+    }
+
+    fn spawn(
+        &self,
+        fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
+    ) -> lumivy_core::TaskHandle {
+        stream::spawn_local(fut)
+    }
+
+    fn hydrate_async(
+        &self,
+        s: &AsyncSuspenseView,
+        parent: &Self::Node,
+        cursor: &mut Option<Self::Node>,
+        scope: Scope,
+    ) -> Vec<Self::Node> {
+        match hooks::async_hydrate() {
+            Some(f) => f(self, s, parent, cursor, scope),
+            None => hydrate_view(self, &s.fallback(), parent, cursor, scope),
+        }
     }
 
     fn mount_portal(&self, target: &str, child: &View, scope: Scope) {
@@ -442,8 +481,9 @@ fn mount_into(view: &View, backend: &WebDom, parent_id: u32, scope: Scope) {
             static_tpl::mount_into_parent(tpl, backend, parent_id, scope);
         }
         View::AsyncSuspense(s) => {
-            let fallback = s.fallback();
-            mount_into(&fallback, backend, parent_id, scope);
+            for n in build_async(s, backend, scope) {
+                bridge::append_id(parent_id, n.id());
+            }
         }
         View::Element(e) => {
             mount_element_impl(e, backend, parent_id, scope);
@@ -507,6 +547,13 @@ fn build_web_element(e: &Element, backend: &WebDom, scope: Scope) -> ArenaRef {
     el
 }
 
+fn build_async(s: &AsyncSuspenseView, backend: &WebDom, scope: Scope) -> Vec<ArenaRef> {
+    match hooks::async_mount() {
+        Some(f) => f(backend, s, scope),
+        None => build_web(&s.fallback(), backend, scope),
+    }
+}
+
 fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<ArenaRef> {
     match view {
         View::Empty => vec![],
@@ -548,7 +595,7 @@ fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<ArenaRef> {
             nodes
         }
         View::Template(tpl) => static_tpl::build_detached(tpl, backend, scope),
-        View::AsyncSuspense(s) => build_web(&s.fallback(), backend, scope),
+        View::AsyncSuspense(s) => build_async(s, backend, scope),
         View::Element(e) => vec![build_web_element(e, backend, scope)],
     }
 }

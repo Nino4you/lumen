@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 workspace = true
 
 [dependencies]
-lumivy = { path = "../../crates/lumivy", version = "0.2.1", default-features = false, features = ["wasm-alloc"] }
+lumivy = { path = "../../crates/lumivy", version = "0.3.0", default-features = false, features = ["wasm-alloc"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"

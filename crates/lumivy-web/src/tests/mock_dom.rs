@@ -31,6 +31,8 @@ pub(super) struct MockDomState {
     pub(super) portals: HashMap<String, usize>,
     pub(super) mount_events: Rc<RefCell<Vec<&'static str>>>,
     pub(super) svg_elements: Vec<usize>,
+    pub(super) chunk_values: HashMap<String, String>,
+    pub(super) chunk_waiters: HashMap<String, Vec<Box<dyn FnOnce()>>>,
 }
 
 #[derive(Clone)]
@@ -115,6 +117,57 @@ impl MockDom {
             on_click: None,
         });
         MockNode(id)
+    }
+
+    pub(super) fn alloc_comment(&self, data: &str) -> MockNode {
+        let n = self.alloc_text(String::new());
+        let mut st = self.state.borrow_mut();
+        st.nodes[n.0].is_text = false;
+        st.nodes[n.0].tag_or_text = format!("#comment:{data}");
+        n
+    }
+
+    /// Mimic `$lumivySwap`: replace the nodes between the markers of `label`
+    /// under `parent` with `content`, store `value`, notify waiters.
+    pub(super) fn swap_chunk(
+        &self,
+        parent: &MockNode,
+        label: &str,
+        content: Vec<MockNode>,
+        value: Option<&str>,
+    ) {
+        if let Some(v) = value {
+            self.state
+                .borrow_mut()
+                .chunk_values
+                .insert(label.to_string(), v.to_string());
+        }
+        let start = format!("#comment:lumivy:b:{label}");
+        let end = format!("#comment:/lumivy:b:{label}");
+        let ids = self.child_ids(parent);
+        let (Some(a), Some(b)) = (
+            ids.iter()
+                .position(|&i| self.state.borrow().nodes[i].tag_or_text == start),
+            ids.iter()
+                .position(|&i| self.state.borrow().nodes[i].tag_or_text == end),
+        ) else {
+            return;
+        };
+        for &id in &ids[a + 1..b] {
+            self.remove_node(&MockNode(id));
+        }
+        for c in content {
+            self.insert_before_in_parent(parent, &c, Some(&MockNode(ids[b])));
+        }
+        let waiters = self
+            .state
+            .borrow_mut()
+            .chunk_waiters
+            .remove(label)
+            .unwrap_or_default();
+        for w in waiters {
+            w();
+        }
     }
 
     pub(super) fn append_to_root(&self, root: &MockNode, children: Vec<MockNode>) {
@@ -301,6 +354,9 @@ impl MockDom {
         let data = &st.nodes[node.0];
         if data.is_text {
             return data.tag_or_text.clone();
+        }
+        if let Some(c) = data.tag_or_text.strip_prefix("#comment:") {
+            return format!("<!--{c}-->");
         }
         let mut out = String::new();
         if node.0 != 0 {
@@ -675,6 +731,26 @@ impl DomBackend for MockDom {
         });
     }
 
+    fn comment_data(&self, node: &Self::Node) -> Option<String> {
+        self.state.borrow().nodes[node.0]
+            .tag_or_text
+            .strip_prefix("#comment:")
+            .map(str::to_string)
+    }
+
+    fn chunk_value(&self, label: &str) -> Option<String> {
+        self.state.borrow().chunk_values.get(label).cloned()
+    }
+
+    fn on_chunk(&self, label: &str, cb: Box<dyn FnOnce()>) {
+        self.state
+            .borrow_mut()
+            .chunk_waiters
+            .entry(label.to_string())
+            .or_default()
+            .push(cb);
+    }
+
     fn build_view(&self, view: &View, scope: Scope) -> Vec<Self::Node> {
         match view {
             View::Empty => vec![],
@@ -700,7 +776,7 @@ impl DomBackend for MockDom {
             }
             View::Fragment(cs) => cs.iter().flat_map(|c| self.build_view(c, scope)).collect(),
             View::Template(_) => vec![],
-            View::AsyncSuspense(s) => self.build_view(&s.fallback(), scope),
+            View::AsyncSuspense(s) => crate::async_region::mount_async(self, s, scope),
             View::Element(e) => {
                 let node = self.alloc_el(e.tag.clone());
                 let (is_svg, child_svg) = svg_ns_for(&e.tag, self.svg.get());

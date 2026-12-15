@@ -1,0 +1,88 @@
+# API Stability and the Road to 1.0
+
+Lumivy is pre-1.0. This page says which parts are settled, which may still
+change, and what has to happen before 1.0 freezes the API.
+
+## Versioning rules
+
+- Before 1.0 a minor release (`0.x.0`) may break API marked *provisional*
+  below. A patch release (`0.x.y`) never breaks code that compiles.
+- *Stable* API changes only with a deprecation first: the old name stays
+  for at least one minor release with `#[deprecated]` and a hint.
+- Items marked `#[doc(hidden)]` or named `__*` are internals for the macros
+  and the facade. They can change in any release. Do not call them.
+- All crates share one version and are released together. Depend on
+  `lumivy` and let it pick matching crate versions.
+- MSRV is Rust 1.81. Raising it is a minor-release change and is listed in
+  the changelog.
+- Wire formats (stream chunks, `data-lumivy-*` attributes, server function
+  JSON, `Transfer` encoding) follow the crate version. Server and browser
+  must run the same Lumivy version.
+
+## Review per crate
+
+### `lumivy-core` (signals and ownership)
+
+| Status | API |
+| --- | --- |
+| Stable | `signal`, `Signal`, `Computed`, `Effect`, `batch`, `untrack`, `Scope`, `with_ssr_scope`, `provide_context`, `use_context`, `on_cleanup` |
+| Stable | `Resource`, `create_resource`, `create_resource_with_initial` |
+| Provisional | `SsrData` (string values only), `create_hydrated_resource` (separate `decode` function). Both may move to `Transfer`. |
+| Provisional | `task` (`spawn_local`, `TaskHandle`, `run_until_stalled`, `block_on`), `transfer` (`Transfer`, `transfer!`, `JsonReader`) — new in 0.3. |
+
+### `lumivy-view` and `lumivy-macros` (views and SSR)
+
+| Status | API |
+| --- | --- |
+| Stable | `view!` syntax as documented in the [syntax guide](syntax.md), `el`, `ElementBuilder`, `fragment`, `show`, `show_or`, `for_each`, `keyed_list`, `dyn_view`, `portal`, `NodeRef` |
+| Stable | `render_to_string`, `render_to_writer`, `render_app` |
+| Provisional | `suspense`, `suspense_resource`, `error_boundary`, `error_boundary_reactive`, `try_view`: two error-boundary flavors exist and should merge into one before 1.0. |
+| Provisional | `suspense_future`, `suspense_stream`, `render_to_async_writer(_with)`, `StreamOptions`, `AsyncWrite`, `STREAM_SWAP_JS` |
+| Internal | `View` variants. Match on them only in renderers; `View` becomes `#[non_exhaustive]` before 1.0. |
+
+### `lumivy-web` (DOM and hydration)
+
+| Status | API |
+| --- | --- |
+| Stable | `mount_app`, `hydrate_app`, `Mount` (`forget`, drop to dispose), `node_ref_element`, `node_ref_focus`, `read_ssr_data` |
+| Provisional | `mount` / `hydrate` (the facade re-exports lazy variants on `wasm32`), `spawn_local`, `fetch_text`, `FetchResponse` |
+| Internal | `DomBackend`, `__hooks`, `__hot`, the bridge ops |
+
+### `lumivy-router`
+
+| Status | API |
+| --- | --- |
+| Stable | `Router` (`new`, `with_path`, `navigate`, `navigate_browser`, `try_navigate`, `resolve`, guards), `link`, `nav_link`, `router_view`, `Params`, `TypedParams`, `parse_query`, `percent_decode` |
+| Provisional | `Routes`, `Outlet`, `routes_view` — new in 0.3 |
+| Provisional | `Router::current` is a public field; it becomes a read-only accessor. `MemoryHistory::back` does nothing yet. |
+
+### `lumivy` (facade)
+
+| Status | API |
+| --- | --- |
+| Stable | Re-exports of the stable items above, `testing` |
+| Provisional | `form`, `server`, `server_fn!`, `hot_signal` — new in 0.3 |
+
+### `lumivy-i18n`, `lumivy-a11y`, `lumivy-cli`
+
+`I18n`, `Locale` and the a11y state machines (`DialogFocus`, `TabsState`,
+`MenuState`, `Typeahead`, `ComboboxState`) are stable. The CLI's JSON
+output (`check --json`, `guide --json`) is stable; human-readable output is
+not.
+
+## Before 1.0
+
+1. Mark `View` and the other public enums `#[non_exhaustive]`.
+2. Replace `Router::current` with an accessor; implement or remove
+   `MemoryHistory::back`.
+3. Merge the error-boundary flavors into one `error_boundary`.
+4. Move `SsrData` and `create_hydrated_resource` to `Transfer`, so one codec
+   covers SSR data, streaming and server functions.
+5. Settle the async API after real use: `suspense_stream` keys,
+   `spawn_local`, server function errors.
+6. Decide whether the lazy `mount` / `hydrate` variants stay public.
+7. Promote the remaining provisional items or drop them, then release 1.0
+   with no API changes from the last release candidate.
+
+Changes are recorded in the [changelog](../CHANGELOG.md) and explained in
+the [migration guide](migration.md).

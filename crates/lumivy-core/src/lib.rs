@@ -29,8 +29,10 @@ mod runtime;
 mod scope;
 mod signal;
 pub mod ssr_data;
+pub mod task;
 #[cfg(any(target_arch = "wasm32", test))]
 mod thin_vec;
+pub mod transfer;
 
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
@@ -54,6 +56,8 @@ pub use scope::{
 };
 pub use signal::{signal, Signal};
 pub use ssr_data::{provide_ssr_data, use_ssr_data, SsrData, SSR_DATA_SCRIPT_ID};
+pub use task::{spawn_local, TaskHandle};
+pub use transfer::Transfer;
 
 pub(crate) use effect::{dispose_comp_key, spawn_computation_key};
 pub(crate) use runtime::CompKey;
