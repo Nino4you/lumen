@@ -27,8 +27,8 @@ wasm-alloc = []
 web-sys = ["dep:web-sys"]
 
 [dependencies]
-lumivy-core = { path = "../lumivy-core", version = "0.2.0" }
-lumivy-view = { path = "../lumivy-view", version = "0.2.0" }
+lumivy-core = { path = "../lumivy-core", version = "0.2.1" }
+lumivy-view = { path = "../lumivy-view", version = "0.2.1" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", features = ["Window", "Document", "DocumentFragment", "Element", "Node", "Text", "CharacterData", "DomTokenList", "HtmlElement", "CssStyleDeclaration", "HtmlInputElement", "HtmlTextAreaElement", "HtmlSelectElement", "Event", "KeyboardEvent", "HtmlDialogElement", "SvgElement", "MouseEvent", "DragEvent", "DataTransfer"], optional = true }

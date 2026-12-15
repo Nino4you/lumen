@@ -16,7 +16,7 @@ application.
 Enable the optional facade feature to use it through `lumivy`:
 
 ```toml
-lumivy = { version = "0.2.0", features = ["a11y"] }
+lumivy = { version = "0.2.1", features = ["a11y"] }
 ```
 
 ```rust

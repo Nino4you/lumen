@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "lumivy"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "lumivy-core",
  "lumivy-i18n",
@@ -94,22 +94,22 @@ dependencies = [
 
 [[package]]
 name = "lumivy-core"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "lumivy-i18n"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "lumivy-core",
 ]
 
 [[package]]
 name = "lumivy-macros"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "lumivy-router"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "lumivy-core",
  "lumivy-view",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "lumivy-view"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "lumivy-core",
  "lumivy-macros",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "lumivy-web"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "lumivy-core",
  "lumivy-view",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "lumivy-website"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "flate2",
  "js-sys",

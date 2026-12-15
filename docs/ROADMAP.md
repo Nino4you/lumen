@@ -1,6 +1,6 @@
 # Roadmap
 
-## Done for 0.2.1 (unreleased)
+## Completed (0.2.1)
 
 - **Nested async streaming**: boundaries inside a resolved chunk stream their own chunks; `StreamOptions::with_client_swap()` adds the inline `$lumivySwap` helper.
 - **Richer headless primitives**: menu typeahead (`MenuState::handle_char`, `Typeahead`) and an ARIA combobox state machine (`ComboboxState`).

@@ -157,7 +157,7 @@ cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 
 ## Status
 
-Lumivy is at **0.2.0**: the core (`Copy` signals, `Scope`, contexts,
+Lumivy is at **0.2.1**: the core (`Copy` signals, `Scope`, contexts,
 resources, `view!`, compile-time WASM templates, single-alloc SSR, async SSR
 streaming, hydration, routing, i18n, forms, optional a11y primitives)
 is tested and builds for both native and `wasm32-unknown-unknown`. See the
