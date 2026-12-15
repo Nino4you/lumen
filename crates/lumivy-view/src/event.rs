@@ -93,7 +93,7 @@ impl Deref for Event {
     }
 }
 
-thread_local! {
+lumivy_core::__local_storage! {
     static CURRENT: RefCell<Option<Event>> = const { RefCell::new(None) };
 }
 
