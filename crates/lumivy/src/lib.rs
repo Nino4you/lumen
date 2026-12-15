@@ -20,22 +20,185 @@ pub use lumivy_core::{
     Signal, SsrData, SSR_DATA_SCRIPT_ID,
 };
 pub use lumivy_i18n as i18n;
+#[cfg(not(target_arch = "wasm32"))]
 pub use lumivy_router as router;
+#[cfg(target_arch = "wasm32")]
+pub mod router {
+    pub use lumivy_router::*;
+
+    pub fn nav_link(
+        router: &Router,
+        to: &str,
+        active_class: &str,
+        label: impl Into<lumivy_view::View>,
+    ) -> lumivy_view::View {
+        lumivy_web::__hooks::enable_rich_bindings();
+        lumivy_router::nav_link(router, to, active_class, label)
+    }
+
+    pub fn router_view(
+        router: &Router,
+        render: impl Fn(Option<(String, Params)>) -> lumivy_view::View + 'static,
+    ) -> lumivy_view::View {
+        lumivy_web::__hooks::enable_dyn_view();
+        lumivy_router::router_view(router, render)
+    }
+}
+
 pub use lumivy_view::{
-    bound_text, current_event, dyn_computed, dyn_text, dyn_view, each, el, error_boundary,
-    error_boundary_reactive, for_each, fragment, html, interpolate, keyed_list, portal, reactive,
-    render_into_buf, render_to_string, render_to_writer, show, show_or, static_text, suspense,
-    suspense_resource, text, try_view, view, when, AttrOutput, AttrValue, DynamicText, DynamicView,
-    Element, ElementBuilder, Event, EventSource, Key, KeyedListView, NodeRef, ShowView, TextPart,
-    View,
+    bound_text, dyn_computed, dyn_text, each, error_boundary, fragment, html, interpolate,
+    reactive, render_into_buf, render_to_string, render_to_writer, static_text, text, try_view,
+    when, AttrOutput, AttrValue, DynamicText, DynamicView, Element, ElementBuilder, Event,
+    EventSource, Key, KeyedListView, NodeRef, ShowView, TextPart, View,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use lumivy_view::{
+    current_event, dyn_view, el, error_boundary_reactive, for_each, keyed_list, portal, show,
+    show_or, suspense, suspense_resource,
+};
+
+#[doc(hidden)]
+pub use lumivy_view as __view_crate;
+#[doc(hidden)]
+pub use lumivy_view::__view_impl;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use lumivy_web::__hooks as __web_hooks;
+
+/// Declarative HTML-like syntax expanding directly to [`View`] trees.
+#[cfg(target_arch = "wasm32")]
+#[macro_export]
+macro_rules! view {
+    ($($tt:tt)*) => {
+        $crate::__view_impl! { @crate ($crate::__view_crate) @hooks ($crate::__web_hooks) $($tt)* }
+    };
+}
+
+/// Declarative HTML-like syntax expanding directly to [`View`] trees.
+#[cfg(not(target_arch = "wasm32"))]
+#[macro_export]
+macro_rules! view {
+    ($($tt:tt)*) => {
+        $crate::__view_impl! { @crate ($crate::__view_crate) $($tt)* }
+    };
+}
+
+#[cfg(target_arch = "wasm32")]
+mod wasm_facade {
+    use lumivy_core::{Resource, Signal};
+    use lumivy_view::{ElementBuilder, Event, Key, View};
+    use lumivy_web::__hooks;
+
+    #[inline]
+    pub fn current_event() -> Option<Event> {
+        __hooks::enable_current_event();
+        lumivy_view::current_event()
+    }
+
+    #[inline]
+    pub fn el(tag: &str) -> ElementBuilder {
+        __hooks::enable_rich_bindings();
+        __hooks::enable_direct_events();
+        lumivy_view::el(tag)
+    }
+
+    #[inline]
+    pub fn show(cond: impl Fn() -> bool + 'static, render: impl Fn() -> View + 'static) -> View {
+        __hooks::enable_show();
+        lumivy_view::show(cond, render)
+    }
+
+    #[inline]
+    pub fn show_or(
+        cond: impl Fn() -> bool + 'static,
+        when_true: impl Fn() -> View + 'static,
+        when_false: impl Fn() -> View + 'static,
+    ) -> View {
+        __hooks::enable_show();
+        lumivy_view::show_or(cond, when_true, when_false)
+    }
+
+    #[inline]
+    pub fn suspense(
+        is_loading: impl Fn() -> bool + 'static,
+        fallback: impl Fn() -> View + 'static,
+        content: impl Fn() -> View + 'static,
+    ) -> View {
+        __hooks::enable_show();
+        lumivy_view::suspense(is_loading, fallback, content)
+    }
+
+    #[inline]
+    pub fn suspense_resource<T: Clone + 'static, E: Clone + 'static>(
+        res: Resource<T, E>,
+        fallback: impl Fn() -> View + 'static,
+        on_error: impl Fn(E) -> View + 'static,
+        content: impl Fn(T) -> View + 'static,
+    ) -> View {
+        __hooks::enable_dyn_view();
+        lumivy_view::suspense_resource(res, fallback, on_error, content)
+    }
+
+    #[inline]
+    pub fn error_boundary_reactive(
+        render: impl Fn() -> Result<View, String> + 'static,
+        fallback: impl Fn(String) -> View + 'static,
+    ) -> View {
+        __hooks::enable_dyn_view();
+        lumivy_view::error_boundary_reactive(render, fallback)
+    }
+
+    #[inline]
+    pub fn dyn_view(f: impl Fn() -> View + 'static) -> View {
+        __hooks::enable_dyn_view();
+        lumivy_view::dyn_view(f)
+    }
+
+    #[inline]
+    pub fn portal(target: impl Into<String>, child: View) -> View {
+        __hooks::enable_portal();
+        lumivy_view::portal(target, child)
+    }
+
+    #[inline]
+    pub fn for_each<T: Clone + 'static, K: Into<Key> + 'static>(
+        items: Signal<Vec<T>>,
+        key: impl Fn(&T) -> K + 'static,
+        render: impl Fn(T) -> View + 'static,
+    ) -> View {
+        __hooks::enable_keyed_list();
+        lumivy_view::for_each(items, key, render)
+    }
+
+    #[inline]
+    pub fn keyed_list<T: 'static, K: Into<Key> + 'static>(
+        source: Signal<Vec<Signal<T>>>,
+        key: impl Fn(&T) -> K + 'static,
+        row: impl Fn(Signal<T>) -> View + 'static,
+    ) -> View {
+        __hooks::enable_keyed_list();
+        lumivy_view::keyed_list(source, key, row)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use wasm_facade::{
+    current_event, dyn_view, el, error_boundary_reactive, for_each, keyed_list, portal, show,
+    show_or, suspense, suspense_resource,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod testing;
 
-pub use lumivy_web::{hydrate, mount, read_ssr_data, Mount};
 #[cfg(target_arch = "wasm32")]
-pub use lumivy_web::{hydrate_app, mount_app, node_ref_element, node_ref_focus};
+pub use lumivy_web::{
+    __hydrate_app_lazy as hydrate_app, __mount_app_lazy as mount_app, node_ref_focus,
+};
+#[cfg(all(target_arch = "wasm32", feature = "web-sys"))]
+pub use lumivy_web::{__hydrate_lazy as hydrate, __mount_lazy as mount, node_ref_element};
+#[cfg(not(target_arch = "wasm32"))]
+pub use lumivy_web::{hydrate, mount};
+pub use lumivy_web::{read_ssr_data, Mount};
 
 /// Build and render an app inside a fresh SSR scope. The returned HTML
 /// outlives the signals, contexts and effects created during rendering.

@@ -15,9 +15,16 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["wasm-alloc", "web-sys"]
+wasm-alloc = ["lumivy-web/wasm-alloc"]
+# `web-sys` interop (`mount(&web_sys::Element)`, `node_ref_element`, `Event::raw`).
+# Disable default features to keep web-sys and js-sys out of the bundle.
+web-sys = ["lumivy-web/web-sys"]
+
 [dependencies]
 lumivy-core = { path = "../lumivy-core", version = "0.1.0" }
 lumivy-view = { path = "../lumivy-view", version = "0.1.0" }
 lumivy-router = { path = "../lumivy-router", version = "0.1.0" }
-lumivy-web = { path = "../lumivy-web", version = "0.1.0" }
+lumivy-web = { path = "../lumivy-web", version = "0.1.0", default-features = false }
 lumivy-i18n = { path = "../lumivy-i18n", version = "0.1.0" }
