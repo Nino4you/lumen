@@ -105,8 +105,8 @@ jobs:
           SIZE=$(wc -c < "$WASM")
           GZIP_SIZE=$(gzip -9n -c "$WASM" | wc -c)
           echo "Browser WASM is $SIZE bytes raw / $GZIP_SIZE bytes gzip"
-          if [ "$SIZE" -gt 140000 ] || [ "$GZIP_SIZE" -gt 52000 ]; then
-            echo "Browser WASM exceeds 140000 bytes raw or 52000 bytes gzip"
+          if [ "$SIZE" -gt 45000 ] || [ "$GZIP_SIZE" -gt 18000 ]; then
+            echo "Browser WASM exceeds 45000 bytes raw or 18000 bytes gzip"
             exit 1
           fi
 
