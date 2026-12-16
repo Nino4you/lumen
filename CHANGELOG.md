@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `lumivy build --split` also moves address-taken functions (trait
+  objects, closures in vtables) and data (strings, statics) used only by
+  one chunk. Shared or main-used code and data stay in the main module;
+  original table slots and memory addresses stay valid, with chunks
+  initializing their table entries and data ranges on load. See
+  `docs/code-splitting.md`.
+
 - Lazy routes: `Routes::lazy_route(path, chunk, page, fallback)` renders a
   page future through `lazy_view(future, fallback)`, showing the fallback
   only while pending. `link` and `nav_link` mark lazy destinations with

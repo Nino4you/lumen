@@ -497,10 +497,11 @@ assert_eq!(lumivy::render_to_string(&v), "<p>Total 6</p>");
 ```
 
 `#[lazy]` makes the function `async`. `lumivy build --release --split` puts
-its body in `chunks/<name>.wasm`, fetched on the first `.await`; other
-builds call it directly. Check sizes with `lumivy build --release
---breakdown` and set limits in `[package.metadata.lumivy.budget]`
-(`chunk-gzip` for each chunk).
+its body, plus address-taken functions and data used only by it, in
+`chunks/<name>.wasm`, fetched on the first `.await`; other builds call it
+directly. Check sizes with `lumivy build --release --breakdown` and set
+limits in `[package.metadata.lumivy.budget]` (`chunk-gzip` for each
+chunk).
 
 ## lazy-routes
 

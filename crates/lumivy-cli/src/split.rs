@@ -50,11 +50,57 @@ struct Reloc {
 /// Direct callees and relocations, per defined function.
 type CallGraph = (Vec<Vec<u32>>, Vec<Vec<Reloc>>);
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Node {
+    Func(u32),
+    Data(usize),
+}
+
+/// Overlapping data symbols share bytes and move together.
+struct DataCluster {
+    segment: usize,
+    start: u32,
+    end: u32,
+}
+
+struct DataPiece<'a> {
+    base: u32,
+    bytes: &'a [u8],
+}
+
 #[derive(Clone)]
 struct Export {
     name: String,
     kind: u8,
     index: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct DataSym {
+    segment: u32,
+    offset: u32,
+    size: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Symbol {
+    Func(u32),
+    Data(DataSym),
+    Other,
+}
+
+struct DataSegment<'a> {
+    /// Memory offset for an active segment; `None` keeps passive data in main.
+    base: Option<u32>,
+    data: &'a [u8],
+    payload_start: usize,
+    raw: &'a [u8],
+}
+
+struct ElemSegment {
+    /// Table slot for an active segment; `None` is passive/declarative.
+    base: Option<i32>,
+    funcs: Vec<u32>,
 }
 
 struct Module<'a> {
@@ -69,13 +115,15 @@ struct Module<'a> {
     bodies: Vec<(usize, &'a [u8])>,
     exports: Vec<Export>,
     start: Option<u32>,
-    elem_funcs: BTreeSet<u32>,
+    elem_segments: Vec<ElemSegment>,
+    data_segments: Vec<DataSegment<'a>>,
+    data_relocs: Vec<Reloc>,
     /// `(valtype, mutable)` per defined global.
     globals: Vec<(u8, bool)>,
     /// `(flags, min, max)` of the defined memory.
     memory: Option<(u8, u32, Option<u32>)>,
-    /// Function index per symbol index (`None` for other symbols).
-    symbols: Vec<Option<u32>>,
+    /// Function/data symbol per symbol index (`Other` for table/tag symbols).
+    symbols: Vec<Symbol>,
     code_relocs: Vec<Reloc>,
 }
 
@@ -100,13 +148,16 @@ impl<'a> Module<'a> {
             bodies: Vec::new(),
             exports: Vec::new(),
             start: None,
-            elem_funcs: BTreeSet::new(),
+            elem_segments: Vec::new(),
+            data_segments: Vec::new(),
+            data_relocs: Vec::new(),
             globals: Vec::new(),
             memory: None,
             symbols: Vec::new(),
             code_relocs: Vec::new(),
         };
         let code_index = secs.iter().position(|s| s.id == 10);
+        let data_index = secs.iter().position(|s| s.id == 11);
         for s in &secs {
             let mut r = Reader::new(s.data);
             match s.id {
@@ -147,6 +198,7 @@ impl<'a> Module<'a> {
                         m.bodies.push((at, r.bytes(len).ok_or_else(bad)?));
                     }
                 }
+                11 => m.parse_data(s.data)?,
                 0 if s.name == "linking" => m.parse_linking(&mut r).ok_or_else(bad)?,
                 0 if s.name == "reloc.CODE" => {
                     let target = r.u32().ok_or_else(bad)? as usize;
@@ -154,6 +206,13 @@ impl<'a> Module<'a> {
                         return err("reloc.CODE does not point at the code section");
                     }
                     m.code_relocs = parse_relocs(&mut r).ok_or_else(bad)?;
+                }
+                0 if s.name == "reloc.DATA" => {
+                    let target = r.u32().ok_or_else(bad)? as usize;
+                    if Some(target) != data_index {
+                        return err("reloc.DATA does not point at the data section");
+                    }
+                    m.data_relocs = parse_relocs(&mut r).ok_or_else(bad)?;
                 }
                 _ => {}
             }
@@ -210,26 +269,62 @@ impl<'a> Module<'a> {
         Some(())
     }
 
-    fn parse_elems(&mut self, r: &mut Reader<'_>) -> Result<(), String> {
+    fn parse_elems(&mut self, r: &mut Reader<'a>) -> Result<(), String> {
         for _ in 0..r.u32().ok_or_else(bad)? {
             let flags = r.u32().ok_or_else(bad)?;
-            match flags {
-                0 => {
-                    skip_const_expr(r).ok_or_else(bad)?;
-                }
+            let base = match flags {
+                0 => Some(read_i32_const(r).ok_or_else(bad)?),
                 1 | 3 => {
                     r.byte().ok_or_else(bad)?;
+                    None
                 }
                 2 => {
-                    r.u32().ok_or_else(bad)?;
-                    skip_const_expr(r).ok_or_else(bad)?;
+                    let table = r.u32().ok_or_else(bad)?;
+                    if table != 0 {
+                        return err("element segments on other tables are not supported");
+                    }
+                    let base = read_i32_const(r).ok_or_else(bad)?;
                     r.byte().ok_or_else(bad)?;
+                    Some(base)
                 }
                 _ => return err(format!("element segment kind {flags} is not supported")),
-            }
+            };
+            let mut funcs = Vec::new();
             for _ in 0..r.u32().ok_or_else(bad)? {
-                self.elem_funcs.insert(r.u32().ok_or_else(bad)?);
+                funcs.push(r.u32().ok_or_else(bad)?);
             }
+            self.elem_segments.push(ElemSegment { base, funcs });
+        }
+        Ok(())
+    }
+
+    fn parse_data(&mut self, data: &'a [u8]) -> Result<(), String> {
+        let mut r = Reader::new(data);
+        for _ in 0..r.u32().ok_or_else(bad)? {
+            let start = r.pos;
+            let flags = r.u32().ok_or_else(bad)?;
+            let base = match flags {
+                0 => Some(read_i32_const(&mut r).ok_or_else(bad)? as u32),
+                1 => None,
+                2 => {
+                    let memory = r.u32().ok_or_else(bad)?;
+                    if memory != 0 {
+                        return err("data segments on other memories are not supported");
+                    }
+                    Some(read_i32_const(&mut r).ok_or_else(bad)? as u32)
+                }
+                _ => return err(format!("data segment flags {flags} are not supported")),
+            };
+            let len = r.u32().ok_or_else(bad)? as usize;
+            let payload_start = r.pos;
+            let bytes = r.bytes(len).ok_or_else(bad)?;
+            let raw = &data[start..r.pos];
+            self.data_segments.push(DataSegment {
+                base,
+                data: bytes,
+                payload_start,
+                raw,
+            });
         }
         Ok(())
     }
@@ -258,26 +353,53 @@ impl<'a> Module<'a> {
                         if !undefined || explicit_name {
                             s.name()?;
                         }
-                        self.symbols.push((sym_kind == 0).then_some(index));
+                        self.symbols.push(if sym_kind == 0 {
+                            Symbol::Func(index)
+                        } else {
+                            Symbol::Other
+                        });
                     }
                     1 => {
                         s.name()?;
                         if !undefined {
-                            s.u32()?;
-                            s.u32()?;
-                            s.u32()?;
+                            let segment = s.u32()?;
+                            let offset = s.u32()?;
+                            let size = s.u32()?;
+                            self.symbols.push(Symbol::Data(DataSym {
+                                segment,
+                                offset,
+                                size,
+                            }));
+                        } else {
+                            self.symbols.push(Symbol::Other);
                         }
-                        self.symbols.push(None);
                     }
                     3 => {
                         s.u32()?;
-                        self.symbols.push(None);
+                        self.symbols.push(Symbol::Other);
                     }
                     _ => return None,
                 }
             }
         }
         Some(())
+    }
+
+    fn func_symbol(&self, symbol: u32) -> Option<u32> {
+        match self.symbols.get(symbol as usize) {
+            Some(Symbol::Func(f)) => Some(*f),
+            _ => None,
+        }
+    }
+
+    /// Segment and offset of a `reloc.DATA` location.
+    fn data_location(&self, offset: u32) -> Option<(usize, u32)> {
+        let offset = offset as usize;
+        self.data_segments.iter().enumerate().find_map(|(i, seg)| {
+            let start = seg.payload_start;
+            (offset >= start && offset < start + seg.data.len())
+                .then_some((i, (offset - start) as u32))
+        })
     }
 
     fn imported_funcs(&self) -> u32 {
@@ -309,10 +431,10 @@ impl<'a> Module<'a> {
                 return err("relocation outside a function body");
             }
             if matches!(rel.ty, R_FUNCTION_INDEX_LEB | R_FUNCTION_INDEX_I32) {
-                let Some(Some(f)) = self.symbols.get(rel.symbol as usize) else {
+                let Some(f) = self.func_symbol(rel.symbol) else {
                     return err("relocation to an unknown function symbol");
                 };
-                calls[b].push(*f);
+                calls[b].push(f);
             }
             relocs[b].push(rel);
         }
@@ -354,6 +476,88 @@ fn skip_const_expr(r: &mut Reader<'_>) -> Option<()> {
             _ => return None,
         }
     }
+}
+
+/// Reads `i32.const <sleb>; end` for an active segment offset.
+fn read_i32_const(r: &mut Reader<'_>) -> Option<i32> {
+    if r.byte()? != 0x41 {
+        return None;
+    }
+    let mut result = 0i64;
+    let mut shift = 0u32;
+    loop {
+        let b = r.byte()?;
+        result |= i64::from(b & 0x7f) << shift;
+        shift += 7;
+        if b & 0x80 == 0 {
+            if b & 0x40 != 0 {
+                result |= !0i64 << shift;
+            }
+            return (r.byte()? == 0x0b).then_some(result as i32);
+        }
+        if shift >= 35 {
+            return None;
+        }
+    }
+}
+
+fn data_clusters(m: &Module<'_>) -> (Vec<DataCluster>, Vec<Option<usize>>) {
+    let mut entries = Vec::new();
+    for (symbol, sym) in m.symbols.iter().enumerate() {
+        let Symbol::Data(ds) = *sym else {
+            continue;
+        };
+        let Some(seg) = m.data_segments.get(ds.segment as usize) else {
+            continue;
+        };
+        if seg.base.is_none() || ds.size == 0 {
+            continue;
+        }
+        let Some(end) = ds.offset.checked_add(ds.size) else {
+            continue;
+        };
+        if end as usize <= seg.data.len() {
+            entries.push((ds.segment as usize, ds.offset, end, symbol));
+        }
+    }
+    entries.sort_unstable();
+    let mut clusters: Vec<DataCluster> = Vec::new();
+    let mut sym_cluster: Vec<Option<usize>> = vec![None; m.symbols.len()];
+    let mut current: Option<(usize, u32, u32, Vec<usize>)> = None;
+    for (segment, start, end, symbol) in entries {
+        match current.as_mut() {
+            Some((cur_seg, _, cur_end, symbols)) if *cur_seg == segment && start < *cur_end => {
+                *cur_end = (*cur_end).max(end);
+                symbols.push(symbol);
+            }
+            _ => {
+                if let Some((segment, start, end, symbols)) = current.take() {
+                    let idx = clusters.len();
+                    for symbol in symbols {
+                        sym_cluster[symbol] = Some(idx);
+                    }
+                    clusters.push(DataCluster {
+                        segment,
+                        start,
+                        end,
+                    });
+                }
+                current = Some((segment, start, end, vec![symbol]));
+            }
+        }
+    }
+    if let Some((segment, start, end, symbols)) = current {
+        let idx = clusters.len();
+        for symbol in symbols {
+            sym_cluster[symbol] = Some(idx);
+        }
+        clusters.push(DataCluster {
+            segment,
+            start,
+            end,
+        });
+    }
+    (clusters, sym_cluster)
 }
 
 fn parse_relocs(r: &mut Reader<'_>) -> Option<Vec<Reloc>> {
@@ -412,53 +616,147 @@ pub(crate) fn split(wasm: &[u8]) -> Result<Option<Split>, String> {
             &calls[(f - n_imp) as usize]
         }
     };
-    let closure = |roots: &mut Vec<u32>, set: &mut BTreeSet<u32>, stop: &BTreeSet<u32>| {
-        while let Some(f) = roots.pop() {
-            if stop.contains(&f) || !set.insert(f) {
+
+    let (clusters, sym_cluster) = data_clusters(&m);
+    let mut deps_func = vec![Vec::new(); m.bodies.len()];
+    for (i, rels) in relocs.iter().enumerate() {
+        for rel in rels {
+            let target = match rel.ty {
+                R_FUNCTION_INDEX_LEB | R_FUNCTION_INDEX_I32 | 1 | 2 | 12 | 18 | 19 | 24 => {
+                    m.func_symbol(rel.symbol).map(Node::Func)
+                }
+                3 | 4 | 5 | 11 | 14 | 15 | 16 | 17 | 21 | 23 | 25 => sym_cluster
+                    .get(rel.symbol as usize)
+                    .copied()
+                    .flatten()
+                    .map(Node::Data),
+                _ => None,
+            };
+            if let Some(target) = target {
+                deps_func[i].push(target);
+            }
+        }
+    }
+    let mut deps_data = vec![Vec::new(); clusters.len()];
+    let mut main_extra_roots = Vec::new();
+    for rel in &m.data_relocs {
+        let owner = m.data_location(rel.offset).and_then(|(seg, off)| {
+            clusters
+                .iter()
+                .position(|c| c.segment == seg && off >= c.start && off < c.end)
+        });
+        let target = match rel.ty {
+            1 | 2 | 12 | 18 | 19 | 24 => m.func_symbol(rel.symbol).map(Node::Func),
+            3 | 4 | 5 | 11 | 14 | 15 | 16 | 17 | 21 | 23 | 25 => sym_cluster
+                .get(rel.symbol as usize)
+                .copied()
+                .flatten()
+                .map(Node::Data),
+            _ => None,
+        };
+        let Some(target) = target else {
+            continue;
+        };
+        match owner {
+            Some(c) => deps_data[c].push(target),
+            None => main_extra_roots.push(target),
+        }
+    }
+
+    let empty = BTreeSet::new();
+    let closure = |roots: &[Node], stop: &BTreeSet<Node>| -> BTreeSet<Node> {
+        let mut set = BTreeSet::new();
+        let mut stack = roots.to_vec();
+        while let Some(node) = stack.pop() {
+            if stop.contains(&node) || !set.insert(node) {
                 continue;
             }
-            roots.extend(callees(f).iter().copied());
+            match node {
+                Node::Func(f) => {
+                    if f < n_imp {
+                        set.remove(&node);
+                        continue;
+                    }
+                    if let Some(deps) = deps_func.get((f - n_imp) as usize) {
+                        stack.extend(deps.iter().copied());
+                    }
+                }
+                Node::Data(c) => stack.extend(deps_data[c].iter().copied()),
+            }
         }
+        set
     };
 
-    // Main: everything reachable from other exports, start and the table.
-    let mut main = BTreeSet::new();
-    let mut roots: Vec<u32> = m
+    let mut main_roots = BTreeSet::new();
+    for e in m
         .exports
         .iter()
         .filter(|e| e.kind == 0 && !e.name.starts_with(ENTRY_PREFIX))
-        .map(|e| e.index)
-        .chain(m.start)
-        .chain(m.elem_funcs.iter().copied())
-        .collect();
-    closure(&mut roots, &mut main, &BTreeSet::new());
+    {
+        main_roots.insert(Node::Func(e.index));
+    }
+    if let Some(start) = m.start {
+        main_roots.insert(Node::Func(start));
+    }
+    for seg in &m.elem_segments {
+        if seg.base.is_none() {
+            for &f in &seg.funcs {
+                main_roots.insert(Node::Func(f));
+            }
+        }
+    }
+    main_roots.extend(main_extra_roots);
+    let mut main = closure(&main_roots.iter().copied().collect::<Vec<_>>(), &empty);
 
-    // Per chunk, until no function is claimed by two chunks.
-    let members = loop {
+    // Per chunk, until no function or data cluster is claimed by two chunks.
+    let (members, data_members) = loop {
         let mut members: BTreeMap<&str, BTreeSet<u32>> = BTreeMap::new();
+        let mut data_members: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
         for (name, entries) in &chunks {
-            let mut set = BTreeSet::new();
-            let mut roots: Vec<u32> = entries.iter().map(|e| e.1).collect();
-            closure(&mut roots, &mut set, &main);
-            members.insert(name, set);
+            let roots: Vec<Node> = entries.iter().map(|e| Node::Func(e.1)).collect();
+            let set = closure(&roots, &main);
+            let mut funcs = BTreeSet::new();
+            let mut data = BTreeSet::new();
+            for node in set {
+                match node {
+                    Node::Func(f) => {
+                        funcs.insert(f);
+                    }
+                    Node::Data(c) => {
+                        data.insert(c);
+                    }
+                }
+            }
+            members.insert(name.as_str(), funcs);
+            data_members.insert(name.as_str(), data);
         }
         let mut seen = BTreeSet::new();
-        let mut shared: Vec<u32> = Vec::new();
+        let mut shared = Vec::new();
         for set in members.values() {
             for &f in set {
-                if !seen.insert(f) {
-                    shared.push(f);
+                if !seen.insert(Node::Func(f)) {
+                    shared.push(Node::Func(f));
+                }
+            }
+        }
+        for set in data_members.values() {
+            for &c in set {
+                if !seen.insert(Node::Data(c)) {
+                    shared.push(Node::Data(c));
                 }
             }
         }
         if shared.is_empty() {
-            break members;
+            break (members, data_members);
         }
-        // Shared code stays in main, with everything it calls.
-        closure(&mut shared, &mut main, &BTreeSet::new());
+        // Shared code or data stays in main, with everything it depends on.
+        for node in shared {
+            main_roots.insert(node);
+        }
+        main = closure(&main_roots.iter().copied().collect::<Vec<_>>(), &empty);
     };
     for (name, entries) in &chunks {
-        if entries.iter().any(|e| main.contains(&e.1)) {
+        if entries.iter().any(|e| main.contains(&Node::Func(e.1))) {
             return err(format!(
                 "a `#[lazy]` function of chunk `{name}` is also called directly"
             ));
@@ -481,22 +779,43 @@ pub(crate) fn split(wasm: &[u8]) -> Result<Option<Split>, String> {
     let table_min = table_limits(&m)?;
     let slot_base = table_min;
     let new_table_min = table_min + shared.len() as u32;
+    let slot_of: BTreeMap<u32, u32> = slot_of
+        .into_iter()
+        .map(|(f, index)| (f, slot_base + index))
+        .collect();
 
     let moved: BTreeSet<u32> = members.values().flatten().copied().collect();
-    let main_wasm = emit_main(&m, &moved, &shared, slot_base, new_table_min)?;
+    let mut removed: BTreeMap<usize, Vec<(u32, u32)>> = BTreeMap::new();
+    for set in data_members.values() {
+        for &c in set {
+            let cluster = &clusters[c];
+            removed
+                .entry(cluster.segment)
+                .or_default()
+                .push((cluster.start, cluster.end));
+        }
+    }
+    let main_wasm = emit_main(&m, &moved, &shared, slot_base, new_table_min, &removed)?;
 
     let mut out = Vec::new();
     for (name, set) in &members {
-        let entries = &chunks[*name];
-        let wasm = emit_chunk(
-            &m,
-            set,
-            entries,
-            &relocs,
-            &slot_of,
-            slot_base,
-            new_table_min,
-        )?;
+        let entries = chunks.get(*name).expect("chunk entries");
+        let mut pieces = Vec::new();
+        for &c in &data_members[*name] {
+            let cluster = &clusters[c];
+            let seg = &m.data_segments[cluster.segment];
+            let base = seg
+                .base
+                .expect("active data")
+                .checked_add(cluster.start)
+                .ok_or_else(bad)?;
+            pieces.push(DataPiece {
+                base,
+                bytes: &seg.data[cluster.start as usize..cluster.end as usize],
+            });
+        }
+        pieces.sort_by_key(|p| p.base);
+        let wasm = emit_chunk(&m, set, entries, &relocs, &slot_of, new_table_min, &pieces)?;
         out.push(Chunk {
             name: name.to_string(),
             wasm,
@@ -565,8 +884,10 @@ fn emit_main(
     shared: &[u32],
     slot_base: u32,
     table_min: u32,
+    data_removed: &BTreeMap<usize, Vec<(u32, u32)>>,
 ) -> Result<Vec<u8>, String> {
     let n_imp = m.imported_funcs();
+    let (data_section, data_count) = emit_main_data(m, data_removed)?;
     let mut out = b"\0asm\x01\0\0\0".to_vec();
     let mut wrote_elem = false;
     for &(id, name, data) in &m.raw {
@@ -607,12 +928,94 @@ fn emit_main(
             10..=12 if !wrote_elem => {
                 section(&mut out, 9, &append_elem(&[0], shared, slot_base)?);
                 wrote_elem = true;
-                emit_after_elem(&mut out, id, data, m, moved, n_imp);
+                match id {
+                    10 => emit_after_elem(&mut out, id, data, m, moved, n_imp),
+                    11 => section(&mut out, 11, &data_section),
+                    12 => {
+                        let mut count = Vec::new();
+                        leb(data_count, &mut count);
+                        section(&mut out, 12, &count);
+                    }
+                    _ => {}
+                }
+            }
+            11 => section(&mut out, 11, &data_section),
+            12 => {
+                let mut count = Vec::new();
+                leb(data_count, &mut count);
+                section(&mut out, 12, &count);
             }
             _ => emit_after_elem(&mut out, id, data, m, moved, n_imp),
         }
     }
     Ok(out)
+}
+
+/// Removes moved data clusters from active segments and splits the remaining
+/// bytes into active segments at their original memory offsets.
+fn emit_main_data(
+    m: &Module<'_>,
+    removed: &BTreeMap<usize, Vec<(u32, u32)>>,
+) -> Result<(Vec<u8>, u32), String> {
+    if removed.is_empty() {
+        let body = m
+            .raw
+            .iter()
+            .find(|s| s.0 == 11)
+            .map(|s| s.2.to_vec())
+            .unwrap_or_else(|| vec![0]);
+        return Ok((body, m.data_segments.len() as u32));
+    }
+    let mut pieces: Vec<Vec<u8>> = Vec::new();
+    for (idx, seg) in m.data_segments.iter().enumerate() {
+        let Some(base) = seg.base else {
+            pieces.push(seg.raw.to_vec());
+            continue;
+        };
+        let Some(cuts) = removed.get(&idx) else {
+            pieces.push(seg.raw.to_vec());
+            continue;
+        };
+        let mut cuts = cuts.clone();
+        cuts.sort_unstable();
+        let len = seg.data.len() as u32;
+        let mut pos = 0u32;
+        let mut ranges = Vec::new();
+        for (a, b) in cuts {
+            let a = a.min(len);
+            let b = b.min(len);
+            if b <= pos {
+                continue;
+            }
+            if a > pos {
+                ranges.push((pos, a));
+            }
+            pos = pos.max(b);
+        }
+        if pos < len {
+            ranges.push((pos, len));
+        }
+        for (a, b) in ranges {
+            if b <= a {
+                continue;
+            }
+            let mut piece = Vec::new();
+            piece.push(0);
+            piece.push(0x41);
+            sleb(i64::from(base.saturating_add(a)), &mut piece);
+            piece.push(0x0b);
+            leb(b - a, &mut piece);
+            piece.extend_from_slice(&seg.data[a as usize..b as usize]);
+            pieces.push(piece);
+        }
+    }
+    let count = pieces.len() as u32;
+    let mut out = Vec::new();
+    leb(count, &mut out);
+    for piece in pieces {
+        out.extend_from_slice(&piece);
+    }
+    Ok((out, count))
 }
 
 fn emit_after_elem(
@@ -642,6 +1045,9 @@ fn emit_after_elem(
 }
 
 /// Adds an active segment at `offset` holding `funcs` to an element section.
+/// Moved table functions stay listed here pointing at their `unreachable`
+/// stubs; chunks overwrite the same slots when they instantiate, because
+/// wasm-bindgen needs the original table entries present in main.
 fn append_elem(data: &[u8], funcs: &[u32], offset: u32) -> Result<Vec<u8>, String> {
     let mut r = Reader::new(data);
     let count = r.u32().ok_or_else(bad)?;
@@ -669,8 +1075,8 @@ fn emit_chunk(
     entries: &[(String, u32)],
     relocs: &[Vec<Reloc>],
     slot_of: &BTreeMap<u32, u32>,
-    slot_base: u32,
     table_min: u32,
+    data_pieces: &[DataPiece<'_>],
 ) -> Result<Vec<u8>, String> {
     let n_imp = m.imported_funcs();
     let own: Vec<u32> = set.iter().copied().collect();
@@ -687,7 +1093,7 @@ fn emit_chunk(
             if !matches!(rel.ty, R_FUNCTION_INDEX_LEB | R_FUNCTION_INDEX_I32) {
                 continue;
             }
-            let target = m.symbols[rel.symbol as usize].expect("function symbol");
+            let target = m.func_symbol(rel.symbol).expect("function symbol");
             if !local_of.contains_key(&target) && !stub_of.contains_key(&target) {
                 stub_of.insert(target, own.len() as u32 + stubs.len() as u32);
                 stubs.push(target);
@@ -738,6 +1144,36 @@ fn emit_chunk(
     }
     section(&mut out, 7, &ex);
 
+    let mut elem_entries = Vec::new();
+    for seg in &m.elem_segments {
+        let Some(base) = seg.base else {
+            continue;
+        };
+        for (i, &f) in seg.funcs.iter().enumerate() {
+            let Some(&local) = local_of.get(&f) else {
+                continue;
+            };
+            let slot = i64::from(base)
+                .checked_add(i as i64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(bad)?;
+            elem_entries.push((slot, local));
+        }
+    }
+    if !elem_entries.is_empty() {
+        let mut el = Vec::new();
+        leb(elem_entries.len() as u32, &mut el);
+        for (slot, local) in elem_entries {
+            el.push(0);
+            el.push(0x41);
+            sleb(i64::from(slot), &mut el);
+            el.push(0x0b);
+            leb(1, &mut el);
+            leb(local, &mut el);
+        }
+        section(&mut out, 9, &el);
+    }
+
     let mut code = Vec::new();
     leb((own.len() + stubs.len()) as u32, &mut code);
     for &f in &own {
@@ -747,7 +1183,7 @@ fn emit_chunk(
             let at = rel.offset as usize - start;
             match rel.ty {
                 R_FUNCTION_INDEX_LEB => {
-                    let target = m.symbols[rel.symbol as usize].expect("function symbol");
+                    let target = m.func_symbol(rel.symbol).expect("function symbol");
                     let new = local_of
                         .get(&target)
                         .or_else(|| stub_of.get(&target))
@@ -773,7 +1209,7 @@ fn emit_chunk(
             leb(p, &mut body);
         }
         body.push(0x41);
-        sleb(i64::from(slot_base + slot_of[&target]), &mut body);
+        sleb(i64::from(slot_of[&target]), &mut body);
         body.push(0x11);
         leb(ty, &mut body);
         body.push(0);
@@ -782,6 +1218,19 @@ fn emit_chunk(
         code.extend_from_slice(&body);
     }
     section(&mut out, 10, &code);
+    if !data_pieces.is_empty() {
+        let mut ds = Vec::new();
+        leb(data_pieces.len() as u32, &mut ds);
+        for piece in data_pieces {
+            ds.push(0);
+            ds.push(0x41);
+            sleb(i64::from(piece.base), &mut ds);
+            ds.push(0x0b);
+            leb(piece.bytes.len() as u32, &mut ds);
+            ds.extend_from_slice(piece.bytes);
+        }
+        section(&mut out, 11, &ds);
+    }
     // wasm-opt reads the enabled features from here.
     if let Some(&(_, name, data)) = m.raw.iter().find(|s| s.0 == 0 && s.1 == "target_features") {
         custom(&mut out, name, data);
@@ -955,6 +1404,187 @@ mod tests {
             custom(&mut m, "reloc.CODE", &rel);
         }
         m
+    }
+
+    /// Lazy entry (`1`) uses data (`5`) whose vtable points at the
+    /// address-taken `pointer` (`4`); main (`0`) uses its own data (`6`).
+    fn table_and_data_module(with_relocs: bool, main_table_ref: bool) -> Vec<u8> {
+        let mut m = b"\0asm\x01\0\0\0".to_vec();
+        section(&mut m, 1, &[1, 0x60, 0, 0]);
+        section(&mut m, 3, &[5, 0, 0, 0, 0, 0]);
+        section(&mut m, 4, &[1, 0x70, 0, 2]);
+        section(&mut m, 5, &[1, 0, 1]);
+        let mut ex = Vec::new();
+        leb(2, &mut ex);
+        name_bytes("main", &mut ex);
+        ex.extend_from_slice(&[0, 0]);
+        name_bytes("__lumivy_lazy#report#app::report", &mut ex);
+        ex.extend_from_slice(&[0, 1]);
+        section(&mut m, 7, &ex);
+        section(&mut m, 9, &[1, 0, 0x41, 1, 0x0b, 1, 4]);
+
+        let mut code = vec![5];
+        let mut relocs = Vec::new();
+        for index in 0..5u32 {
+            let start = code.len();
+            let mut body = vec![0];
+            match index {
+                0 => {
+                    body.push(0x10);
+                    let at = body.len();
+                    padded(2, &mut body);
+                    relocs.push((R_FUNCTION_INDEX_LEB, (start + at) as u32, 2, None));
+                    body.push(0x41);
+                    let at = body.len();
+                    padded(0, &mut body);
+                    relocs.push((4, (start + at) as u32, 6, Some(0)));
+                    body.push(0x1a);
+                    if main_table_ref {
+                        body.push(0x41);
+                        let at = body.len();
+                        padded(0, &mut body);
+                        relocs.push((1, (start + at) as u32, 4, None));
+                        body.push(0x1a);
+                    }
+                }
+                1 => {
+                    body.push(0x41);
+                    let at = body.len();
+                    padded(0, &mut body);
+                    relocs.push((4, (start + at) as u32, 5, Some(0)));
+                    body.push(0x1a);
+                }
+                _ => {}
+            }
+            body.push(0x0b);
+            leb(body.len() as u32, &mut code);
+            code.extend_from_slice(&body);
+        }
+        section(&mut m, 10, &code);
+
+        let mut data = Vec::new();
+        leb(1, &mut data);
+        data.push(0);
+        data.push(0x41);
+        sleb(1024, &mut data);
+        data.push(0x0b);
+        leb(8, &mut data);
+        let data_payload = data.len() as u32;
+        data.extend_from_slice(&[1, 0, 0, 0, 1, 2, 3, 4]);
+        section(&mut m, 11, &data);
+
+        if with_relocs {
+            let mut syms = Vec::new();
+            leb(7, &mut syms);
+            for i in 0..5u32 {
+                syms.extend_from_slice(&[0, 0]);
+                leb(i, &mut syms);
+                name_bytes(&format!("f{i}"), &mut syms);
+            }
+            for (name, off) in [("lazy_data", 0), ("main_data", 4)] {
+                syms.push(1);
+                leb(0, &mut syms);
+                name_bytes(name, &mut syms);
+                leb(0, &mut syms);
+                leb(off, &mut syms);
+                leb(4, &mut syms);
+            }
+            let mut linking = vec![2, 8];
+            leb(syms.len() as u32, &mut linking);
+            linking.extend_from_slice(&syms);
+            custom(&mut m, "linking", &linking);
+
+            // Sections: type, func, table, memory, export, elem, code, data.
+            let mut rel = Vec::new();
+            leb(6, &mut rel);
+            leb(relocs.len() as u32, &mut rel);
+            for (ty, off, sym, add) in &relocs {
+                rel.push(*ty);
+                leb(*off, &mut rel);
+                leb(*sym, &mut rel);
+                if let Some(add) = add {
+                    leb(*add, &mut rel);
+                }
+            }
+            custom(&mut m, "reloc.CODE", &rel);
+            let mut rel = Vec::new();
+            leb(7, &mut rel);
+            leb(1, &mut rel);
+            rel.push(2);
+            leb(data_payload, &mut rel);
+            leb(4, &mut rel);
+            custom(&mut m, "reloc.DATA", &rel);
+        }
+        m
+    }
+
+    #[test]
+    fn moves_address_taken_function_and_data_only_used_by_lazy() {
+        let out = split(&table_and_data_module(true, false)).unwrap().unwrap();
+        assert_eq!(out.chunks.len(), 1);
+        let chunk = &out.chunks[0];
+        assert_eq!(chunk.name, "report");
+        assert_eq!(chunk.functions, 2, "entry and address-taken pointer");
+
+        let main = &out.main;
+        let code = section_data(main, 10);
+        let mut r = Reader::new(&code);
+        assert_eq!(r.u32(), Some(5));
+        let bodies: Vec<&[u8]> = (0..5)
+            .map(|_| {
+                let len = r.u32().unwrap() as usize;
+                r.bytes(len).unwrap()
+            })
+            .collect();
+        assert_eq!(bodies[1], [0, 0, 0x0b], "lazy entry stubbed");
+        assert_eq!(bodies[4], [0, 0, 0x0b], "table function stubbed");
+        assert_ne!(bodies[0], [0, 0, 0x0b], "main stays");
+
+        assert_eq!(
+            section_data(main, 9),
+            [1, 0, 0x41, 1, 0x0b, 1, 4],
+            "wasm-bindgen keeps the original table entry"
+        );
+        let mut expected = vec![1, 0, 0x41];
+        sleb(1028, &mut expected);
+        expected.extend_from_slice(&[0x0b, 4, 1, 2, 3, 4]);
+        assert_eq!(section_data(main, 11), expected, "main data kept");
+
+        assert_eq!(
+            section_data(&chunk.wasm, 9),
+            [1, 0, 0x41, 1, 0x0b, 1, 1],
+            "chunk writes pointer into table slot 1"
+        );
+        let mut expected = vec![1, 0, 0x41];
+        sleb(1024, &mut expected);
+        expected.extend_from_slice(&[0x0b, 4, 1, 0, 0, 0]);
+        assert_eq!(section_data(&chunk.wasm, 11), expected, "chunk data moved");
+    }
+
+    #[test]
+    fn main_table_reference_keeps_address_taken_function_in_main() {
+        let out = split(&table_and_data_module(true, true)).unwrap().unwrap();
+        let chunk = &out.chunks[0];
+        assert_eq!(chunk.functions, 1, "only the entry moves");
+        assert!(
+            sections(&chunk.wasm).unwrap().iter().all(|s| s.id != 9),
+            "no table slot is written by the chunk"
+        );
+        let main = &out.main;
+        let code = section_data(main, 10);
+        let mut r = Reader::new(&code);
+        assert_eq!(r.u32(), Some(5));
+        let mut bodies = Vec::new();
+        for _ in 0..5 {
+            let len = r.u32().unwrap() as usize;
+            bodies.push(r.bytes(len).unwrap().to_vec());
+        }
+        assert_ne!(bodies[4], [0, 0, 0x0b], "pointer stays in main");
+        assert_eq!(section_data(main, 9), [1, 0, 0x41, 1, 0x0b, 1, 4]);
+        let mut expected = vec![1, 0, 0x41];
+        sleb(1028, &mut expected);
+        expected.extend_from_slice(&[0x0b, 4, 1, 2, 3, 4]);
+        assert_eq!(section_data(main, 11), expected);
     }
 
     fn section_data(wasm: &[u8], id: u8) -> Vec<u8> {

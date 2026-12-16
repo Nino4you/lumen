@@ -13,7 +13,7 @@ description = "Code splitting demo: a #[lazy] report loaded on first click"
 # Checked with `lumivy build --release --split` in CI.
 [package.metadata.lumivy.budget]
 initial-gzip = 42000
-chunk-gzip = 5000
+chunk-gzip = 17000
 
 [lib]
 crate-type = ["cdylib", "rlib"]

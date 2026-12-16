@@ -4,8 +4,8 @@ A Lumivy app ships as one WebAssembly module. Every component, route and
 helper is in it, also those the first page never shows. Code splitting moves
 code that is not needed at start into chunks that load on demand.
 
-Status (December 2026): measuring, `#[lazy]`, `lumivy build --split` and
-lazy routes are on main.
+Status (December 2026): measuring, `#[lazy]`, `lumivy build --split`,
+lazy routes and splitting address-taken functions and data are on main.
 
 ## Measure first
 
@@ -106,13 +106,16 @@ one. Serve the folder as it is: the loader fetches chunks relative to the
 app's JS.
 
 `examples/lazy-report` is a small app with a `#[lazy]` report; the browser
-smoke test checks that its chunk loads once, on the first click. The
+smoke test checks that its chunk loads once, on the first click. After
+moving its address-taken functions and data, the release `--no-opt` build
+has an initial load of 76,947 bytes raw (27,855 gzip) and a report chunk of
+35,675 bytes raw (14,923 gzip); the budget covers the larger chunk. The
 fullstack example adds a lazy `/report` route: in the release `--no-opt`
-build `chunks/report.wasm` is 3,108 bytes raw (1,686 bytes gzip), and the
-initial load is 164,936 bytes gzip within the updated budget. The smoke
-test checks preload on visibility and hover, retry after a failed preload,
-the loaded route and direct SSR hydration including trailing slashes and
-percent-encoded paths.
+build `chunks/report.wasm` is 3,357 bytes raw (1,867 bytes gzip), the main
+wasm is 153,804 bytes gzip and the initial load is 164,883 bytes gzip
+within the budget. The smoke test checks preload on visibility and hover,
+retry after a failed preload, the loaded route and direct SSR hydration
+including trailing slashes and percent-encoded paths.
 
 ### How it works
 
@@ -128,17 +131,23 @@ percent-encoded paths.
    `wasm-opt` see an ordinary module.
 3. A chunk imports the app's memory, function table and globals. It calls
    main-module functions through small stubs and table slots that the main
-   module reserves for them.
+   module reserves for them. Address-taken functions (vtables, closures)
+   and data (strings, statics) that only one chunk uses move too: the chunk
+   initializes the original table slots and memory ranges when it loads.
+   Main keeps stub entries for moved table functions because wasm-bindgen
+   expects the original table segment present.
 4. On first use the loader (`lumivy-web`, about 1 KB) fetches and
    instantiates the chunk once, adds the entry to the function table and
    caches the index.
 
 ### Limits
 
-- Data (string constants, statics) and functions whose address is taken
-  (trait objects, closures in vtables, `core::fmt` formatting) stay in the
-  main module. Splitting pays off for large views and computations, not
-  for a few lines that mostly format text.
+- Address-taken functions and data move when only one chunk uses them.
+  Functions or data that main also uses, data shared by two chunks, and
+  passive segments stay in the main module. Memory addresses do not move:
+  main and chunks initialize disjoint byte ranges at the original offsets.
+- Splitting pays off for large views and computations, not for a few lines
+  that mostly format text.
 - Code that two chunks need stays in the main module.
 - A lazy function that the main module also calls directly cannot be
   split; the build reports it.
@@ -153,7 +162,7 @@ percent-encoded paths.
    `chunks.json` (done).
 4. Lazy routes with preload on hover or when a link becomes visible, and a
    measurement on the fullstack example (done).
-5. Move address-taken functions and data that only a chunk uses.
+5. Move address-taken functions and data that only a chunk uses (done).
 
 Islands and resumability use the same loader: an island's code loads when
 it hydrates or on its first interaction.
