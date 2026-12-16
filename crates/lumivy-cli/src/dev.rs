@@ -1,8 +1,10 @@
 use crate::args::BuildOpts;
 use crate::bundle::{
-    build_watched, copy_static_assets, dist_dir_for, is_asset, resolve_manifest, BuildFailure,
+    build_server_bin, build_watched, copy_static_assets, dist_dir_for, is_asset, resolve_manifest,
+    BuildFailure,
 };
 use crate::devconfig::{DevConfig, DevFlags, Proxy};
+use crate::devserver::{pipe_head_with_snippet, AppServer};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -214,6 +216,10 @@ const LIVE_RELOAD_SNIPPET: &str = r#"<script>
   var ov = null;
   function hide(){ if (ov) { ov.remove(); ov = null; } }
   function show(t){
+    if (!document.body) {
+      document.addEventListener('DOMContentLoaded', function(){ show(t); });
+      return;
+    }
     hide();
     ov = document.createElement('div');
     ov.id = 'lumivy-build-error';
@@ -409,7 +415,14 @@ fn proxy_head(head: &str, path: &str, proxy: &Proxy) -> String {
 
 /// Forwards the request to `proxy` and pipes bytes both ways until one side
 /// closes. `buf` is everything read from the client so far.
-fn forward(client: TcpStream, buf: &[u8], path: &str, proxy: &Proxy, headers: &[(String, String)]) {
+fn forward(
+    client: TcpStream,
+    buf: &[u8],
+    path: &str,
+    proxy: &Proxy,
+    headers: &[(String, String)],
+    inject: bool,
+) {
     let split = buf
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -448,6 +461,11 @@ fn forward(client: TcpStream, buf: &[u8], path: &str, proxy: &Proxy, headers: &[
         let _ = std::io::copy(&mut client_read, &mut upstream);
         let _ = upstream.shutdown(std::net::Shutdown::Write);
     });
+    if inject
+        && pipe_head_with_snippet(&mut up_read, &mut client_write, LIVE_RELOAD_SNIPPET).is_err()
+    {
+        return;
+    }
     let _ = std::io::copy(&mut up_read, &mut client_write);
     let _ = client_write.shutdown(std::net::Shutdown::Both);
 }
@@ -495,6 +513,8 @@ struct Server {
     dist_dir: PathBuf,
     bus: Arc<ReloadBus>,
     cfg: DevConfig,
+    /// Fullstack mode: port of the app server while it runs.
+    upstream: Arc<Mutex<Option<u16>>>,
 }
 
 fn handle_client(stream: TcpStream, srv: &Server) {
@@ -529,7 +549,7 @@ fn handle_client(stream: TcpStream, srv: &Server) {
     }
 
     if let Some(proxy) = srv.cfg.proxy_for(&raw_path) {
-        forward(stream, &buf, &raw_path, proxy, headers);
+        forward(stream, &buf, &raw_path, proxy, headers, false);
         return;
     }
 
@@ -545,6 +565,37 @@ fn handle_client(stream: TcpStream, srv: &Server) {
     };
 
     let dist_dir = &srv.dist_dir;
+    if srv.cfg.server.is_some() {
+        // Built files come from dist; pages and APIs from the app server.
+        let file = dist_dir.join(&rel);
+        let is_file =
+            !rel.as_os_str().is_empty() && rel != Path::new("index.html") && file.is_file();
+        if !is_file {
+            let port = *srv.upstream.lock().unwrap_or_else(|e| e.into_inner());
+            match port {
+                Some(port) => {
+                    let app = Proxy {
+                        prefix: String::new(),
+                        authority: format!("127.0.0.1:{port}"),
+                        base: String::new(),
+                    };
+                    forward(stream, &buf, &raw_path, &app, headers, true);
+                }
+                None => {
+                    // Server not up yet (building or failed): the shell shows the overlay.
+                    let page = inject_live_reload(FALLBACK_INDEX);
+                    let _ = write_http_response(
+                        stream,
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        headers,
+                        page.as_bytes(),
+                    );
+                }
+            }
+            return;
+        }
+    }
     let mut target = if clean == "/" || rel.as_os_str().is_empty() {
         dist_dir.join("index.html")
     } else {
@@ -652,19 +703,19 @@ pub(crate) fn cmd_dev(opts: BuildOpts, flags: DevFlags) -> Result<(), String> {
         }
     }
 
-    let bus_watch = Arc::clone(&bus);
-    let dist_watch = dist_dir.clone();
-    let prev = scan_mtimes(&watch_roots, &dist_dir);
-    thread::spawn(move || {
-        watch_loop(
-            &opts,
-            &manifest,
-            &watch_roots,
-            &dist_watch,
-            prev,
-            &bus_watch,
-        )
-    });
+    let upstream = Arc::new(Mutex::new(None));
+    let first_ok = bus.error().is_none();
+    let watch = Watch {
+        opts,
+        manifest,
+        prev: scan_mtimes(&watch_roots, &dist_dir),
+        roots: watch_roots,
+        dist_dir: dist_dir.clone(),
+        bus: Arc::clone(&bus),
+        app: cfg.server.clone().map(AppServer::new),
+        upstream: Arc::clone(&upstream),
+    };
+    thread::spawn(move || watch.run(first_ok));
 
     let addr = if cfg.host.contains(':') && !cfg.host.starts_with('[') {
         format!("[{}]:{}", cfg.host, cfg.port)
@@ -694,7 +745,12 @@ pub(crate) fn cmd_dev(opts: BuildOpts, flags: DevFlags) -> Result<(), String> {
         open_browser(&local);
     }
 
-    let srv = Arc::new(Server { dist_dir, bus, cfg });
+    let srv = Arc::new(Server {
+        dist_dir,
+        bus,
+        cfg,
+        upstream,
+    });
     for stream in listener.incoming().flatten() {
         let srv = Arc::clone(&srv);
         thread::spawn(move || handle_client(stream, &srv));
@@ -702,81 +758,165 @@ pub(crate) fn cmd_dev(opts: BuildOpts, flags: DevFlags) -> Result<(), String> {
     Ok(())
 }
 
-/// Watches `roots` and rebuilds on change. A change during a build stops it
-/// and starts over; stylesheet-only changes skip cargo and just copy assets.
-fn watch_loop(
-    opts: &BuildOpts,
-    manifest: &Path,
-    roots: &[PathBuf],
-    dist_dir: &Path,
-    mut prev: Mtimes,
-    bus: &ReloadBus,
-) {
-    let app_dir = &roots[0];
-    // Stays `true` only while every change since the last good build was CSS.
-    // A failed first build served a shell page, so the next success must reload.
-    let mut css_only = bus.error().is_none();
-    loop {
-        thread::sleep(POLL);
-        let cur = scan_mtimes(roots, dist_dir);
-        if cur == prev {
-            continue;
-        }
-        let cur = settle(roots, dist_dir, cur);
-        css_only &= only_css_changed(&prev, &cur);
-        prev = cur;
+/// File watcher and rebuild state, owned by the watcher thread.
+struct Watch {
+    opts: BuildOpts,
+    manifest: PathBuf,
+    roots: Vec<PathBuf>,
+    dist_dir: PathBuf,
+    prev: Mtimes,
+    bus: Arc<ReloadBus>,
+    /// Fullstack mode: the app's server process.
+    app: Option<AppServer>,
+    /// Port of the running app server.
+    upstream: Arc<Mutex<Option<u16>>>,
+}
 
-        if css_only && bus.error().is_none() {
-            match copy_static_assets(app_dir, dist_dir) {
-                Ok(_) => {
-                    eprintln!("[lumivy] stylesheets updated");
-                    bus.bump_kind(true);
-                }
-                Err(e) => {
-                    eprintln!("[lumivy] copy error: {e}");
-                    bus.fail(&e);
-                }
-            }
-            continue;
-        }
+/// Result of one build attempt.
+enum Step {
+    Done,
+    Superseded(Option<Mtimes>),
+    Failed(String),
+}
 
+impl Watch {
+    fn scan(&self) -> Mtimes {
+        scan_mtimes(&self.roots, &self.dist_dir)
+    }
+
+    /// Watches and rebuilds on change. A change during a build stops it and
+    /// starts over; stylesheet-only changes skip cargo and just copy assets.
+    fn run(mut self, first_ok: bool) {
+        // A failed first build served a shell page, so the next success must reload.
+        let mut css_only = first_ok;
+        if first_ok && self.app.is_some() {
+            self.rebuild(true, &mut css_only);
+        }
         loop {
-            let mut newer: Option<Mtimes> = None;
-            let mut last_check = Instant::now();
-            let mut stale = || {
-                if last_check.elapsed() < POLL {
-                    return false;
+            thread::sleep(POLL);
+            let cur = self.scan();
+            if cur == self.prev {
+                continue;
+            }
+            let cur = settle(&self.roots, &self.dist_dir, cur);
+            css_only &= only_css_changed(&self.prev, &cur);
+            self.prev = cur;
+
+            if css_only && self.bus.error().is_none() {
+                match copy_static_assets(&self.roots[0], &self.dist_dir) {
+                    Ok(_) => {
+                        eprintln!("[lumivy] stylesheets updated");
+                        self.bus.bump_kind(true);
+                    }
+                    Err(e) => {
+                        eprintln!("[lumivy] copy error: {e}");
+                        self.bus.fail(&e);
+                    }
                 }
-                last_check = Instant::now();
-                let now = scan_mtimes(roots, dist_dir);
-                if now == prev {
-                    return false;
+                continue;
+            }
+            self.rebuild(false, &mut css_only);
+        }
+    }
+
+    /// Builds until a build finishes on the current files, then reloads or
+    /// shows the error. `server_only` skips the client build once.
+    fn rebuild(&mut self, mut server_only: bool, css_only: &mut bool) {
+        loop {
+            let step = if server_only {
+                self.build_server()
+            } else {
+                match self.build_client() {
+                    Step::Done if self.app.is_some() => self.build_server(),
+                    other => other,
                 }
-                newer = Some(now);
-                true
             };
-            let res = build_watched(opts, manifest, true, Some(&mut stale));
-            match res {
-                Ok(_) => {
-                    bus.bump_kind(css_only);
-                    css_only = true;
-                    break;
+            server_only = false;
+            match step {
+                Step::Done => {
+                    self.bus.bump_kind(*css_only);
+                    *css_only = true;
+                    return;
                 }
-                Err(BuildFailure::Superseded) => {
+                Step::Superseded(newer) => {
                     eprintln!("[lumivy] newer change, restarting build");
-                    let next = newer.unwrap_or_else(|| scan_mtimes(roots, dist_dir));
-                    let next = settle(roots, dist_dir, next);
-                    css_only &= only_css_changed(&prev, &next);
-                    prev = next;
+                    let next = newer.unwrap_or_else(|| self.scan());
+                    let next = settle(&self.roots, &self.dist_dir, next);
+                    *css_only &= only_css_changed(&self.prev, &next);
+                    self.prev = next;
                 }
-                Err(BuildFailure::Failed { message, output }) => {
-                    eprintln!("[lumivy] rebuild error: {message}");
-                    bus.fail(&overlay_text(&message, &output));
-                    break;
+                Step::Failed(text) => {
+                    self.bus.fail(&text);
+                    return;
                 }
             }
         }
     }
+
+    /// Runs `build` with a stale check that rescans every `POLL`.
+    fn watched<T>(
+        &self,
+        build: impl FnOnce(&mut dyn FnMut() -> bool) -> Result<T, BuildFailure>,
+    ) -> Result<T, Step> {
+        let mut newer: Option<Mtimes> = None;
+        let mut last_check = Instant::now();
+        let mut stale = || {
+            if last_check.elapsed() < POLL {
+                return false;
+            }
+            last_check = Instant::now();
+            let now = self.scan();
+            if now == self.prev {
+                return false;
+            }
+            newer = Some(now);
+            true
+        };
+        let res = build(&mut stale);
+        match res {
+            Ok(v) => Ok(v),
+            Err(BuildFailure::Superseded) => Err(Step::Superseded(newer)),
+            Err(BuildFailure::Failed { message, output }) => {
+                eprintln!("[lumivy] rebuild error: {message}");
+                Err(Step::Failed(overlay_text(&message, &output)))
+            }
+        }
+    }
+
+    fn build_client(&self) -> Step {
+        match self.watched(|stale| build_watched(&self.opts, &self.manifest, true, Some(stale))) {
+            Ok(_) => Step::Done,
+            Err(step) => step,
+        }
+    }
+
+    fn build_server(&mut self) -> Step {
+        let Some(bin) = self.app.as_ref().map(|a| a.bin().to_string()) else {
+            return Step::Done;
+        };
+        let exe = match self.watched(|stale| build_server_bin(&self.manifest, &bin, stale)) {
+            Ok(exe) => exe,
+            Err(step) => return step,
+        };
+        set_upstream(&self.upstream, None);
+        let Some(app) = self.app.as_mut() else {
+            return Step::Done;
+        };
+        match app.restart(&exe, &self.dist_dir) {
+            Ok(port) => {
+                set_upstream(&self.upstream, Some(port));
+                Step::Done
+            }
+            Err(e) => {
+                eprintln!("[lumivy] {e}");
+                Step::Failed(e)
+            }
+        }
+    }
+}
+
+fn set_upstream(slot: &Mutex<Option<u16>>, port: Option<u16>) {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = port;
 }
 
 #[cfg(test)]

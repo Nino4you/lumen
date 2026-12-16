@@ -9,6 +9,10 @@ description = "Fullstack SSR + Hydration multi-page showcase app for Lumivy."
 
 [workspace]
 
+# `lumivy dev --example fullstack-app` builds and runs the SSR server below.
+[package.metadata.lumivy.dev]
+server = { bin = "lumivy-fullstack-app", args = ["--port", "{port}", "--dist", "{dist}"] }
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

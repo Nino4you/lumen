@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--proxy PREFIX=URL` and `--header 'Name: value'`. The proxy forwards
   requests under a path prefix to an `http://` server, WebSocket upgrades
   included.
+- `lumivy dev` fullstack mode (`server` setting or `--server <bin>`): builds
+  and runs the app's native SSR server, forwards pages to it with the
+  live-reload snippet added, and restarts it after Rust changes.
+  `examples/fullstack-app` is set up for it.
 - `lumivy dev` shows build errors in a browser overlay and clears it on the
   next good build, also when the first build fails. A save during a build
   stops it and starts over; saves within about 50 ms are one change.

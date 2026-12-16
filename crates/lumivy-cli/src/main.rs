@@ -5,6 +5,7 @@ mod bundle;
 mod check;
 mod dev;
 mod devconfig;
+mod devserver;
 mod guide;
 mod report;
 mod scaffold;

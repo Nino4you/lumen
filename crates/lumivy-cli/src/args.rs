@@ -70,7 +70,8 @@ DEV OPTIONS (override [package.metadata.lumivy.dev] in Cargo.toml)
   --host <addr>           Listen address (default 127.0.0.1, 0.0.0.0 for the LAN)
   --open                  Open the browser once serving
   --proxy <PREFIX=URL>    Forward /PREFIX... to an http:// server (repeatable)
-  --header <'Name: v'>    Add a response header (repeatable)"
+  --header <'Name: v'>    Add a response header (repeatable)
+  --server <bin>          Fullstack: build and run this server binary, send pages to it"
     )
 }
 
@@ -191,6 +192,10 @@ fn parse_dev_flags(args: &[String]) -> Result<(DevFlags, Vec<String>), String> {
             "--header" => {
                 i += 1;
                 dev.headers.push(value(args, i)?.to_string());
+            }
+            "--server" => {
+                i += 1;
+                dev.server = Some(value(args, i)?.to_string());
             }
             _ => rest.push(args[i].clone()),
         }

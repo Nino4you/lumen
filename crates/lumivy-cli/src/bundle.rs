@@ -398,6 +398,38 @@ pub(crate) fn build_watched(
     })
 }
 
+/// Builds the native server binary `bin` of the package at `manifest` for
+/// `lumivy dev --server`, stoppable like [`build_watched`]. Returns its path.
+pub(crate) fn build_server_bin(
+    manifest: &Path,
+    bin: &str,
+    stale: &mut dyn FnMut() -> bool,
+) -> Result<PathBuf, BuildFailure> {
+    let started = Instant::now();
+    let (target_dir, _) = resolve_target_and_pkg(manifest)?;
+    let mut cmd = Command::new("cargo");
+    cmd.args([
+        "build",
+        "--bin",
+        bin,
+        "--manifest-path",
+        &manifest.to_string_lossy(),
+    ]);
+    eprintln!("[lumivy] building server `{bin}`...");
+    run_cargo_watched(cmd, stale)?;
+    let exe = target_dir
+        .join("debug")
+        .join(format!("{bin}{}", std::env::consts::EXE_SUFFIX));
+    if !exe.exists() {
+        return Err(format!("missing server binary: {}", exe.display()).into());
+    }
+    eprintln!(
+        "[lumivy] server built in {} ms",
+        started.elapsed().as_millis()
+    );
+    Ok(exe)
+}
+
 /// Runs cargo with its stderr echoed and captured, and stops it once `stale`
 /// reports a newer change.
 fn run_cargo_watched(

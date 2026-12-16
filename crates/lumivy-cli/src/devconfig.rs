@@ -17,6 +17,17 @@ pub(crate) struct DevFlags {
     pub(crate) proxies: Vec<String>,
     /// `Name: value`
     pub(crate) headers: Vec<String>,
+    /// Server binary for fullstack mode.
+    pub(crate) server: Option<String>,
+}
+
+/// Fullstack mode: a native server binary of the app that `dev` builds,
+/// runs and forwards page requests to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ServerCfg {
+    pub(crate) bin: String,
+    /// Arguments; `{port}` and `{dist}` are replaced.
+    pub(crate) args: Vec<String>,
 }
 
 /// Forwards requests under `prefix` to an HTTP server.
@@ -46,6 +57,7 @@ pub(crate) struct DevConfig {
     pub(crate) open: bool,
     pub(crate) proxies: Vec<Proxy>,
     pub(crate) headers: Vec<(String, String)>,
+    pub(crate) server: Option<ServerCfg>,
 }
 
 impl DevConfig {
@@ -64,6 +76,7 @@ impl DevConfig {
             open: false,
             proxies: Vec::new(),
             headers: Vec::new(),
+            server: None,
         };
         if let Some(meta) = meta {
             let Json::Obj(fields) = meta else {
@@ -94,9 +107,16 @@ impl DevConfig {
                             set_header(&mut cfg.headers, check_header(name, value)?);
                         }
                     }
+                    ("server", Json::Str(bin)) => {
+                        cfg.server = Some(ServerCfg {
+                            bin: bin.clone(),
+                            args: Vec::new(),
+                        });
+                    }
+                    ("server", Json::Obj(_)) => cfg.server = Some(parse_server(val)?),
                     (key, _) => {
                         return Err(format!(
-                            "[package.metadata.lumivy.dev]: unknown or invalid `{key}` (port, host, open, proxy, headers)"
+                            "[package.metadata.lumivy.dev]: unknown or invalid `{key}` (port, host, open, proxy, headers, server)"
                         ));
                     }
                 }
@@ -109,6 +129,17 @@ impl DevConfig {
             cfg.host = host.clone();
         }
         cfg.open |= flags.open;
+        if let Some(bin) = &flags.server {
+            match &mut cfg.server {
+                Some(server) if server.bin == *bin => {}
+                server => {
+                    *server = Some(ServerCfg {
+                        bin: bin.clone(),
+                        args: Vec::new(),
+                    })
+                }
+            }
+        }
         for spec in &flags.proxies {
             let (prefix, url) = spec
                 .split_once('=')
@@ -131,6 +162,27 @@ impl DevConfig {
     pub(crate) fn proxy_for(&self, path: &str) -> Option<&Proxy> {
         self.proxies.iter().find(|p| p.matches(path))
     }
+}
+
+fn parse_server(val: &Json) -> Result<ServerCfg, String> {
+    let bin = match val.get("bin") {
+        Some(Json::Str(b)) if !b.is_empty() => b.clone(),
+        _ => return Err("dev server: `bin` must name a binary".into()),
+    };
+    let mut args = Vec::new();
+    match val.get("args") {
+        None => {}
+        Some(Json::Arr(items)) => {
+            for item in items {
+                let Json::Str(a) = item else {
+                    return Err("dev server: `args` must be strings".into());
+                };
+                args.push(a.clone());
+            }
+        }
+        Some(_) => return Err("dev server: `args` must be a list".into()),
+    }
+    Ok(ServerCfg { bin, args })
 }
 
 fn set_proxy(list: &mut Vec<Proxy>, proxy: Proxy) {
@@ -464,6 +516,24 @@ mod tests {
             vec![("cross-origin-opener-policy".into(), "unsafe-none".into())]
         );
 
+        let server =
+            Json::parse(r#"{"server": {"bin": "app-server", "args": ["--port", "{port}"]}}"#)
+                .unwrap();
+        let cfg = DevConfig::merge(Some(&server), &DevFlags::default()).unwrap();
+        assert_eq!(
+            cfg.server,
+            Some(ServerCfg {
+                bin: "app-server".into(),
+                args: vec!["--port".into(), "{port}".into()],
+            })
+        );
+        let flags = DevFlags {
+            server: Some("other".into()),
+            ..DevFlags::default()
+        };
+        let cfg = DevConfig::merge(Some(&server), &flags).unwrap();
+        assert_eq!(cfg.server.unwrap().args, Vec::<String>::new());
+
         let defaults = DevConfig::merge(None, &DevFlags::default()).unwrap();
         assert_eq!(
             (defaults.port, defaults.host.as_str()),
@@ -480,6 +550,8 @@ mod tests {
         assert!(bad(r#"{"proxy": {"/__lumivy_events": "http://x:1"}}"#).is_err());
         assert!(bad(r#"{"proxy": {"/api": "https://x"}}"#).is_err());
         assert!(bad(r#"{"headers": {"Bad Name": "x"}}"#).is_err());
+        assert!(bad(r#"{"server": {"args": []}}"#).is_err());
+        assert!(bad(r#"{"server": {"bin": "s", "args": [1]}}"#).is_err());
         let flags = DevFlags {
             headers: vec!["X-A: b\r\nInjected: 1".into()],
             ..DevFlags::default()
