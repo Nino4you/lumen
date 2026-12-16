@@ -53,3 +53,41 @@ pub struct TemplateView {
     pub root_count: u8,
     pub holes: __Buf<TemplateHole>,
 }
+
+/// Template overrides for `lumivy dev` (debug builds only). Not part of the
+/// stable API.
+///
+/// In debug builds `view!` keys every compiled template by the invocation's
+/// `file!()`, `line!()`, `column!()` and the template's index inside that
+/// invocation. A renderer installs a [`__hot::Lookup`] with
+/// [`__hot::set_lookup`]; when it returns an entry, the template uses that
+/// HTML and walk instead of the compiled ones. The holes stay the same, so
+/// an override must keep their count, kinds and order. Release builds never
+/// call into this module.
+#[doc(hidden)]
+pub mod __hot {
+    use std::cell::Cell;
+
+    /// Replacement for one compiled template: `(html, walk, first_tag)`.
+    pub type Override = (&'static str, &'static [u8], &'static str);
+
+    /// Looks up an override by `(file, line, column, index)`.
+    pub type Lookup = fn(&'static str, u32, u32, u32) -> Option<Override>;
+
+    lumivy_core::__local_storage! {
+        static LOOKUP: Cell<Option<Lookup>> = const { Cell::new(None) };
+    }
+
+    /// Installs (or with `None` removes) the override lookup.
+    pub fn set_lookup(f: Option<Lookup>) {
+        LOOKUP.with(|c| c.set(f));
+    }
+
+    /// The override for one template, if a lookup is installed and has one.
+    #[inline]
+    pub fn lookup(file: &'static str, line: u32, col: u32, idx: u32) -> Option<Override> {
+        LOOKUP
+            .with(|c| c.get())
+            .and_then(|f| f(file, line, col, idx))
+    }
+}

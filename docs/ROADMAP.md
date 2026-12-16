@@ -43,7 +43,7 @@
 
 ## Next (toward 1.0)
 
-- **Template hot reload**: `lumivy dev` updates changed `view!` markup in the running app without a rebuild or reload, based on the compiled `TemplateView` templates; state stays as it is. In progress (full variant, static structure included): steps 1 and 2 of 5 are done: the `view!` front end runs on its own token model and lives in the shared crate `lumivy-template`, which also lexes Rust source, so `lumivy dev` can parse and compile templates without cargo. Next: stable template ids with a dev override table in the runtime, then change detection in `lumivy dev`.
+- **Template hot reload**: `lumivy dev` updates changed `view!` markup in the running app without a rebuild or reload, based on the compiled `TemplateView` templates; state stays as it is. In progress (full variant, static structure included): steps 1 to 3 of 5 are done: the `view!` front end runs on its own token model and lives in the shared crate `lumivy-template`, which also lexes Rust source, so `lumivy dev` can parse and compile templates without cargo; debug builds key every template by its call site and take replacement HTML and walk from the page. Next: change detection and delivery in `lumivy dev`, then browser tests and docs.
 - Finish [Before 1.0](stability.md#before-10): settle the async APIs (`suspense_stream` keys, `spawn_local`, server function errors) after real use, decide on the lazy `mount` / `hydrate` variants, promote or drop the remaining provisional items.
 - Collect feedback on the 0.3 async APIs and on Lens in real apps, then a release candidate and 1.0 with no API changes after it.
 

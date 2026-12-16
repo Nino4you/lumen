@@ -960,10 +960,30 @@ pub(crate) fn emit_root(
     let Some(hooks) = hooks else {
         return body;
     };
-    if !used.element && !used.tpl_class && !used.rich_bindings && !used.direct_events {
+    let hot = crate::template::emitted_count() > 0;
+    if !used.element && !used.tpl_class && !used.rich_bindings && !used.direct_events && !hot {
         return body;
     }
     let mut block = Vec::new();
+    if hot {
+        // #[cfg(debug_assertions)] hooks::enable_hot_templates();
+        block.push(TokenTree::Punct(Punct::new('#', Spacing::Alone)));
+        block.push(TokenTree::Group(Group::new(
+            Delimiter::Bracket,
+            vec![
+                TokenTree::Ident(Ident::new("cfg", Span::call_site())),
+                paren(TokenStream::from(TokenTree::Ident(Ident::new(
+                    "debug_assertions",
+                    Span::call_site(),
+                )))),
+            ]
+            .into_iter()
+            .collect(),
+        )));
+        push_path(&mut block, hooks, "enable_hot_templates");
+        block.push(paren(TokenStream::new()));
+        block.push(TokenTree::Punct(Punct::new(';', Spacing::Alone)));
+    }
     if used.element {
         push_path(&mut block, hooks, "enable_element");
         block.push(paren(TokenStream::new()));

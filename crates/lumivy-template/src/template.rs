@@ -10,6 +10,163 @@ use crate::codegen::{
 };
 use crate::cursor::literal_string_exact;
 use crate::tok::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
+use std::cell::RefCell;
+
+/// Kind of one dynamic hole of a compiled template, in walk order. Together
+/// with the root count this is what generated code relies on, so an edit
+/// that changes it needs a real rebuild.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HoleKind {
+    /// Child expression slot.
+    Slot,
+    /// Delegated click handler; `true` for SPA links.
+    Click(bool),
+    /// `class:name={cond}` toggle.
+    Class(String),
+}
+
+/// One template compiled by a `view!` invocation, as `lumivy dev` needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledTemplate {
+    /// Position among the invocation's templates (the key's last part).
+    pub index: u32,
+    pub html: String,
+    pub walk: Vec<u8>,
+    pub first_tag: String,
+    pub root_count: u8,
+    pub holes: Vec<HoleKind>,
+}
+
+thread_local! {
+    /// Templates emitted by the running expansion, in emission order.
+    static EMITTED: RefCell<Vec<CompiledTemplate>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Starts a new expansion: template indexes count from 0 again.
+pub(crate) fn reset_emitted() {
+    EMITTED.with(|e| e.borrow_mut().clear());
+}
+
+/// Takes the templates emitted since [`reset_emitted`].
+pub(crate) fn take_emitted() -> Vec<CompiledTemplate> {
+    EMITTED.with(|e| std::mem::take(&mut *e.borrow_mut()))
+}
+
+/// Number of templates emitted since [`reset_emitted`].
+pub(crate) fn emitted_count() -> usize {
+    EMITTED.with(|e| e.borrow().len())
+}
+
+fn record_emitted(first_tag: &str, root_count: u8, compiled: &CompileOut) -> u32 {
+    EMITTED.with(|e| {
+        let mut e = e.borrow_mut();
+        let index = e.len() as u32;
+        e.push(CompiledTemplate {
+            index,
+            html: compiled.html.clone(),
+            walk: compiled.walk.clone(),
+            first_tag: first_tag.to_owned(),
+            root_count,
+            holes: compiled
+                .holes
+                .iter()
+                .map(|h| match h {
+                    CompiledHole::Slot(_) => HoleKind::Slot,
+                    CompiledHole::Click(spa, _) => HoleKind::Click(*spa),
+                    CompiledHole::ClassToggle(cls, _) => HoleKind::Class(cls.clone()),
+                })
+                .collect(),
+        });
+        index
+    })
+}
+
+/// `name!()` with call-site span.
+fn emit_builtin_macro(name: &str) -> TokenStream {
+    let s = Span::call_site();
+    vec![
+        TokenTree::Ident(Ident::new(name, s)),
+        TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+        TokenTree::Group(Group::new(Delimiter::Parenthesis, TokenStream::new())),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// `#[cfg(debug_assertions)] { hot } #[cfg(not(debug_assertions))] { plain }`
+/// as one block expression.
+fn emit_debug_cfg_pair(hot: TokenStream, plain: TokenStream) -> TokenStream {
+    let s = Span::call_site();
+    let cfg = |negated: bool| -> Vec<TokenTree> {
+        let flag = TokenTree::Ident(Ident::new("debug_assertions", s));
+        let inner: TokenStream = if negated {
+            vec![
+                TokenTree::Ident(Ident::new("not", s)),
+                TokenTree::Group(Group::new(Delimiter::Parenthesis, TokenStream::from(flag))),
+            ]
+            .into_iter()
+            .collect()
+        } else {
+            TokenStream::from(flag)
+        };
+        vec![
+            TokenTree::Punct(Punct::new('#', Spacing::Alone)),
+            TokenTree::Group(Group::new(
+                Delimiter::Bracket,
+                vec![
+                    TokenTree::Ident(Ident::new("cfg", s)),
+                    TokenTree::Group(Group::new(Delimiter::Parenthesis, inner)),
+                ]
+                .into_iter()
+                .collect(),
+            )),
+        ]
+    };
+    let mut out = cfg(false);
+    out.push(TokenTree::Group(Group::new(Delimiter::Brace, hot)));
+    out.extend(cfg(true));
+    out.push(TokenTree::Group(Group::new(Delimiter::Brace, plain)));
+    TokenStream::from(TokenTree::Group(Group::new(
+        Delimiter::Brace,
+        out.into_iter().collect(),
+    )))
+}
+
+/// The final `tpl_view(..)` call: in debug builds `tpl_view_hot(file!(),
+/// line!(), column!(), index, ..)` so `lumivy dev` can swap HTML and walk.
+fn emit_tpl_view_call(
+    krate: &[TokenTree],
+    index: u32,
+    html: &str,
+    walk: &[u8],
+    first_tag: &str,
+    root_count: u8,
+    holes: TokenStream,
+) -> TokenStream {
+    let args = |holes: TokenStream| -> Vec<TokenStream> {
+        vec![
+            TokenStream::from(TokenTree::Literal(Literal::string(html))),
+            emit_byte_slice(walk),
+            TokenStream::from(TokenTree::Literal(Literal::string(first_tag))),
+            TokenStream::from(TokenTree::Literal(Literal::u8_unsuffixed(root_count))),
+            holes,
+        ]
+    };
+    let mut hot_args = vec![
+        emit_builtin_macro("file"),
+        emit_builtin_macro("line"),
+        emit_builtin_macro("column"),
+        TokenStream::from(TokenTree::Literal(Literal::from_source(
+            &index.to_string(),
+            Span::call_site(),
+        ))),
+    ];
+    hot_args.extend(args(holes.clone()));
+    emit_debug_cfg_pair(
+        emit_view_convert_call(krate, "tpl_view_hot", hot_args),
+        emit_view_convert_call(krate, "tpl_view", args(holes)),
+    )
+}
 
 const WALK_FIRST_CHILD: u8 = 0;
 const WALK_NEXT_SIBLING: u8 = 1;
@@ -584,18 +741,18 @@ fn emit_compiled(
     let holes_local = Ident::new("__lumivy_holes", mixed);
     let mut block = Vec::new();
 
+    let index = record_emitted(first_tag, root_count, &compiled);
+
     if compiled.holes.is_empty() {
         let holes_expr = emit_view_convert_call(krate, "tpl_holes", vec![]);
-        return emit_view_convert_call(
+        return emit_tpl_view_call(
             krate,
-            "tpl_view",
-            vec![
-                TokenStream::from(TokenTree::Literal(Literal::string(&compiled.html))),
-                emit_byte_slice(&compiled.walk),
-                TokenStream::from(TokenTree::Literal(Literal::string(first_tag))),
-                TokenStream::from(TokenTree::Literal(Literal::u8_unsuffixed(root_count))),
-                holes_expr,
-            ],
+            index,
+            &compiled.html,
+            &compiled.walk,
+            first_tag,
+            root_count,
+            holes_expr,
         );
     }
 
@@ -646,16 +803,14 @@ fn emit_compiled(
         block.push(TokenTree::Punct(Punct::new(';', Spacing::Alone)));
     }
 
-    block.extend(emit_view_convert_call(
+    block.extend(emit_tpl_view_call(
         krate,
-        "tpl_view",
-        vec![
-            TokenStream::from(TokenTree::Literal(Literal::string(&compiled.html))),
-            emit_byte_slice(&compiled.walk),
-            TokenStream::from(TokenTree::Literal(Literal::string(first_tag))),
-            TokenStream::from(TokenTree::Literal(Literal::u8_unsuffixed(root_count))),
-            TokenStream::from(TokenTree::Ident(holes_local)),
-        ],
+        index,
+        &compiled.html,
+        &compiled.walk,
+        first_tag,
+        root_count,
+        TokenStream::from(TokenTree::Ident(holes_local)),
     ));
 
     TokenStream::from(TokenTree::Group(Group::new(
