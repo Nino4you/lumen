@@ -245,6 +245,16 @@ impl Islands {
         self
     }
 
+    /// Register an island whose view arrives later.
+    pub fn add_lazy<P, F, Fut>(self, _name: &'static str, _factory: F) -> Self
+    where
+        P: lumivy_core::Transfer + 'static,
+        F: Fn(P) -> Fut + 'static,
+        Fut: std::future::Future<Output = View> + 'static,
+    {
+        self
+    }
+
     /// Always 0 outside the browser.
     pub fn start(self) -> usize {
         0

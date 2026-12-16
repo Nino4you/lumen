@@ -3,20 +3,40 @@
 
 use super::bridge;
 use crate::Mount;
-use lumivy_core::Transfer;
+use lumivy_core::{Scope, Transfer};
 use lumivy_view::View;
 use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::task::{Context, Poll};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = "
 let CB = null;
 const PENDING = [];
+const REPLAY = ['click', 'dblclick', 'input', 'change', 'keydown', 'keyup', 'submit'];
+const HELD = new Map();
+function hold(el, i) {
+    const s = { el, q: [], h: null };
+    s.h = (e) => capture(s, e);
+    for (const t of REPLAY) el.addEventListener(t, s.h, true);
+    HELD.set(i, s);
+    return s;
+}
+function capture(s, e) {
+    if (!REPLAY.includes(e.type)) return;
+    if (s.q.length < 64) s.q.push(e);
+    if (e.type === 'click' || e.type === 'dblclick' || e.type === 'submit') e.preventDefault();
+    e.stopImmediatePropagation();
+}
 function schedule(el, i) {
+    // CB: 0 failed, 1 hydrated, 2 loading (finishes with li_done).
     const run = () => {
-        if (!PENDING[i]) return;
-        CB(i);
-        el.setAttribute('data-hydrated', '');
+        if (!PENDING[i]) return null;
+        const r = CB(i);
+        if (r === 1) el.setAttribute('data-hydrated', '');
+        return r === 2 ? hold(el, i) : null;
     };
     const mode = el.getAttribute('data-hydrate');
     if (mode === 'idle') {
@@ -28,11 +48,12 @@ function schedule(el, i) {
         for (const c of el.children) io.observe(c);
     } else if (mode === 'interaction') {
         const evs = ['pointerdown', 'focusin', 'keydown', 'input', 'click', 'touchstart'];
-        const h = () => {
+        const h = (e) => {
             for (const t of evs) el.removeEventListener(t, h, true);
-            run();
+            const s = run();
+            if (s) capture(s, e);
         };
-        for (const t of evs) el.addEventListener(t, h, { capture: true, passive: true });
+        for (const t of evs) el.addEventListener(t, h, { capture: true });
     } else {
         run();
     }
@@ -53,6 +74,16 @@ export function li_scan() {
     return n;
 }
 export function li_take(i) { const el = PENDING[i]; PENDING[i] = null; return el; }
+export function li_done(i) {
+    const s = HELD.get(i);
+    if (!s) return;
+    HELD.delete(i);
+    for (const t of REPLAY) s.el.removeEventListener(t, s.h, true);
+    s.el.setAttribute('data-hydrated', '');
+    for (const e of s.q) {
+        if (e.target.isConnected) e.target.dispatchEvent(new e.constructor(e.type, e));
+    }
+}
 export function li_attr(el, name) { const v = el.getAttribute(name); return v === null ? undefined : v; }
 export function li_warn(msg) { console.warn(msg); }
 ")]
@@ -60,11 +91,40 @@ extern "C" {
     fn li_init(cb: &JsValue);
     fn li_scan() -> u32;
     fn li_take(i: u32) -> JsValue;
+    fn li_done(i: u32);
     fn li_attr(el: &JsValue, name: &str) -> Option<String>;
     fn li_warn(msg: &str);
 }
 
-type IslandFn = Rc<dyn Fn(&str) -> Option<View>>;
+type LazyView = Pin<Box<dyn Future<Output = View>>>;
+type BuildNow = dyn Fn(&str) -> Option<View>;
+type BuildLater = dyn Fn(&str) -> Option<LazyView>;
+
+#[derive(Clone)]
+enum IslandFn {
+    Now(Rc<BuildNow>),
+    Later(Rc<BuildLater>),
+}
+
+const FAILED: u32 = 0;
+const HYDRATED: u32 = 1;
+const LOADING: u32 = 2;
+
+/// Polls the island's future inside its root scope, so signals and
+/// effects created while it runs belong to the island.
+struct InScope {
+    scope: Scope,
+    fut: LazyView,
+}
+
+impl Future for InScope {
+    type Output = View;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<View> {
+        let this = self.get_mut();
+        let fut = &mut this.fut;
+        this.scope.run(|| fut.as_mut().poll(cx))
+    }
+}
 
 thread_local! {
     static REGISTRY: RefCell<Vec<(&'static str, IslandFn)>> = const { RefCell::new(Vec::new()) };
@@ -116,7 +176,28 @@ impl Islands {
     ) -> Self {
         self.entries.push((
             name,
-            Rc::new(move |json: &str| P::from_transfer(json).map(&component)),
+            IslandFn::Now(Rc::new(move |json: &str| {
+                P::from_transfer(json).map(&component)
+            })),
+        ));
+        self
+    }
+
+    /// Register an island whose view arrives later, for example a
+    /// `#[lumivy::lazy]` component whose code loads on first use. Events
+    /// inside the island while it loads are held and replayed once it is
+    /// hydrated; clicks and submits do not run their default action twice.
+    pub fn add_lazy<P, F, Fut>(mut self, name: &'static str, factory: F) -> Self
+    where
+        P: Transfer + 'static,
+        F: Fn(P) -> Fut + 'static,
+        Fut: Future<Output = View> + 'static,
+    {
+        self.entries.push((
+            name,
+            IslandFn::Later(Rc::new(move |json: &str| {
+                P::from_transfer(json).map(|p| Box::pin(factory(p)) as LazyView)
+            })),
         ));
         self
     }
@@ -132,7 +213,7 @@ impl Islands {
         }
         REGISTRY.with(|r| r.borrow_mut().extend(self.entries));
         if !STARTED.with(|s| s.replace(true)) {
-            let cb = Closure::wrap(Box::new(hydrate_one) as Box<dyn FnMut(u32)>);
+            let cb = Closure::wrap(Box::new(hydrate_one) as Box<dyn FnMut(u32) -> u32>);
             li_init(cb.as_ref());
             cb.forget();
         }
@@ -150,10 +231,10 @@ pub fn rescan_islands() -> usize {
     }
 }
 
-fn hydrate_one(i: u32) {
+fn hydrate_one(i: u32) -> u32 {
     let el = li_take(i);
     let Some(name) = li_attr(&el, "data-island") else {
-        return;
+        return FAILED;
     };
     let props = li_attr(&el, "data-props");
     let props = props.as_deref().unwrap_or("null");
@@ -169,20 +250,44 @@ fn hydrate_one(i: u32) {
             &name,
             "', it stays static HTML",
         ]));
-        return;
+        return FAILED;
     };
     let root = Mount::root();
-    let Some(view) = root.scope.run(|| build(props)) else {
+    let bad_props = || {
         li_warn(&lumivy_core::__concat_string(&[
             "Lumivy: island '",
             &name,
             "' could not read its props: ",
             props,
         ]));
-        return;
+        FAILED
     };
-    let container = bridge::intern_node(&el);
-    super::attach_arena::<true>(&view, &container, root.scope);
+    match build {
+        IslandFn::Now(f) => {
+            let Some(view) = root.scope.run(|| f(props)) else {
+                return bad_props();
+            };
+            attach(&view, &el, root);
+            HYDRATED
+        }
+        IslandFn::Later(f) => {
+            let Some(fut) = root.scope.run(|| f(props)) else {
+                return bad_props();
+            };
+            let scope = root.scope;
+            let _task = super::stream::spawn_local(async move {
+                let view = InScope { scope, fut }.await;
+                attach(&view, &el, root);
+                li_done(i);
+            });
+            LOADING
+        }
+    }
+}
+
+fn attach(view: &View, el: &JsValue, root: Mount) {
+    let container = bridge::intern_node(el);
+    super::attach_arena::<true>(view, &container, root.scope);
     #[cfg(feature = "lens")]
     super::lens_overlay::install();
     root.forget();
