@@ -249,10 +249,15 @@ pub fn run_until_stalled() -> usize {
                         drop(slots);
                         ex.free.borrow_mut().push(idx);
                         drop(fut);
+                        let mut restored = false;
                         if let Ok(mut ids) = ex.queue.ids.lock() {
                             let later = std::mem::take(&mut *ids);
                             ids.extend(batch[pos + 1..].iter().copied());
                             ids.extend(later);
+                            restored = !ids.is_empty();
+                        }
+                        if restored {
+                            schedule(&ex.queue);
                         }
                         std::panic::resume_unwind(payload);
                     }
