@@ -255,6 +255,33 @@ pub use hot::hot_signal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod testing;
 
+/// Assert the DOM operations one interaction causes on a
+/// [`testing::mount`] handle. Name the expected counters of
+/// [`testing::DomOps`]; every counter not named must be 0.
+///
+/// ```rust
+/// use lumivy::{assert_updates, signal, testing, view};
+///
+/// let on = signal(false);
+/// let ui = testing::mount(&view! {
+///     <button id="t" class:active={on} on:click={move || on.update(|v| *v = !*v)}>"T"</button>
+/// });
+/// assert_updates!(ui, ui.click("t").unwrap(), class_writes = 1);
+/// ```
+#[cfg(not(target_arch = "wasm32"))]
+#[macro_export]
+macro_rules! assert_updates {
+    ($mount:expr, $action:expr $(, $field:ident = $n:expr)* $(,)?) => {{
+        let __actual = $mount.measure(|| {
+            $action;
+        });
+        #[allow(unused_mut)]
+        let mut __expected = $crate::testing::DomOps::default();
+        $(__expected.$field = $n;)*
+        $crate::testing::__check_updates(stringify!($action), __actual, __expected);
+    }};
+}
+
 #[cfg(target_arch = "wasm32")]
 pub use lumivy_web::{
     __hydrate_app_lazy as hydrate_app, __mount_app_lazy as mount_app, node_ref_focus,

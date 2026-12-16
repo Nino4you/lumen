@@ -81,16 +81,16 @@ fn mount_shows_fallback_then_resolved_view() {
     let scope = Scope::new();
     let nodes = scope.run(|| dom.build_view(&v, scope));
     dom.append_to_root(&root, nodes);
-    assert_eq!(dom.render_mock(&root), "<p>Laden</p>");
+    assert_eq!(dom.render_native(&root), "<p>Laden</p>");
 
     run_until_stalled();
-    assert_eq!(dom.render_mock(&root), "<p>Laden</p>");
+    assert_eq!(dom.render_native(&root), "<p>Laden</p>");
     open.set(true);
     waker.borrow_mut().take().unwrap().wake();
     run_until_stalled();
-    assert_eq!(dom.render_mock(&root), "<p>fertig</p>");
+    assert_eq!(dom.render_native(&root), "<p>fertig</p>");
     scope.dispose();
-    assert_eq!(dom.render_mock(&root), "");
+    assert_eq!(dom.render_native(&root), "");
 }
 
 #[test]
@@ -117,17 +117,17 @@ fn hydrates_arrived_chunk_from_value_without_loading() {
         },
         clicks,
     );
-    let before = dom.state.borrow().elements_created;
+    let before = dom.state.borrow().ops.elements;
     let scope = Scope::new();
     hydrate_root(&dom, &root, &v, scope);
     run_until_stalled();
 
-    assert_eq!(dom.state.borrow().elements_created, before, "DOM reused");
+    assert_eq!(dom.state.borrow().ops.elements, before, "DOM reused");
     assert_eq!(polls.get(), 0, "value came from the stream");
     dom.click(&btn);
     assert_eq!(clicks.get_untracked(), 1, "button hydrated");
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<!--lumivy:b:greet--><button>Hallo</button><!--/lumivy:b:greet-->"
     );
     scope.dispose();
@@ -148,7 +148,7 @@ fn adopts_chunk_that_arrives_after_hydration() {
     let scope = Scope::new();
     hydrate_root(&dom, &root, &v, scope);
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<!--lumivy:b:greet--><p>Laden</p><!--/lumivy:b:greet-->"
     );
 
@@ -158,7 +158,7 @@ fn adopts_chunk_that_arrives_after_hydration() {
     dom.swap_chunk(&root, "greet", vec![btn.clone()], Some("\"Servus\""));
 
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<!--lumivy:b:greet--><button>Servus</button><!--/lumivy:b:greet-->"
     );
     dom.click(&btn);
@@ -178,9 +178,9 @@ fn without_markers_the_client_loads_itself() {
     let v = greeting(async { "Client".to_string() }, clicks);
     let scope = Scope::new();
     hydrate_root(&dom, &root, &v, scope);
-    assert_eq!(dom.render_mock(&root), "<p>Laden</p>");
+    assert_eq!(dom.render_native(&root), "<p>Laden</p>");
     run_until_stalled();
-    assert_eq!(dom.render_mock(&root), "<button>Client</button>");
+    assert_eq!(dom.render_native(&root), "<button>Client</button>");
     scope.dispose();
 }
 
@@ -204,9 +204,9 @@ fn unkeyed_boundary_drops_streamed_html_and_markers() {
 
     let scope = Scope::new();
     hydrate_root(&dom, &root, &v, scope);
-    assert_eq!(dom.render_mock(&root), "<p>Laden</p>");
+    assert_eq!(dom.render_native(&root), "<p>Laden</p>");
     run_until_stalled();
-    assert_eq!(dom.render_mock(&root), "<p>neu</p>");
+    assert_eq!(dom.render_native(&root), "<p>neu</p>");
     scope.dispose();
 }
 
@@ -232,5 +232,5 @@ fn disposing_the_owner_cancels_loading() {
     waker.borrow_mut().take().unwrap().wake();
     run_until_stalled();
     assert_eq!(polls.get(), seen, "task aborted");
-    assert_eq!(dom.render_mock(&root), "");
+    assert_eq!(dom.render_native(&root), "");
 }

@@ -56,6 +56,25 @@ Measured in headless Chromium on `lumivy-dom-bench` (`wasm32-unknown-unknown`, `
 
 Run locally via `cargo run -p lumivy-cli -- dev --example dom-bench --release --port 8092` and click **Run Benchmark Suite**.
 
+## Update Contracts in Apps
+
+Apps can pin the DOM cost of an interaction in a native test. The
+framework's own invariants above work the same way.
+
+```rust
+use lumivy::{assert_updates, signal, testing, view};
+
+let count = signal(0);
+let ui = testing::mount(&view! {
+    <button id="inc" on:click={move || count.update(|n| *n += 1)}>"+"</button>
+    <p>{count}</p>
+});
+assert_updates!(ui, ui.click("inc").unwrap(), text_writes = 1);
+```
+
+Counters not named must stay 0. The native DOM is not compiled for
+`wasm32`, so browser bundles do not change.
+
 ## Regression Gate
 
 1. Hard invariants (`ssr_alloc_count <= 1`, `zero_alloc_miss == 0`, diamond/batch run counts) are enforced deterministically by `cargo test --workspace`.
