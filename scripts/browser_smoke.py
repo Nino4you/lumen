@@ -206,7 +206,7 @@ def islands(page, dist):
         expect(echo.locator("output")).to_have_text("Hallo")
         # A lazy island holds clicks while its code loads and replays them.
         held = []
-        page.route("**/api/notes", held.append)
+        page.route("**/api/notes", lambda route: held.append(route))
         slow = page.locator('lumivy-island[data-island="slow-counter"]')
         slow.get_by_role("button").click()
         slow.get_by_role("button").click()
