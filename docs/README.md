@@ -21,6 +21,7 @@ walk the same `View` tree.
 - [Internationalization (`lumivy-i18n`)](i18n.md) — `Locale`, `I18n`, fallback lookup, `{name}` interpolation
 - [Accessibility Primitives (`lumivy-a11y`)](a11y.md) — optional dialog focus trap, tabs and menu state machines
 - [Lumivy Lens](lens.md) — update contracts (`testing::mount`, `assert_updates!`) and traces of reactive work (`lens` feature)
+- [Code Splitting & Lazy Loading](code-splitting.md) — `#[lazy]` functions, chunks loaded on demand, bundle budgets
 - [Performance Budget & Benchmarks](perf-budget.md) — Measured `--release` baselines, invariants, regression gates
 - [Local CI Checks](ci-local.md) — `fmt`, `clippy`, `test`, `wasm32` build checks
 - [API Stability](stability.md) — stable and provisional API, versioning rules, plan for 1.0

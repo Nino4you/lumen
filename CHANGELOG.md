@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `#[lumivy::lazy]` turns `fn f(args) -> T` into `async fn f(args) -> T`
+  whose body can load from a WebAssembly chunk on first call. Without a
+  split build the body runs directly and the future is ready on its first
+  poll. `#[lazy(name)]` groups functions into one chunk. See
+  `docs/code-splitting.md`.
 - Islands: `island(name, props, component)` and `island_with(..., HydrateOn)`
   render a component inside a `<lumivy-island>` marker with its props as
   `Transfer` JSON. In the browser `lumivy::islands().add(name, component).start()`
@@ -29,7 +34,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   job summary.
 - `lumivy build --breakdown` lists code bytes per crate and the largest
   functions of the `wasm32` build, with demangled names.
-
 - `lumivy dev` settings in `[package.metadata.lumivy.dev]` (`port`, `host`,
   `open`, `proxy`, `headers`) with matching flags `--host`, `--open`,
   `--proxy PREFIX=URL` and `--header 'Name: value'`. The proxy forwards

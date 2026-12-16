@@ -75,8 +75,20 @@ pub use lumivy_view::error_boundary_reactive;
 
 #[doc(hidden)]
 pub use lumivy_view as __view_crate;
+#[doc(inline)]
+pub use lumivy_view::__lazy_attr as lazy;
 #[doc(hidden)]
 pub use lumivy_view::__view_impl;
+
+/// Expansion target of [`lazy`]: calls the body directly. Builds with the
+/// `split` feature on `wasm32` load the body's chunk first.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __lazy {
+    ($chunk:literal, $name:ident, $body:ident, ($($arg:ident,)*), ($($ty:tt,)*), $ret:tt) => {
+        $body($($arg),*)
+    };
+}
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
 pub use lumivy_web::__hooks as __web_hooks;

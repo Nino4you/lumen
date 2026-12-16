@@ -57,6 +57,8 @@ pub use view::{fragment, static_text, text, Element, View};
 
 #[doc(hidden)]
 pub use lumivy_macros::__view_impl;
+#[doc(hidden)]
+pub use lumivy_macros::lazy as __lazy_attr;
 
 /// Declarative HTML-like syntax expanding directly to [`View`] trees.
 #[macro_export]
