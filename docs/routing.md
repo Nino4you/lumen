@@ -37,7 +37,9 @@
 future loads from `chunk` in a `lumivy build --split` build. `page`
 receives `Params` and returns a future of `View`; `lazy_view` renders it
 directly when ready on first poll, otherwise shows `fallback` until it
-resolves. Links built from the resulting router preload the chunk:
+resolves. Links built from the resulting router preload the chunk;
+`router.lazy_chunk(path)` returns its chunk name, for example to load it
+before hydrating a direct SSR request.
 
 ```rust
 use lumivy::router::{routes_view, Routes};

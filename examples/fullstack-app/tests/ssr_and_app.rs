@@ -1,6 +1,6 @@
 use lumivy::i18n::Locale;
 use lumivy::{provide_ssr_data, render_to_string, Scope, SsrData, SSR_DATA_SCRIPT_ID};
-use lumivy_fullstack_app::app::{build_app, mount_in_scope, Note};
+use lumivy_fullstack_app::app::{build_app, lazy_chunk_for, mount_in_scope, Note};
 
 #[test]
 fn ssr_renders_routes_and_auth_guard_redirects_admin_to_login() {
@@ -104,6 +104,14 @@ fn lazy_report_route_renders_on_ssr_and_preloads_from_links() {
     assert!(html.contains("Primzahlen bis 20000: 2262"));
     assert!(html.contains("Letzte 19997"));
     scope.dispose();
+}
+
+#[test]
+fn lazy_chunk_lookup_uses_router_matching() {
+    assert_eq!(lazy_chunk_for("/report"), Some("report".into()));
+    assert_eq!(lazy_chunk_for("/report///"), Some("report".into()));
+    assert_eq!(lazy_chunk_for("/%72eport"), Some("report".into()));
+    assert_eq!(lazy_chunk_for("/"), None);
 }
 
 #[test]

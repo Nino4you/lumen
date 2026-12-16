@@ -296,6 +296,36 @@ fn admin_page() -> View {
     }
 }
 
+pub fn app_routes() -> Routes {
+    Routes::new()
+        .route("/", |_| home_page())
+        .route("/notes", |_| notes_page())
+        .route("/login", |_| login_page())
+        .route("/admin", |_| admin_page())
+        .route("/guestbook", |_| crate::guestbook::guestbook_page())
+        .lazy_route(
+            "/report",
+            "report",
+            |_| crate::report::report_page(),
+            || {
+                view! {
+                    <section class="page">
+                        <div class="card"><p>"Lade Bericht..."</p></div>
+                    </section>
+                }
+            },
+        )
+        .fallback(|| {
+            view! { <section class="page"><div class="card"><h1>"404"</h1></div></section> }
+        })
+}
+
+/// Chunk needed before hydrating `path`, using the same matching as the app.
+pub fn lazy_chunk_for(path: &str) -> Option<String> {
+    let routes = app_routes();
+    routes.router_at(path).lazy_chunk(path).map(str::to_owned)
+}
+
 /// Build the full application view tree and return `(View, Router, AppCtx)`.
 /// Must be called inside a live `Scope::run(...)` (or `with_ssr_scope(...)`).
 pub fn build_app(initial_path: &str, auto_resolve_resource: bool) -> (View, Router, AppCtx) {
@@ -348,27 +378,7 @@ pub fn build_app(initial_path: &str, auto_resolve_resource: bool) -> (View, Rout
     };
     provide_context(ctx.clone());
 
-    let routes = Routes::new()
-        .route("/", |_| home_page())
-        .route("/notes", |_| notes_page())
-        .route("/login", |_| login_page())
-        .route("/admin", |_| admin_page())
-        .route("/guestbook", |_| crate::guestbook::guestbook_page())
-        .lazy_route(
-            "/report",
-            "report",
-            |_| crate::report::report_page(),
-            || {
-                view! {
-                    <section class="page">
-                        <div class="card"><p>"Lade Bericht..."</p></div>
-                    </section>
-                }
-            },
-        )
-        .fallback(|| {
-            view! { <section class="page"><div class="card"><h1>"404"</h1></div></section> }
-        });
+    let routes = app_routes();
     let router = routes.router_at(initial_path);
     provide_context(router.clone());
     router.add_route_guard("/admin", move |_| {

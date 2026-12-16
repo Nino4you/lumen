@@ -103,6 +103,15 @@ export function ls_watch_preload(exports, table) {
         if (root.matches && root.matches('[data-lumivy-preload]')) watch(root);
         if (root.querySelectorAll) for (const el of root.querySelectorAll('[data-lumivy-preload]')) watch(el);
     };
+    const unwatch = (root) => {
+        if (!root || root.nodeType !== 1) return;
+        const drop = (el) => {
+            seen.delete(el);
+            if (io) io.unobserve(el);
+        };
+        if (root.matches && root.matches('[data-lumivy-preload]')) drop(root);
+        if (root.querySelectorAll) for (const el of root.querySelectorAll('[data-lumivy-preload]')) drop(el);
+    };
     const onHover = (ev) => {
         const t = ev.target;
         const el = t && t.closest ? t.closest('[data-lumivy-preload]') : null;
@@ -113,9 +122,15 @@ export function ls_watch_preload(exports, table) {
     scan(document.documentElement);
     if (typeof MutationObserver === 'function') {
         new MutationObserver((mutations) => {
-            for (const m of mutations) for (const n of m.addedNodes) scan(n);
+            for (const m of mutations) {
+                for (const n of m.removedNodes) unwatch(n);
+                for (const n of m.addedNodes) scan(n);
+            }
         }).observe(document.documentElement, { childList: true, subtree: true });
     }
+}
+export function ls_throw_later(msg) {
+    queueMicrotask(() => { throw new Error(msg); });
 }
 ")]
 extern "C" {
@@ -124,6 +139,7 @@ extern "C" {
     fn ls_error(id: u32) -> String;
     fn ls_preload(chunk: &str, exports: JsValue, table: JsValue);
     fn ls_watch_preload(exports: JsValue, table: JsValue);
+    fn ls_throw_later(msg: &str);
 }
 
 lumivy_core::__local_storage! {
@@ -154,11 +170,15 @@ pub fn load_entry(chunk: &str, entry: &str) -> impl Future<Output = Result<u32, 
 }
 
 /// [`load_entry`] for `#[lazy]`: a failed load throws a JS error naming the
-/// chunk, since the lazy function has no error in its signature.
+/// chunk, since the lazy function has no error in its signature. The throw
+/// runs after the poll returns so scope guards on the stack still restore.
 pub async fn load_or_throw(chunk: &'static str, entry: &'static str) -> u32 {
     match load_entry(chunk, entry).await {
         Ok(index) => index,
-        Err(e) => wasm_bindgen::throw_str(&e),
+        Err(e) => {
+            ls_throw_later(&e);
+            std::future::pending().await
+        }
     }
 }
 

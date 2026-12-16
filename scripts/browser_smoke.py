@@ -266,23 +266,26 @@ def lazy_fullstack(page, dist):
         expect(page.locator("#report-summary")).to_contain_text("Primzahlen bis 20000: 2262")
 
         # Direct load waits for the route chunk before hydrating and keeps SSR DOM.
-        def record_report(route):
-            page.evaluate("window.reportRoot = document.querySelector('#report-summary')")
-            route.continue_()
+        def record_report(name):
+            def record(route):
+                page.evaluate(f"window.{name} = document.querySelector('#report-summary')")
+                route.continue_()
+            return record
 
-        page.route("**/*.wasm", record_report, times=1)
-        page.goto(url + "/report", wait_until="networkidle")
-        expect(page.locator("#report-summary")).to_contain_text("Letzte 19997")
-        button = page.get_by_role("button", name="DE")
-        button.click()
-        expect(page.get_by_role("button", name="EN")).to_be_visible()
-        assert page.evaluate("window.reportRoot && window.reportRoot === document.querySelector('#report-summary')")
+        def check_direct(path, name):
+            page.route("**/*.wasm", record_report(name), times=1)
+            page.goto(url + path, wait_until="networkidle")
+            expect(page.locator("#report-summary")).to_contain_text("Letzte 19997")
+            page.get_by_role("button", name="DE").click()
+            expect(page.get_by_role("button", name="EN")).to_be_visible()
+            assert page.evaluate(
+                f"window.{name} && window.{name} === document.querySelector('#report-summary')"
+            )
 
-        # Trailing slashes match the same route and also wait for the chunk.
-        page.goto(url + "/report///", wait_until="networkidle")
-        expect(page.locator("#report-summary")).to_contain_text("Letzte 19997")
-        page.get_by_role("button", name="DE").click()
-        expect(page.get_by_role("button", name="EN")).to_be_visible()
+        check_direct("/report", "reportRoot")
+        # Trailing slashes and percent-encoded segments match the same route.
+        check_direct("/report///", "reportSlashRoot")
+        check_direct("/%72eport", "reportEncodedRoot")
 
         # With no IntersectionObserver only hover preloads the chunk.
         hover = page.context.browser.new_page()
@@ -302,6 +305,7 @@ def lazy_fullstack(page, dist):
         retry = page.context.browser.new_page()
         retry_errors = []
         attempts = []
+        failures = []
 
         def fail_first(route):
             attempts.append(route.request.url)
@@ -311,21 +315,43 @@ def lazy_fullstack(page, dist):
                 route.continue_()
 
         retry.on("pageerror", lambda error: retry_errors.append(str(error)))
+        retry.on("requestfailed", lambda request: failures.append(request.url))
         retry.route("**/chunks/report.wasm", fail_first)
         try:
             retry.goto(url)
             retry.wait_for_function("document.body.innerText.includes('DOM gemounted')")
             for _ in range(100):
-                if attempts:
+                if failures:
                     break
                 retry.wait_for_timeout(50)
-            assert attempts, "visible link should preload the chunk"
+            assert failures, "visible link should preload and fail once"
+            retry.wait_for_timeout(50)
             retry.locator('a[href="/report"]').click()
             expect(retry.locator("#report-summary")).to_contain_text("Primzahlen bis 20000: 2262")
             assert len(attempts) >= 2, attempts
             assert not retry_errors, retry_errors
         finally:
             retry.close()
+
+        # A failed load names its chunk asynchronously and leaves the app usable.
+        broken = page.context.browser.new_page()
+        broken_errors = []
+        broken.on("pageerror", lambda error: broken_errors.append(str(error)))
+        broken.route("**/chunks/report.wasm", lambda route: route.abort())
+        try:
+            broken.goto(url)
+            broken.wait_for_function("document.body.innerText.includes('DOM gemounted')")
+            broken.locator('a[href="/report"]').click()
+            for _ in range(100):
+                if broken_errors:
+                    break
+                broken.wait_for_timeout(50)
+            assert any("chunk `report`" in error for error in broken_errors), broken_errors
+            broken.locator('a[href="/"]').click()
+            broken.get_by_role("button", name="+1", exact=True).click()
+            expect(broken.get_by_text("Klicks: 1", exact=True)).to_be_visible()
+        finally:
+            broken.close()
     print("ok: lazy route chunk preloads on visibility and hover, retries, SSR hydrates after chunk load")
 
 

@@ -108,10 +108,11 @@ app's JS.
 `examples/lazy-report` is a small app with a `#[lazy]` report; the browser
 smoke test checks that its chunk loads once, on the first click. The
 fullstack example adds a lazy `/report` route: in the release `--no-opt`
-build `chunks/report.wasm` is 3,108 bytes raw (1,683 bytes gzip), and the
-initial load is 162,551 bytes gzip within the updated budget. The smoke
+build `chunks/report.wasm` is 3,108 bytes raw (1,680 bytes gzip), and the
+initial load is 162,818 bytes gzip within the updated budget. The smoke
 test checks preload on visibility and hover, retry after a failed preload,
-the loaded route and direct SSR hydration.
+the loaded route and direct SSR hydration including trailing slashes and
+percent-encoded paths.
 
 ### How it works
 

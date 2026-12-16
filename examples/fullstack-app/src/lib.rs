@@ -19,8 +19,7 @@ pub fn start() {
         return;
     }
     let ssr = lumivy::read_ssr_data();
-    let mut segments = path.split('/').filter(|s| !s.is_empty());
-    if segments.next() == Some("report") && segments.next().is_none() {
+    if app::lazy_chunk_for(&path).as_deref() == Some("report") {
         // Load the lazy route chunk before hydrating so SSR and client match.
         let _ = lumivy::spawn_local(async move {
             let _ = report::report_page().await;

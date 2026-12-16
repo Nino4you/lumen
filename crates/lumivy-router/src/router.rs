@@ -61,7 +61,8 @@ impl Router {
         self.lazy_chunks = Rc::new(chunks);
     }
 
-    fn preload_for(&self, path: &str) -> Option<String> {
+    /// Chunk name of the lazy route matching `path`, if any.
+    pub fn lazy_chunk(&self, path: &str) -> Option<&str> {
         if self.lazy_chunks.is_empty() {
             return None;
         }
@@ -69,7 +70,11 @@ impl Router {
         self.lazy_chunks
             .iter()
             .find(|(p, _)| p == pattern)
-            .map(|(_, chunk)| chunk.clone())
+            .map(|(_, chunk)| chunk.as_str())
+    }
+
+    fn preload_for(&self, path: &str) -> Option<String> {
+        self.lazy_chunk(path).map(str::to_owned)
     }
 
     pub fn resolve(&self, path: &str) -> Option<(String, Params)> {

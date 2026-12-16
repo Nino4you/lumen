@@ -50,6 +50,9 @@ fn links_to_lazy_routes_carry_the_chunk_preload_attribute() {
             || View::Empty,
         );
     let router = routes.router_at("/");
+    assert_eq!(router.lazy_chunk("/report/7"), Some("report"));
+    assert_eq!(router.lazy_chunk("/%72eport/7"), Some("report"));
+    assert_eq!(router.lazy_chunk("/about"), None);
     assert_eq!(
         render_to_string(&link(&router, "/report/7", "Bericht")),
         r#"<a href="/report/7" data-lumivy-link="" data-lumivy-preload="report">Bericht</a>"#
