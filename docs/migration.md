@@ -56,6 +56,24 @@ The data type implements `Transfer`; for your own structs add
 `suspense_stream`, `spawn_local`, `fetch_text`, `server_fn!`, `form`,
 `hot_signal`, nested `Routes`/`Outlet`/`routes_view`, `Transfer`.
 
+## 0.3 to 0.4
+
+### One `error_boundary`
+
+`error_boundary` and `error_boundary_reactive` are merged into
+`error_boundary`. Its `render` closure returns a `View` or a
+`Result<View, E>` with `E: Display`, and the boundary re-runs when signals
+read in `render` change.
+
+- `error_boundary_reactive(render, fallback)` still compiles with a
+  deprecation warning. Rename the call to `error_boundary`; the closures
+  stay the same.
+- `error_boundary(render, fallback)` now takes `Fn + 'static` closures
+  instead of `FnOnce`. A closure that moved a value out of its capture has
+  to clone it, or build the value inside the closure.
+- An `Err(...)` literal needs a known error type, e.g.
+  `|| -> Result<View, String> { ... }`; any `E: Display` works.
+
 ## 0.1 to 0.2
 
 - `lumivy new` projects depend on `lumivy` with
