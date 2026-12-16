@@ -4,6 +4,34 @@ Each section lists what you have to change when you upgrade. Releases not
 listed need no changes. See [API stability](stability.md) for what may still
 change before 1.0, and the [changelog](../CHANGELOG.md) for everything new.
 
+## 0.3 to 0.4
+
+Nothing breaks; the old field only warns.
+
+### `Router::current` is a method
+
+The public field `Router::current` is deprecated. Read the path through
+the accessor and change it only by navigating:
+
+```rust,ignore
+// before
+let cur = router.current;
+let _ = cur.get();
+router.current.set("/a".into());
+
+// after
+let cur = router.current();
+let _ = cur.get();
+router.navigate("/a");
+```
+
+Writing the field skipped guards; `navigate` runs them.
+
+### `MemoryHistory::back`
+
+`back` now returns to the entry before the last `push` (it did nothing
+before). `can_go_back` tells whether there is one.
+
 ## 0.2 to 0.3
 
 Most apps only bump the version. Check these points if you stream SSR or
