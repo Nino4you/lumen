@@ -10,7 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Wake, Waker};
 
@@ -27,14 +27,14 @@ struct TaskWaker {
     queue: Arc<ReadyQueue>,
 }
 
-static SCHEDULER: AtomicUsize = AtomicUsize::new(0);
+static SCHEDULER: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
 
 fn schedule(queue: &ReadyQueue) {
     if !queue.scheduled.swap(true, Ordering::AcqRel) {
         let f = SCHEDULER.load(Ordering::Acquire);
-        if f != 0 {
-            // SAFETY: only `set_scheduler` stores non-zero values, always a `fn()`.
-            let f: fn() = unsafe { std::mem::transmute::<usize, fn()>(f) };
+        if !f.is_null() {
+            // SAFETY: only `set_scheduler` stores non-null values, always a `fn()`.
+            let f: fn() = unsafe { std::mem::transmute::<*mut (), fn()>(f) };
             f();
         }
     }
@@ -175,7 +175,7 @@ impl TaskHandle {
 /// Install the function that arranges a later call to [`run_until_stalled`]
 /// after a task is woken (e.g. a browser microtask).
 pub fn set_scheduler(f: fn()) {
-    SCHEDULER.store(f as usize, Ordering::Release);
+    SCHEDULER.store(f as *const () as *mut (), Ordering::Release);
 }
 
 /// Spawn a future on the current thread's executor.

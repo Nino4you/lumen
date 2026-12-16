@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CI runs Miri for `lumivy-core` in its own nightly job. The task
+  scheduler now stores its callback in an `AtomicPtr` instead of casting a
+  function pointer through `usize`, fixing pointer-provenance undefined
+  behavior reported by Miri.
+
 - `lumivy build --split` also moves address-taken functions (trait
   objects, closures in vtables) and data (strings, statics) used only by
   one chunk. Shared or main-used code and data stay in the main module;

@@ -25,6 +25,17 @@ jobs:
       - run: cargo check --workspace --locked --all-targets
       - run: cargo check --workspace --locked --lib --target wasm32-unknown-unknown
 
+  miri:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust nightly (Miri)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - name: Miri (lumivy-core)
+        run: cargo +nightly miri test --locked -p lumivy-core
+
   ci:
     runs-on: ubuntu-latest
     steps:

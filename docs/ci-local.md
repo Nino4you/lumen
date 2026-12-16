@@ -9,11 +9,14 @@ compile each library's README and API examples.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
+cargo +nightly miri test --locked -p lumivy-core
 cargo doc --locked --workspace --no-deps
 cargo build -p lumivy-demo --lib --target wasm32-unknown-unknown --profile wasm-release
 cargo package --workspace --exclude lumivy-demo --locked
 ```
 
+Miri needs a nightly toolchain with `miri` and `rust-src` components
+(`rustup toolchain install nightly --component miri --component rust-src`).
 The package check expects a clean working tree. To verify an unpublished
 local edit, add `--allow-dirty`. This command builds archives locally.
 
