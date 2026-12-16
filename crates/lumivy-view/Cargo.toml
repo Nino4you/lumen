@@ -15,6 +15,10 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Lumivy Lens: elements remember the `view!` or `el` call that built them.
+lens = ["lumivy-core/lens", "lumivy-macros/lens"]
+
 [dependencies]
 lumivy-core = { path = "../lumivy-core", version = "0.3.0" }
 lumivy-macros = { path = "../lumivy-macros", version = "0.3.0" }

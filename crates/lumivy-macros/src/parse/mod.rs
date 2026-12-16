@@ -396,5 +396,7 @@ fn parse_element_or_fragment(c: &mut Cursor) -> Result<Node, TokenStream> {
         ));
     }
 
-    Ok(Node::Element(parsed_attrs.into_element(tag, children)))
+    Ok(Node::Element(
+        parsed_attrs.into_element(tag, tag_span, children),
+    ))
 }

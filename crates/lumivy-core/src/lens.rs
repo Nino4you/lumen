@@ -28,22 +28,43 @@ use std::panic::Location;
 
 /// Source location that created a signal, effect or computed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Origin(&'static Location<'static>);
+pub struct Origin {
+    file: &'static str,
+    line: u32,
+    column: u32,
+}
 
 impl Origin {
+    /// An origin from `file!()`, `line!()` and `column!()`.
+    pub const fn new(file: &'static str, line: u32, column: u32) -> Origin {
+        Origin { file, line, column }
+    }
+
+    /// The location of the caller, through `#[track_caller]` functions.
+    #[track_caller]
+    pub fn caller() -> Origin {
+        Origin::from(Location::caller())
+    }
+
     /// File path as the compiler saw it.
     pub fn file(&self) -> &'static str {
-        self.0.file()
+        self.file
     }
 
     /// Line, counted from 1.
     pub fn line(&self) -> u32 {
-        self.0.line()
+        self.line
     }
 
     /// Column, counted from 1.
     pub fn column(&self) -> u32 {
-        self.0.column()
+        self.column
+    }
+}
+
+impl From<&'static Location<'static>> for Origin {
+    fn from(l: &'static Location<'static>) -> Origin {
+        Origin::new(l.file(), l.line(), l.column())
     }
 }
 
@@ -55,11 +76,15 @@ impl fmt::Display for Origin {
 
 /// What ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RunKind {
-    /// An [`Effect`](crate::Effect), including DOM bindings.
+    /// An [`Effect`](crate::Effect) created by app code.
     Effect,
     /// A [`Computed`](crate::Computed) recomputing its value.
     Computed,
+    /// A renderer effect that keeps a DOM node in sync. Its origin is the
+    /// `view!` (or `el`) call that created the element.
+    Binding,
 }
 
 impl RunKind {
@@ -67,6 +92,7 @@ impl RunKind {
         match self {
             RunKind::Effect => "effect",
             RunKind::Computed => "computed",
+            RunKind::Binding => "binding",
         }
     }
 }
@@ -179,6 +205,25 @@ thread_local! {
     // Signal box address -> creation site. An address reused after a
     // signal is freed is overwritten by the next `signal()` there.
     static SIGNALS: RefCell<HashMap<usize, Origin>> = RefCell::new(HashMap::new());
+    // Element origin while a renderer wires that element's bindings.
+    static BINDING: Cell<Option<Origin>> = const { Cell::new(None) };
+}
+
+/// Run `f` with `origin` as the origin of every effect it creates, which
+/// are then reported as [`RunKind::Binding`]. For renderers: wrap the
+/// wiring of one element and its children. `None` keeps the outer one.
+pub fn with_binding_origin<R>(origin: Option<Origin>, f: impl FnOnce() -> R) -> R {
+    let Some(origin) = origin else {
+        return f();
+    };
+    struct Restore(Option<Origin>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BINDING.with(|b| b.set(self.0));
+        }
+    }
+    let _restore = Restore(BINDING.with(|b| b.replace(Some(origin))));
+    f()
 }
 
 /// Run `f` and record the reactive work it causes. Nested calls record
@@ -204,7 +249,7 @@ pub fn trace<R>(f: impl FnOnce() -> R) -> (R, Trace) {
 
 /// Creation site of the signal stored at `addr`, if `lens` saw it.
 pub(crate) fn signal_created(addr: usize, at: &'static Location<'static>) {
-    SIGNALS.with(|s| s.borrow_mut().insert(addr, Origin(at)));
+    SIGNALS.with(|s| s.borrow_mut().insert(addr, Origin::from(at)));
 }
 
 #[inline]
@@ -221,7 +266,10 @@ pub(crate) fn wrap_run<F: FnMut()>(
     at: &'static Location<'static>,
     mut f: F,
 ) -> impl FnMut() {
-    let origin = Origin(at);
+    let (kind, origin) = match BINDING.with(Cell::get) {
+        Some(o) if kind == RunKind::Effect => (RunKind::Binding, o),
+        _ => (kind, Origin::from(at)),
+    };
     move || {
         if ACTIVE.with(Cell::get) {
             EVENTS.with(|e| e.borrow_mut().push(TraceEvent::Run { kind, origin }));

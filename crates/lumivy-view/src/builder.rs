@@ -25,8 +25,11 @@ pub struct ElementBuilder {
     events: Vec<(&'static str, EventHandler)>,
     bound_value: Option<Signal<String>>,
     bound_checked: Option<Signal<bool>>,
+    #[cfg(feature = "lens")]
+    origin: lumivy_core::lens::Origin,
 }
 
+#[cfg_attr(feature = "lens", track_caller)]
 pub fn el(tag: &str) -> ElementBuilder {
     ElementBuilder {
         tag: tag.to_string(),
@@ -46,6 +49,8 @@ pub fn el(tag: &str) -> ElementBuilder {
         events: Vec::new(),
         bound_value: None,
         bound_checked: None,
+        #[cfg(feature = "lens")]
+        origin: lumivy_core::lens::Origin::caller(),
     }
 }
 
@@ -273,6 +278,8 @@ impl ElementBuilder {
             on_blur: self.on_blur,
             on_focus: self.on_focus,
             events: self.events,
+            #[cfg(feature = "lens")]
+            origin: Some(self.origin),
         })
     }
 }

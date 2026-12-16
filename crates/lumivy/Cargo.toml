@@ -25,7 +25,7 @@ web-sys = ["lumivy-web/web-sys"]
 a11y = ["dep:lumivy-a11y"]
 # Lumivy Lens: origins and traces of reactive work (`lumivy::lens`).
 # For tests and development; leave it off in release builds.
-lens = ["lumivy-core/lens"]
+lens = ["lumivy-core/lens", "lumivy-view/lens", "lumivy-web/lens"]
 
 [dependencies]
 lumivy-core = { path = "../lumivy-core", version = "0.3.0" }

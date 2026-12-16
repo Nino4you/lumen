@@ -47,8 +47,8 @@ jobs:
 
       - name: Lens (feature on, tests and clippy)
         run: |
-          cargo clippy --locked -p lumivy-core -p lumivy --all-targets --features lumivy/lens -- -D warnings
-          cargo test --locked -p lumivy-core -p lumivy --features lumivy/lens
+          cargo clippy --locked -p lumivy-core -p lumivy-macros -p lumivy-view -p lumivy-web -p lumivy --all-targets --features lumivy/lens -- -D warnings
+          cargo test --locked -p lumivy-core -p lumivy-macros -p lumivy-view -p lumivy-web -p lumivy --features lumivy/lens
 
       - name: Lens stays out of default builds
         run: |

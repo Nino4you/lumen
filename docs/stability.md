@@ -64,7 +64,7 @@ change, and what has to happen before 1.0 freezes the API.
 | Stable | Re-exports of the stable items above, `testing` |
 | Provisional | `form`, `server`, `server_fn!`, `hot_signal` — new in 0.3 |
 | Provisional | `testing::mount`, `TestMount`, `DomOps`, `assert_updates!` — new in 0.4 |
-| Provisional | `lens` (feature `lens`): `trace`, `Trace`, `TraceEvent`, `Origin`, `RunKind`, `TestMount::trace` — new in 0.4 |
+| Provisional | `lens` (feature `lens`): `trace`, `Trace`, `TraceEvent`, `Origin`, `RunKind`, `with_binding_origin`, `Element::origin`, `TestMount::trace` — new in 0.4 |
 
 ### `lumivy-i18n`, `lumivy-a11y`, `lumivy-cli`
 

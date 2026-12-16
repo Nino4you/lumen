@@ -36,7 +36,11 @@ lumivy = { version = "0.3", features = ["lens"] }
 ```
 
 With `lens`, `signal`, `effect`, `Effect::new`, `computed` and
-`Computed::new` remember the source line that created them.
+`Computed::new` remember the source line that created them. Every element
+built by `view!` remembers the line of its tag, and every element built
+with `el` the line of that call. Renderer effects that keep a DOM node in
+sync are reported as `binding` with the line of the element they belong
+to.
 `lens::trace` records which signals changed and which effects and
 computeds ran. `TestMount::trace` returns the DOM operations and the trace
 of one interaction together. A broken update contract prints the trace.
@@ -46,7 +50,7 @@ update contract broken for `ui.click("inc").unwrap()`:
   text_writes: expected 0, got 1
 reactive work (lens):
 set  signal   tests/app.rs:5:17
-run  effect   crates/lumivy-web/src/native_dom.rs:772:17
+run  binding  tests/app.rs:8:10
 ```
 
 `Trace::to_json` writes a stable format for tools and coding agents:
@@ -54,16 +58,18 @@ run  effect   crates/lumivy-web/src/native_dom.rs:772:17
 ```json
 {"lens":1,"events":[
   {"event":"set","origin":"tests/app.rs:5:17"},
-  {"event":"run","kind":"effect","origin":"crates/lumivy-web/src/native_dom.rs:772:17"}
+  {"event":"run","kind":"binding","origin":"tests/app.rs:8:10"}
 ]}
 ```
 
-DOM bindings created by `view!` currently report the renderer as their
-origin. Pointing them at the `view!` call site is the next step.
+Element origins are recorded by the native renderer that tests use. The
+browser renderer does not record them yet.
 
 ## Cost
 
 Without the feature no Lens code is compiled, and CI fails if a default
 build of the demo enables it. With the feature, each signal write and
-each effect run checks one thread-local flag. Recording happens only
+each effect run checks one thread-local flag, every element stores its
+origin, and `view!` skips its compact constructors for the three most
+common element shapes. Recording happens only
 inside `trace`. Leave the feature off in release builds.

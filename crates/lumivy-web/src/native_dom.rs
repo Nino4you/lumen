@@ -67,23 +67,18 @@ impl DomOps {
 
 /// An element without attributes or children, keeping only its handlers.
 fn listeners_base(tag: String) -> Element {
-    Element {
-        tag,
-        attrs: Vec::new(),
-        dyn_classes: Vec::new(),
-        dyn_styles: Vec::new(),
-        children: Vec::new(),
-        node_ref: None,
-        on_mount: None,
-        on_click: None,
-        on_input: None,
-        on_submit: None,
-        on_change: None,
-        on_keydown: None,
-        on_blur: None,
-        on_focus: None,
-        events: Vec::new(),
-    }
+    let mut el = lumivy_view::__view_convert::el_new("");
+    el.tag = tag;
+    el
+}
+
+// Effects created while building `e` report its `view!` call (feature `lens`).
+#[inline]
+fn with_element_origin<R>(_e: &Element, f: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "lens")]
+    return lumivy_core::lens::with_binding_origin(_e.origin, f);
+    #[cfg(not(feature = "lens"))]
+    f()
 }
 
 fn listeners_of(e: &Element) -> Option<Element> {
@@ -779,7 +774,7 @@ impl DomBackend for NativeDom {
     }
 
     fn hydrate_existing_element(&self, node: &Self::Node, e: &Element, scope: Scope) {
-        self.wire_element(node, e, scope);
+        with_element_origin(e, || self.wire_element(node, e, scope));
     }
 
     fn split_text_utf16(&self, node: &Self::Node, utf16_offset: u32) -> Option<Self::Node> {
@@ -893,7 +888,7 @@ impl DomBackend for NativeDom {
             View::Fragment(cs) => cs.iter().flat_map(|c| self.build_view(c, scope)).collect(),
             View::Template(_) => vec![],
             View::AsyncSuspense(s) => crate::async_region::mount_async(self, s, scope),
-            View::Element(e) => {
+            View::Element(e) => with_element_origin(e, || {
                 let node = self.alloc_el(e.tag.clone());
                 let (is_svg, child_svg) = svg_ns_for(&e.tag, self.svg.get());
                 if is_svg {
@@ -909,7 +904,7 @@ impl DomBackend for NativeDom {
                     }
                 }
                 vec![node]
-            }
+            }),
             _ => unreachable!("native DOM: unhandled View variant"),
         }
     }

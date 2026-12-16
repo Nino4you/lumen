@@ -26,6 +26,9 @@ pub struct Element {
     pub on_focus: Option<Rc<dyn Fn()>>,
     /// Other DOM events (`on:<name>`): event type and handler.
     pub events: Vec<(&'static str, EventHandler)>,
+    /// The `view!` or `el` call that built this element (feature `lens`).
+    #[cfg(feature = "lens")]
+    pub origin: Option<lumivy_core::lens::Origin>,
 }
 
 /// The whole view tree.
