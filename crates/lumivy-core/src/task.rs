@@ -7,7 +7,7 @@
 //! Wakers may be called from any thread; the tasks still run on the thread
 //! that spawned them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -83,6 +83,17 @@ thread_local! {
             scheduled: AtomicBool::new(false),
         }),
     };
+    static CURRENT_TASK: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
+    static ABORT_CURRENT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Abort the task currently being polled once its poll returns. Used when a
+/// task has failed and only needs to unwind before the error is reported.
+#[doc(hidden)]
+pub fn abort_current() {
+    if CURRENT_TASK.with(Cell::get).is_some() {
+        ABORT_CURRENT.with(|c| c.set(true));
+    }
 }
 
 /// Handle to a spawned task. Dropping it does not cancel the task.
@@ -195,14 +206,18 @@ pub fn run_until_stalled() -> usize {
                     continue;
                 };
                 polls += 1;
+                let prev_task = CURRENT_TASK.with(|c| c.replace(Some((idx, gen))));
+                let prev_abort = ABORT_CURRENT.with(|c| c.replace(false));
                 let done = fut
                     .as_mut()
                     .poll(&mut Context::from_waker(&waker))
                     .is_ready();
+                let abort = ABORT_CURRENT.with(|c| c.replace(prev_abort));
+                CURRENT_TASK.with(|c| c.set(prev_task));
                 let mut slots = ex.slots.borrow_mut();
                 let slot = &mut slots[idx as usize];
                 let aborted = matches!(slot, Slot::Aborted(_));
-                if done || aborted {
+                if done || aborted || abort {
                     *slot = Slot::Free(gen.wrapping_add(1));
                     drop(slots);
                     ex.free.borrow_mut().push(idx);

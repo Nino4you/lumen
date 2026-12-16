@@ -152,10 +152,15 @@ impl Routes {
 
     fn lazy_chunks(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
+        let mut seen = Vec::new();
         self.flatten("", &mut Vec::new(), &mut |pattern, chain| {
-            if let Some(Entry::Lazy { chunk, .. }) = chain.last().map(|e| &**e) {
-                out.push((pattern, chunk.clone()));
+            if seen.contains(&pattern) {
+                return;
             }
+            if let Some(Entry::Lazy { chunk, .. }) = chain.last().map(|e| &**e) {
+                out.push((pattern.clone(), chunk.clone()));
+            }
+            seen.push(pattern);
         });
         out
     }

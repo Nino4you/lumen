@@ -37,6 +37,27 @@ fn pending_lazy_route_renders_fallback() {
 }
 
 #[test]
+fn earlier_eager_route_wins_over_lazy_duplicate() {
+    let routes = Routes::new()
+        .route("/report", |_| view! { <p>"sofort"</p> })
+        .lazy_route(
+            "/report",
+            "report",
+            |_| async {
+                view! { <p>"spaeter"</p> }
+            },
+            || View::Empty,
+        );
+    let router = routes.router_at("/report");
+    assert_eq!(router.lazy_chunk("/report"), None);
+    assert_eq!(
+        render_to_string(&routes_view(&router, &routes)),
+        "<p>sofort</p>"
+    );
+    assert!(!render_to_string(&link(&router, "/report", "Bericht")).contains("data-lumivy-preload"));
+}
+
+#[test]
 fn links_to_lazy_routes_carry_the_chunk_preload_attribute() {
     let routes = Routes::new()
         .route("/", |_| view! { <h1>"Start"</h1> })

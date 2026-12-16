@@ -315,7 +315,12 @@ def lazy_fullstack(page, dist):
                 route.continue_()
 
         retry.on("pageerror", lambda error: retry_errors.append(str(error)))
-        retry.on("requestfailed", lambda request: failures.append(request.url))
+        retry.on(
+            "requestfailed",
+            lambda request: failures.append(request.url)
+            if request.url.endswith("/chunks/report.wasm")
+            else None,
+        )
         retry.route("**/chunks/report.wasm", fail_first)
         try:
             retry.goto(url)
@@ -325,7 +330,7 @@ def lazy_fullstack(page, dist):
                     break
                 retry.wait_for_timeout(50)
             assert failures, "visible link should preload and fail once"
-            retry.wait_for_timeout(50)
+            retry.evaluate("new Promise((resolve) => setTimeout(resolve, 0))")
             retry.locator('a[href="/report"]').click()
             expect(retry.locator("#report-summary")).to_contain_text("Primzahlen bis 20000: 2262")
             assert len(attempts) >= 2, attempts

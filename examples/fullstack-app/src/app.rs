@@ -322,8 +322,15 @@ pub fn app_routes() -> Routes {
 
 /// Chunk needed before hydrating `path`, using the same matching as the app.
 pub fn lazy_chunk_for(path: &str) -> Option<String> {
-    let routes = app_routes();
-    routes.router_at(path).lazy_chunk(path).map(str::to_owned)
+    let scope = lumivy::Scope::new();
+    let chunk = scope.run(|| {
+        app_routes()
+            .router_at(path)
+            .lazy_chunk(path)
+            .map(str::to_owned)
+    });
+    scope.dispose_all();
+    chunk
 }
 
 /// Build the full application view tree and return `(View, Router, AppCtx)`.

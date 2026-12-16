@@ -31,18 +31,16 @@ function instantiate(chunk, exports, table) {
             return r;
         });
         const imp = imports(exports, table);
-        p = (WebAssembly.instantiateStreaming
+        const promise = (WebAssembly.instantiateStreaming
             ? WebAssembly.instantiateStreaming(res, imp)
             : res.then((r) => r.arrayBuffer()).then((b) => WebAssembly.instantiate(b, imp))
-        ).then((r) => r.instance.exports, (e) => ({ error: String(e) }));
-        CHUNKS.set(chunk, p);
-        p.then((ex) => {
-            if (ex && ex.error) {
-                if (CHUNKS.get(chunk) === p) CHUNKS.delete(chunk);
-            } else {
-                READY.set(chunk, ex);
-            }
+        ).then((r) => r.instance.exports, (e) => {
+            if (CHUNKS.get(chunk) === promise) CHUNKS.delete(chunk);
+            return { error: String(e) };
         });
+        p = promise;
+        CHUNKS.set(chunk, p);
+        p.then((ex) => { if (!ex.error) READY.set(chunk, ex); });
     }
     return p;
 }
@@ -85,6 +83,7 @@ export function ls_watch_preload(exports, table) {
     WATCHING = true;
     const seen = new WeakSet();
     const preload = (el) => {
+        if (!el || el.isConnected === false) return;
         const chunk = el.getAttribute && el.getAttribute('data-lumivy-preload');
         if (!chunk) return;
         if (io) io.unobserve(el);
@@ -177,6 +176,7 @@ pub async fn load_or_throw(chunk: &'static str, entry: &'static str) -> u32 {
         Ok(index) => index,
         Err(e) => {
             ls_throw_later(&e);
+            lumivy_core::task::abort_current();
             std::future::pending().await
         }
     }
