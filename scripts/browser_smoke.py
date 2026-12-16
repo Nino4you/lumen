@@ -153,20 +153,39 @@ def starter(page, binary, root):
                 page.get_by_role("button", name="Remove Write & publish").click()
                 expect(page.get_by_text("No tasks yet.")).to_be_visible()
     # A generated directory inside the app must not cause a rebuild loop.
-    with subprocess.Popen([binary, "dev", "--port", "0", "--out-dir", "dev-bundle"],
-                          env={**os.environ, "CARGO_TARGET_DIR": str(app.parent / "starter-target")},
-                          cwd=app, stdout=subprocess.PIPE, encoding="utf-8") as dev:
+    log_path = app.parent / "dev.log"
+    with open(log_path, "w", encoding="utf-8") as log, \
+            subprocess.Popen([binary, "dev", "--port", "0", "--out-dir", "dev-bundle"],
+                             env={**os.environ, "CARGO_TARGET_DIR": str(app.parent / "starter-target")},
+                             cwd=app, stdout=subprocess.PIPE, stderr=log, encoding="utf-8") as dev:
         try:
             url = dev.stdout.readline().strip().split()[-1]
             assert url.startswith("http://127.0.0.1:") and not url.endswith(":0")
             page.goto(url)
             expect(page.locator("main p")).to_have_text("Count: 0")
-            source.write_text(original.replace("Hello Lumivy", "Updated"), encoding="utf-8")
-            expect(page.locator("main h1")).to_have_text("Updated", timeout=30000)
+            # Markup only: template hot reload, no cargo build.
+            builds = log_path.read_text(encoding="utf-8").count("built in")
+            markup = original.replace("Hello Lumivy", "Updated").replace(
+                '<h1>"Updated"</h1>', '<h1 class="hot">"Updated"</h1>\n            <hr/>')
+            source.write_text(markup, encoding="utf-8")
+            expect(page.locator("main h1.hot")).to_have_text("Updated", timeout=30000)
+            expect(page.locator("main hr")).to_have_count(1)
+            page.get_by_role("button", name="Increment").click()
+            expect(page.locator("main p")).to_have_text("Count: 1")
+            text = log_path.read_text(encoding="utf-8")
+            assert "templates updated" in text and text.count("built in") == builds, text
+            # Code: a real build.
+            source.write_text(markup.replace("*n += 1", "*n += 5"), encoding="utf-8")
+            page.wait_for_function("document.querySelector('main p').textContent === 'Count: 0'"
+                                   " && !window.$lumivyTpl", timeout=60000)
+            page.get_by_role("button", name="Increment").click()
+            expect(page.locator("main p")).to_have_text("Count: 5")
+            expect(page.locator("main h1.hot")).to_have_text("Updated")
             page.goto("about:blank")
         finally:
             dev.terminate()
-    print("ok: all five starters, diagnostics, recovery, WASM, interactions and live reload")
+            source.write_text(original, encoding="utf-8")
+    print("ok: all five starters, diagnostics, recovery, WASM, interactions, live and template reload")
 
 
 def todo(page, dist):

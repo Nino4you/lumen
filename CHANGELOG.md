@@ -69,7 +69,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the changed templates itself, serves them with the page and reloads
   without running cargo. Any other change, including expressions inside
   `view!`, new or removed dynamic parts, and fullstack mode, builds as
-  before. The log says `templates updated in N ms (no cargo build)`.
+  before. The log says `templates updated in N ms (no cargo build)`;
+  `hot_signal` values survive the reload. The browser smoke test covers
+  both paths.
 
 ### Changed
 
