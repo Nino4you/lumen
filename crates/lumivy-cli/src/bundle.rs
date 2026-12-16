@@ -63,7 +63,7 @@ fn parse_name_in(cargo_toml: &str, section: &str) -> Option<String> {
     None
 }
 
-fn extract_json_str(json: &str, key: &str) -> Option<String> {
+pub(crate) fn extract_json_str(json: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\":\"");
     let start = json.find(&needle)? + needle.len();
     let mut chars = json[start..].chars();

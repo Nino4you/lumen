@@ -59,3 +59,26 @@ fn hooks_enable_hot_templates_only_when_a_template_is_emitted() {
     assert!(!without.contains("enable_hot_templates"), "{without}");
     assert!(!without.contains("tpl_view_hot"), "{without}");
 }
+
+#[test]
+fn skeleton_ignores_markup_but_not_code() {
+    use lumivy_template::expand_skeleton;
+    let sk = |body: &str| expand_skeleton(input("@crate (::lumivy_view) @hooks (::h)", body));
+    let (a, ta) = sk(BODY);
+    let (b, tb) = sk(&BODY
+        .replace("\"Go\"", "\"Los\"")
+        .replace("class=\"row\"", "class=\"row wide\" title=\"t\""));
+    assert_eq!(a, b);
+    assert_ne!(ta[0].html, tb[0].html);
+    assert_eq!(ta[0].holes, tb[0].holes);
+    assert!(!a.contains("Go"), "{a}");
+
+    let (c, _) = sk(&BODY.replace("{name}", "{name.len()}"));
+    assert_ne!(a, c);
+    let (d, _) = sk(&BODY.replace("go()", "stop()"));
+    assert_ne!(a, d);
+    // The normal expansion is unaffected by an earlier skeleton run.
+    assert!(expand(input("@crate (::lumivy_view)", BODY))
+        .to_string()
+        .contains("\"<div class=\\\"row\\\">"));
+}

@@ -826,6 +826,9 @@ fn push_cfg_attr(out: &mut Vec<TokenTree>, negated: bool) {
 }
 
 fn emit_wasm_cfg_pair(wasm_ts: TokenStream, native_ts: TokenStream) -> TokenStream {
+    if crate::template::skeleton() {
+        return TokenStream::from(brace(wasm_ts));
+    }
     let mut out = Vec::new();
     push_cfg_attr(&mut out, false);
     out.push(brace(wasm_ts));
@@ -855,7 +858,7 @@ pub(crate) fn emit_node(krate: &[TokenTree], node: Node) -> TokenStream {
         } => emit_component(krate, path, args, children),
         Node::Element(el) => {
             if let Some(tpl) = crate::template::try_emit_element_template(krate, &el) {
-                emit_wasm_cfg_pair(tpl, emit_element(krate, el))
+                emit_wasm_cfg_pair(tpl, crate::template::in_native(|| emit_element(krate, el)))
             } else {
                 emit_element(krate, el)
             }
@@ -877,7 +880,12 @@ pub(crate) fn emit_nodes(krate: &[TokenTree], mut nodes: Vec<Node>) -> TokenStre
         1 => emit_node(krate, nodes.pop().unwrap()),
         _ => {
             let tpl = crate::template::try_emit_multi_root_template(krate, &nodes);
-            let items = nodes.into_iter().map(|n| emit_node(krate, n)).collect();
+            let emit_items = || nodes.into_iter().map(|n| emit_node(krate, n)).collect();
+            let items = if tpl.is_some() {
+                crate::template::in_native(emit_items)
+            } else {
+                emit_items()
+            };
             let mut out = Vec::new();
             push_path(&mut out, krate, "View");
             out.push(TokenTree::Punct(Punct::new(':', Spacing::Joint)));

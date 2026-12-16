@@ -7,6 +7,7 @@ mod dev;
 mod devconfig;
 mod devserver;
 mod guide;
+mod hot;
 mod report;
 mod scaffold;
 

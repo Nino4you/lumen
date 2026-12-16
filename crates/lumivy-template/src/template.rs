@@ -10,7 +10,7 @@ use crate::codegen::{
 };
 use crate::cursor::literal_string_exact;
 use crate::tok::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// Kind of one dynamic hole of a compiled template, in walk order. Together
 /// with the root count this is what generated code relies on, so an edit
@@ -40,6 +40,32 @@ pub struct CompiledTemplate {
 thread_local! {
     /// Templates emitted by the running expansion, in emission order.
     static EMITTED: RefCell<Vec<CompiledTemplate>> = const { RefCell::new(Vec::new()) };
+    /// Skeleton mode: leave template contents and native branches out of the
+    /// output, so two bodies that differ only in template markup expand alike.
+    static SKELETON: Cell<bool> = const { Cell::new(false) };
+    /// Inside a `not(wasm32)` branch: templates there never run, so they get
+    /// no key and do not count.
+    static NATIVE_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Runs `f` for code that only `not(wasm32)` builds compile.
+pub(crate) fn in_native<T>(f: impl FnOnce() -> T) -> T {
+    NATIVE_DEPTH.with(|d| d.set(d.get() + 1));
+    let out = f();
+    NATIVE_DEPTH.with(|d| d.set(d.get() - 1));
+    out
+}
+
+fn in_native_branch() -> bool {
+    NATIVE_DEPTH.with(|d| d.get() > 0)
+}
+
+pub(crate) fn set_skeleton(on: bool) {
+    SKELETON.with(|s| s.set(on));
+}
+
+pub(crate) fn skeleton() -> bool {
+    SKELETON.with(|s| s.get())
 }
 
 /// Starts a new expansion: template indexes count from 0 again.
@@ -57,8 +83,11 @@ pub(crate) fn emitted_count() -> usize {
     EMITTED.with(|e| e.borrow().len())
 }
 
-fn record_emitted(first_tag: &str, root_count: u8, compiled: &CompileOut) -> u32 {
-    EMITTED.with(|e| {
+fn record_emitted(first_tag: &str, root_count: u8, compiled: &CompileOut) -> Option<u32> {
+    if in_native_branch() {
+        return None;
+    }
+    Some(EMITTED.with(|e| {
         let mut e = e.borrow_mut();
         let index = e.len() as u32;
         e.push(CompiledTemplate {
@@ -78,7 +107,7 @@ fn record_emitted(first_tag: &str, root_count: u8, compiled: &CompileOut) -> u32
                 .collect(),
         });
         index
-    })
+    }))
 }
 
 /// `name!()` with call-site span.
@@ -136,7 +165,7 @@ fn emit_debug_cfg_pair(hot: TokenStream, plain: TokenStream) -> TokenStream {
 /// line!(), column!(), index, ..)` so `lumivy dev` can swap HTML and walk.
 fn emit_tpl_view_call(
     krate: &[TokenTree],
-    index: u32,
+    index: Option<u32>,
     html: &str,
     walk: &[u8],
     first_tag: &str,
@@ -152,6 +181,23 @@ fn emit_tpl_view_call(
             holes,
         ]
     };
+    let Some(index) = index else {
+        return emit_view_convert_call(krate, "tpl_view", args(holes));
+    };
+    if skeleton() {
+        // Only the index and the holes are code; the rest may change freely.
+        return emit_view_convert_call(
+            krate,
+            "tpl_view_hot",
+            vec![
+                TokenStream::from(TokenTree::Literal(Literal::from_source(
+                    &index.to_string(),
+                    Span::call_site(),
+                ))),
+                holes,
+            ],
+        );
+    }
     let mut hot_args = vec![
         emit_builtin_macro("file"),
         emit_builtin_macro("line"),
