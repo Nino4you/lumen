@@ -13,6 +13,7 @@ mod hot;
 mod report;
 mod scaffold;
 mod size;
+mod split;
 mod wasm;
 
 use args::{help, parse_args, Cmd};

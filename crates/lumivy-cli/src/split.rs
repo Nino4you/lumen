@@ -1,0 +1,1045 @@
+//! WebAssembly splitter for `lumivy build --split`.
+//!
+//! Input is cargo's `wasm32` output linked with `--emit-relocs`, before
+//! `wasm-bindgen`. Every `#[lazy]` body is exported as
+//! `__lumivy_lazy#<chunk>#<path>`. The splitter follows direct calls (from
+//! the relocations) to find the code only those entries use, moves it into
+//! one module per chunk and leaves a 3-byte `unreachable` body in its place
+//! in the main module, so no function index of the main module changes.
+//!
+//! A chunk imports the main module's memory, function table and globals
+//! (`main.memory`, `main.__lumivy_table`, `main.__lumivy_g<i>`). It calls
+//! main functions through stubs that `call_indirect` a table slot the main
+//! module reserves for them. Data, address-taken functions (vtables,
+//! closures) and code needed by more than one chunk stay in the main module.
+
+use crate::report::quote;
+use crate::wasm::{sections, Reader};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) const ENTRY_PREFIX: &str = "__lumivy_lazy#";
+/// Globals of the main module are exported as `__lumivy_g<index>`.
+const GLOBAL_EXPORT: &str = "__lumivy_g";
+
+/// Result of a split: the new main module and one module per chunk.
+pub(crate) struct Split {
+    pub(crate) main: Vec<u8>,
+    pub(crate) chunks: Vec<Chunk>,
+}
+
+pub(crate) struct Chunk {
+    pub(crate) name: String,
+    pub(crate) wasm: Vec<u8>,
+    /// Export names of the `#[lazy]` functions in this chunk.
+    pub(crate) entries: Vec<String>,
+    /// Functions moved out of the main module.
+    pub(crate) functions: usize,
+}
+
+// Relocation types (tool-conventions/Linking.md).
+const R_FUNCTION_INDEX_LEB: u8 = 0;
+const R_FUNCTION_INDEX_I32: u8 = 26;
+
+#[derive(Clone, Copy)]
+struct Reloc {
+    ty: u8,
+    offset: u32,
+    symbol: u32,
+}
+
+/// Direct callees and relocations, per defined function.
+type CallGraph = (Vec<Vec<u32>>, Vec<Vec<Reloc>>);
+
+#[derive(Clone)]
+struct Export {
+    name: String,
+    kind: u8,
+    index: u32,
+}
+
+struct Module<'a> {
+    raw: Vec<(u8, &'a str, &'a [u8])>,
+    func_import_types: Vec<u32>,
+    imported_globals: u32,
+    imported_tables: u32,
+    imported_memories: u32,
+    func_types: Vec<u32>,
+    /// Function bodies (without the size prefix) with their offset in the
+    /// code section payload.
+    bodies: Vec<(usize, &'a [u8])>,
+    exports: Vec<Export>,
+    start: Option<u32>,
+    elem_funcs: BTreeSet<u32>,
+    /// `(valtype, mutable)` per defined global.
+    globals: Vec<(u8, bool)>,
+    /// `(flags, min, max)` of the defined memory.
+    memory: Option<(u8, u32, Option<u32>)>,
+    /// Function index per symbol index (`None` for other symbols).
+    symbols: Vec<Option<u32>>,
+    code_relocs: Vec<Reloc>,
+}
+
+fn err<T>(msg: impl Into<String>) -> Result<T, String> {
+    Err(format!("split: {}", msg.into()))
+}
+
+fn bad() -> String {
+    "split: malformed WebAssembly module".to_string()
+}
+
+impl<'a> Module<'a> {
+    fn parse(wasm: &'a [u8]) -> Result<Self, String> {
+        let secs = sections(wasm).ok_or_else(bad)?;
+        let mut m = Module {
+            raw: secs.iter().map(|s| (s.id, s.name, s.data)).collect(),
+            func_import_types: Vec::new(),
+            imported_globals: 0,
+            imported_tables: 0,
+            imported_memories: 0,
+            func_types: Vec::new(),
+            bodies: Vec::new(),
+            exports: Vec::new(),
+            start: None,
+            elem_funcs: BTreeSet::new(),
+            globals: Vec::new(),
+            memory: None,
+            symbols: Vec::new(),
+            code_relocs: Vec::new(),
+        };
+        let code_index = secs.iter().position(|s| s.id == 10);
+        for s in &secs {
+            let mut r = Reader::new(s.data);
+            match s.id {
+                2 => m.parse_imports(&mut r).ok_or_else(bad)?,
+                3 => {
+                    for _ in 0..r.u32().ok_or_else(bad)? {
+                        m.func_types.push(r.u32().ok_or_else(bad)?);
+                    }
+                }
+                5 => {
+                    if r.u32().ok_or_else(bad)? != 1 {
+                        return err("expected one memory");
+                    }
+                    let flags = r.byte().ok_or_else(bad)?;
+                    let min = r.u32().ok_or_else(bad)?;
+                    let max = if flags & 1 != 0 {
+                        Some(r.u32().ok_or_else(bad)?)
+                    } else {
+                        None
+                    };
+                    m.memory = Some((flags, min, max));
+                }
+                6 => m.parse_globals(&mut r).ok_or_else(bad)?,
+                7 => {
+                    for _ in 0..r.u32().ok_or_else(bad)? {
+                        let name = r.name().ok_or_else(bad)?.to_string();
+                        let kind = r.byte().ok_or_else(bad)?;
+                        let index = r.u32().ok_or_else(bad)?;
+                        m.exports.push(Export { name, kind, index });
+                    }
+                }
+                8 => m.start = Some(r.u32().ok_or_else(bad)?),
+                9 => m.parse_elems(&mut r)?,
+                10 => {
+                    for _ in 0..r.u32().ok_or_else(bad)? {
+                        let len = r.u32().ok_or_else(bad)? as usize;
+                        let at = r.pos;
+                        m.bodies.push((at, r.bytes(len).ok_or_else(bad)?));
+                    }
+                }
+                0 if s.name == "linking" => m.parse_linking(&mut r).ok_or_else(bad)?,
+                0 if s.name == "reloc.CODE" => {
+                    let target = r.u32().ok_or_else(bad)? as usize;
+                    if Some(target) != code_index {
+                        return err("reloc.CODE does not point at the code section");
+                    }
+                    m.code_relocs = parse_relocs(&mut r).ok_or_else(bad)?;
+                }
+                _ => {}
+            }
+        }
+        if m.symbols.is_empty() || m.code_relocs.is_empty() {
+            return err("no relocations; link with `-C link-arg=--emit-relocs`");
+        }
+        if m.imported_globals + m.imported_tables + m.imported_memories > 0 {
+            return err("modules that import memory, tables or globals are not supported");
+        }
+        if m.memory.is_none() {
+            return err("no memory");
+        }
+        Ok(m)
+    }
+
+    fn parse_imports(&mut self, r: &mut Reader<'_>) -> Option<()> {
+        for _ in 0..r.u32()? {
+            r.name()?;
+            r.name()?;
+            match r.byte()? {
+                0 => self.func_import_types.push(r.u32()?),
+                1 => {
+                    r.byte()?;
+                    limits(r)?;
+                    self.imported_tables += 1;
+                }
+                2 => {
+                    limits(r)?;
+                    self.imported_memories += 1;
+                }
+                3 => {
+                    r.byte()?;
+                    r.byte()?;
+                    self.imported_globals += 1;
+                }
+                4 => {
+                    r.byte()?;
+                    r.u32()?;
+                }
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    fn parse_globals(&mut self, r: &mut Reader<'_>) -> Option<()> {
+        for _ in 0..r.u32()? {
+            let ty = r.byte()?;
+            let mutable = r.byte()? == 1;
+            skip_const_expr(r)?;
+            self.globals.push((ty, mutable));
+        }
+        Some(())
+    }
+
+    fn parse_elems(&mut self, r: &mut Reader<'_>) -> Result<(), String> {
+        for _ in 0..r.u32().ok_or_else(bad)? {
+            let flags = r.u32().ok_or_else(bad)?;
+            match flags {
+                0 => {
+                    skip_const_expr(r).ok_or_else(bad)?;
+                }
+                1 | 3 => {
+                    r.byte().ok_or_else(bad)?;
+                }
+                2 => {
+                    r.u32().ok_or_else(bad)?;
+                    skip_const_expr(r).ok_or_else(bad)?;
+                    r.byte().ok_or_else(bad)?;
+                }
+                _ => return err(format!("element segment kind {flags} is not supported")),
+            }
+            for _ in 0..r.u32().ok_or_else(bad)? {
+                self.elem_funcs.insert(r.u32().ok_or_else(bad)?);
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_linking(&mut self, r: &mut Reader<'_>) -> Option<()> {
+        if r.u32()? != 2 {
+            return None;
+        }
+        while !r.done() {
+            let kind = r.byte()?;
+            let len = r.u32()? as usize;
+            let body = r.bytes(len)?;
+            if kind != 8 {
+                continue;
+            }
+            let mut s = Reader::new(body);
+            for _ in 0..s.u32()? {
+                let sym_kind = s.byte()?;
+                let flags = s.u32()?;
+                let undefined = flags & 0x10 != 0;
+                let explicit_name = flags & 0x40 != 0;
+                match sym_kind {
+                    // function, global, tag, table
+                    0 | 2 | 4 | 5 => {
+                        let index = s.u32()?;
+                        if !undefined || explicit_name {
+                            s.name()?;
+                        }
+                        self.symbols.push((sym_kind == 0).then_some(index));
+                    }
+                    1 => {
+                        s.name()?;
+                        if !undefined {
+                            s.u32()?;
+                            s.u32()?;
+                            s.u32()?;
+                        }
+                        self.symbols.push(None);
+                    }
+                    3 => {
+                        s.u32()?;
+                        self.symbols.push(None);
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn imported_funcs(&self) -> u32 {
+        self.func_import_types.len() as u32
+    }
+
+    fn func_type(&self, f: u32) -> u32 {
+        let n = self.imported_funcs();
+        if f < n {
+            self.func_import_types[f as usize]
+        } else {
+            self.func_types[(f - n) as usize]
+        }
+    }
+
+    /// Direct callees per defined function, and the relocations per body.
+    fn call_graph(&self) -> Result<CallGraph, String> {
+        let mut calls = vec![Vec::new(); self.bodies.len()];
+        let mut relocs = vec![Vec::new(); self.bodies.len()];
+        let mut relocs_sorted = self.code_relocs.clone();
+        relocs_sorted.sort_by_key(|r| r.offset);
+        let mut b = 0;
+        for rel in relocs_sorted {
+            let off = rel.offset as usize;
+            while b < self.bodies.len() && self.bodies[b].0 + self.bodies[b].1.len() <= off {
+                b += 1;
+            }
+            if b == self.bodies.len() || off < self.bodies[b].0 {
+                return err("relocation outside a function body");
+            }
+            if matches!(rel.ty, R_FUNCTION_INDEX_LEB | R_FUNCTION_INDEX_I32) {
+                let Some(Some(f)) = self.symbols.get(rel.symbol as usize) else {
+                    return err("relocation to an unknown function symbol");
+                };
+                calls[b].push(*f);
+            }
+            relocs[b].push(rel);
+        }
+        Ok((calls, relocs))
+    }
+}
+
+fn limits(r: &mut Reader<'_>) -> Option<()> {
+    let flags = r.byte()?;
+    r.u32()?;
+    if flags & 1 != 0 {
+        r.u32()?;
+    }
+    Some(())
+}
+
+/// Skips a constant expression up to and including `end`.
+fn skip_const_expr(r: &mut Reader<'_>) -> Option<()> {
+    loop {
+        match r.byte()? {
+            0x0b => return Some(()),
+            0x41 | 0x23 | 0xd2 => {
+                // i32.const (signed LEB, same length rules), global.get, ref.func
+                r.u32_any()?;
+            }
+            0x42 => {
+                r.u64_any()?;
+            }
+            0x43 => {
+                r.bytes(4)?;
+            }
+            0x44 => {
+                r.bytes(8)?;
+            }
+            0xd0 => {
+                r.byte()?;
+            }
+            0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e => {}
+            _ => return None,
+        }
+    }
+}
+
+fn parse_relocs(r: &mut Reader<'_>) -> Option<Vec<Reloc>> {
+    let count = r.u32()?;
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let ty = r.byte()?;
+        let offset = r.u32()?;
+        let symbol = r.u32()?;
+        if matches!(
+            ty,
+            3 | 4 | 5 | 8 | 9 | 11 | 14 | 15 | 16 | 17 | 21 | 22 | 23 | 25
+        ) {
+            r.u32_any()?;
+        }
+        out.push(Reloc { ty, offset, symbol });
+    }
+    Some(out)
+}
+
+/// Splits `wasm`. Returns `None` when it has no `#[lazy]` entries.
+pub(crate) fn split(wasm: &[u8]) -> Result<Option<Split>, String> {
+    let m = Module::parse(wasm)?;
+    let n_imp = m.imported_funcs();
+    let (calls, relocs) = m.call_graph()?;
+
+    // Entries per chunk.
+    let mut chunks: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
+    for e in m.exports.iter().filter(|e| e.kind == 0) {
+        if let Some(rest) = e.name.strip_prefix(ENTRY_PREFIX) {
+            let chunk = rest.split('#').next().unwrap_or_default();
+            if chunk.is_empty()
+                || !chunk
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return err(format!("invalid chunk name in `{}`", e.name));
+            }
+            if e.index < n_imp {
+                return err(format!("`{}` is not a defined function", e.name));
+            }
+            chunks
+                .entry(chunk.to_string())
+                .or_default()
+                .push((e.name.clone(), e.index));
+        }
+    }
+    if chunks.is_empty() {
+        return Ok(None);
+    }
+
+    let callees = |f: u32| -> &[u32] {
+        if f < n_imp {
+            &[]
+        } else {
+            &calls[(f - n_imp) as usize]
+        }
+    };
+    let closure = |roots: &mut Vec<u32>, set: &mut BTreeSet<u32>, stop: &BTreeSet<u32>| {
+        while let Some(f) = roots.pop() {
+            if stop.contains(&f) || !set.insert(f) {
+                continue;
+            }
+            roots.extend(callees(f).iter().copied());
+        }
+    };
+
+    // Main: everything reachable from other exports, start and the table.
+    let mut main = BTreeSet::new();
+    let mut roots: Vec<u32> = m
+        .exports
+        .iter()
+        .filter(|e| e.kind == 0 && !e.name.starts_with(ENTRY_PREFIX))
+        .map(|e| e.index)
+        .chain(m.start)
+        .chain(m.elem_funcs.iter().copied())
+        .collect();
+    closure(&mut roots, &mut main, &BTreeSet::new());
+
+    // Per chunk, until no function is claimed by two chunks.
+    let members = loop {
+        let mut members: BTreeMap<&str, BTreeSet<u32>> = BTreeMap::new();
+        for (name, entries) in &chunks {
+            let mut set = BTreeSet::new();
+            let mut roots: Vec<u32> = entries.iter().map(|e| e.1).collect();
+            closure(&mut roots, &mut set, &main);
+            members.insert(name, set);
+        }
+        let mut seen = BTreeSet::new();
+        let mut shared: Vec<u32> = Vec::new();
+        for set in members.values() {
+            for &f in set {
+                if !seen.insert(f) {
+                    shared.push(f);
+                }
+            }
+        }
+        if shared.is_empty() {
+            break members;
+        }
+        // Shared code stays in main, with everything it calls.
+        closure(&mut shared, &mut main, &BTreeSet::new());
+    };
+    for (name, entries) in &chunks {
+        if entries.iter().any(|e| main.contains(&e.1)) {
+            return err(format!(
+                "a `#[lazy]` function of chunk `{name}` is also called directly"
+            ));
+        }
+    }
+
+    // Main functions that chunks call get table slots after the existing ones.
+    let mut shared: Vec<u32> = Vec::new();
+    let mut slot_of: BTreeMap<u32, u32> = BTreeMap::new();
+    for set in members.values() {
+        for &f in set {
+            for &c in callees(f) {
+                if !set.contains(&c) && !slot_of.contains_key(&c) {
+                    slot_of.insert(c, shared.len() as u32);
+                    shared.push(c);
+                }
+            }
+        }
+    }
+    let table_min = table_limits(&m)?;
+    let slot_base = table_min;
+    let new_table_min = table_min + shared.len() as u32;
+
+    let moved: BTreeSet<u32> = members.values().flatten().copied().collect();
+    let main_wasm = emit_main(&m, &moved, &shared, slot_base, new_table_min)?;
+
+    let mut out = Vec::new();
+    for (name, set) in &members {
+        let entries = &chunks[*name];
+        let wasm = emit_chunk(
+            &m,
+            set,
+            entries,
+            &relocs,
+            &slot_of,
+            slot_base,
+            new_table_min,
+        )?;
+        out.push(Chunk {
+            name: name.to_string(),
+            wasm,
+            entries: entries.iter().map(|e| e.0.clone()).collect(),
+            functions: set.len(),
+        });
+    }
+    Ok(Some(Split {
+        main: main_wasm,
+        chunks: out,
+    }))
+}
+
+/// Copies `wasm` without the `linking` and `reloc.*` sections.
+pub(crate) fn strip_link_sections(wasm: &[u8]) -> Result<Vec<u8>, String> {
+    let secs = sections(wasm).ok_or_else(bad)?;
+    let mut out = b"\0asm\x01\0\0\0".to_vec();
+    for s in secs {
+        match s.id {
+            0 if s.name == "linking" || s.name.starts_with("reloc.") => {}
+            0 => custom(&mut out, s.name, s.data),
+            id => section(&mut out, id, s.data),
+        }
+    }
+    Ok(out)
+}
+
+/// `chunks.json`: chunk files and their `#[lazy]` entries, for preload links.
+pub(crate) fn manifest(chunks: &[Chunk]) -> String {
+    let body = chunks
+        .iter()
+        .map(|c| {
+            let entries = c
+                .entries
+                .iter()
+                .map(|e| quote(e))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                r#"{}:{{"file":{},"entries":[{entries}]}}"#,
+                quote(&c.name),
+                quote(&format!("chunks/{}.wasm", c.name))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(r#"{{"version":1,"chunks":{{{body}}}}}"#)
+}
+
+/// Current minimum size of the one funcref table.
+fn table_limits(m: &Module<'_>) -> Result<u32, String> {
+    let Some((_, _, data)) = m.raw.iter().find(|s| s.0 == 4) else {
+        return err("no function table");
+    };
+    let mut r = Reader::new(data);
+    if r.u32().ok_or_else(bad)? != 1 || r.byte().ok_or_else(bad)? != 0x70 {
+        return err("expected one funcref table");
+    }
+    r.byte().ok_or_else(bad)?;
+    r.u32().ok_or_else(bad)
+}
+
+fn emit_main(
+    m: &Module<'_>,
+    moved: &BTreeSet<u32>,
+    shared: &[u32],
+    slot_base: u32,
+    table_min: u32,
+) -> Result<Vec<u8>, String> {
+    let n_imp = m.imported_funcs();
+    let mut out = b"\0asm\x01\0\0\0".to_vec();
+    let mut wrote_elem = false;
+    for &(id, name, data) in &m.raw {
+        match id {
+            0 if name == "linking" || name.starts_with("reloc.") => {}
+            0 => custom(&mut out, name, data),
+            4 => {
+                // One funcref table without a maximum, so chunks can grow it.
+                let mut t = vec![1, 0x70, 0];
+                leb(table_min, &mut t);
+                section(&mut out, 4, &t);
+            }
+            7 => {
+                let mut e = Vec::new();
+                let kept: Vec<&Export> = m
+                    .exports
+                    .iter()
+                    .filter(|e| !(e.kind == 0 && e.name.starts_with(ENTRY_PREFIX)))
+                    .collect();
+                let globals = m.globals.len() as u32;
+                leb(kept.len() as u32 + globals, &mut e);
+                for x in kept {
+                    name_bytes(&x.name, &mut e);
+                    e.push(x.kind);
+                    leb(x.index, &mut e);
+                }
+                for g in 0..globals {
+                    name_bytes(&format!("{GLOBAL_EXPORT}{g}"), &mut e);
+                    e.push(3);
+                    leb(g, &mut e);
+                }
+                section(&mut out, 7, &e);
+            }
+            9 => {
+                section(&mut out, 9, &append_elem(data, shared, slot_base)?);
+                wrote_elem = true;
+            }
+            10..=12 if !wrote_elem => {
+                section(&mut out, 9, &append_elem(&[0], shared, slot_base)?);
+                wrote_elem = true;
+                emit_after_elem(&mut out, id, data, m, moved, n_imp);
+            }
+            _ => emit_after_elem(&mut out, id, data, m, moved, n_imp),
+        }
+    }
+    Ok(out)
+}
+
+fn emit_after_elem(
+    out: &mut Vec<u8>,
+    id: u8,
+    data: &[u8],
+    m: &Module<'_>,
+    moved: &BTreeSet<u32>,
+    n_imp: u32,
+) {
+    if id != 10 {
+        section(out, id, data);
+        return;
+    }
+    let mut c = Vec::with_capacity(data.len());
+    leb(m.bodies.len() as u32, &mut c);
+    for (i, (_, body)) in m.bodies.iter().enumerate() {
+        if moved.contains(&(n_imp + i as u32)) {
+            // No locals, `unreachable`, `end`.
+            c.extend_from_slice(&[3, 0, 0x00, 0x0b]);
+        } else {
+            leb(body.len() as u32, &mut c);
+            c.extend_from_slice(body);
+        }
+    }
+    section(out, 10, &c);
+}
+
+/// Adds an active segment at `offset` holding `funcs` to an element section.
+fn append_elem(data: &[u8], funcs: &[u32], offset: u32) -> Result<Vec<u8>, String> {
+    let mut r = Reader::new(data);
+    let count = r.u32().ok_or_else(bad)?;
+    let rest = &data[r.pos..];
+    let mut out = Vec::with_capacity(data.len() + funcs.len() * 3 + 8);
+    if funcs.is_empty() {
+        return Ok(data.to_vec());
+    }
+    leb(count + 1, &mut out);
+    out.extend_from_slice(rest);
+    out.push(0);
+    out.push(0x41);
+    sleb(offset as i64, &mut out);
+    out.push(0x0b);
+    leb(funcs.len() as u32, &mut out);
+    for &f in funcs {
+        leb(f, &mut out);
+    }
+    Ok(out)
+}
+
+fn emit_chunk(
+    m: &Module<'_>,
+    set: &BTreeSet<u32>,
+    entries: &[(String, u32)],
+    relocs: &[Vec<Reloc>],
+    slot_of: &BTreeMap<u32, u32>,
+    slot_base: u32,
+    table_min: u32,
+) -> Result<Vec<u8>, String> {
+    let n_imp = m.imported_funcs();
+    let own: Vec<u32> = set.iter().copied().collect();
+    let local_of: BTreeMap<u32, u32> = own
+        .iter()
+        .enumerate()
+        .map(|(i, &f)| (f, i as u32))
+        .collect();
+    // Stubs for the main functions this chunk calls.
+    let mut stubs: Vec<u32> = Vec::new();
+    let mut stub_of: BTreeMap<u32, u32> = BTreeMap::new();
+    for &f in &own {
+        for rel in &relocs[(f - n_imp) as usize] {
+            if !matches!(rel.ty, R_FUNCTION_INDEX_LEB | R_FUNCTION_INDEX_I32) {
+                continue;
+            }
+            let target = m.symbols[rel.symbol as usize].expect("function symbol");
+            if !local_of.contains_key(&target) && !stub_of.contains_key(&target) {
+                stub_of.insert(target, own.len() as u32 + stubs.len() as u32);
+                stubs.push(target);
+            }
+        }
+    }
+
+    let mut out = b"\0asm\x01\0\0\0".to_vec();
+    let types = m.raw.iter().find(|s| s.0 == 1).map(|s| s.2).unwrap_or(&[0]);
+    section(&mut out, 1, types);
+
+    // Imports: memory, table, every global in order.
+    let mut imp = Vec::new();
+    leb(2 + m.globals.len() as u32, &mut imp);
+    let (flags, min, max) = m.memory.expect("memory checked");
+    name_bytes("main", &mut imp);
+    name_bytes("memory", &mut imp);
+    imp.push(2);
+    imp.push(flags & 1);
+    leb(min, &mut imp);
+    if let Some(max) = max.filter(|_| flags & 1 != 0) {
+        leb(max, &mut imp);
+    }
+    name_bytes("main", &mut imp);
+    name_bytes("__lumivy_table", &mut imp);
+    imp.extend_from_slice(&[1, 0x70, 0]);
+    leb(table_min, &mut imp);
+    for (g, &(ty, mutable)) in m.globals.iter().enumerate() {
+        name_bytes("main", &mut imp);
+        name_bytes(&format!("{GLOBAL_EXPORT}{g}"), &mut imp);
+        imp.extend_from_slice(&[3, ty, u8::from(mutable)]);
+    }
+    section(&mut out, 2, &imp);
+
+    let mut funcs = Vec::new();
+    leb((own.len() + stubs.len()) as u32, &mut funcs);
+    for &f in own.iter().chain(&stubs) {
+        leb(m.func_type(f), &mut funcs);
+    }
+    section(&mut out, 3, &funcs);
+
+    let mut ex = Vec::new();
+    leb(entries.len() as u32, &mut ex);
+    for (name, f) in entries {
+        name_bytes(name, &mut ex);
+        ex.push(0);
+        leb(local_of[f], &mut ex);
+    }
+    section(&mut out, 7, &ex);
+
+    let mut code = Vec::new();
+    leb((own.len() + stubs.len()) as u32, &mut code);
+    for &f in &own {
+        let (start, body) = m.bodies[(f - n_imp) as usize];
+        let mut body = body.to_vec();
+        for rel in &relocs[(f - n_imp) as usize] {
+            let at = rel.offset as usize - start;
+            match rel.ty {
+                R_FUNCTION_INDEX_LEB => {
+                    let target = m.symbols[rel.symbol as usize].expect("function symbol");
+                    let new = local_of
+                        .get(&target)
+                        .or_else(|| stub_of.get(&target))
+                        .copied()
+                        .expect("callee mapped");
+                    patch_leb5(&mut body, at, new)?;
+                }
+                R_FUNCTION_INDEX_I32 => {
+                    return err("FUNCTION_INDEX_I32 relocation in code is not supported");
+                }
+                _ => {}
+            }
+        }
+        leb(body.len() as u32, &mut code);
+        code.extend_from_slice(&body);
+    }
+    for &target in &stubs {
+        let ty = m.func_type(target);
+        let params = param_count(m, ty)?;
+        let mut body = vec![0];
+        for p in 0..params {
+            body.push(0x20);
+            leb(p, &mut body);
+        }
+        body.push(0x41);
+        sleb(i64::from(slot_base + slot_of[&target]), &mut body);
+        body.push(0x11);
+        leb(ty, &mut body);
+        body.push(0);
+        body.push(0x0b);
+        leb(body.len() as u32, &mut code);
+        code.extend_from_slice(&body);
+    }
+    section(&mut out, 10, &code);
+    // wasm-opt reads the enabled features from here.
+    if let Some(&(_, name, data)) = m.raw.iter().find(|s| s.0 == 0 && s.1 == "target_features") {
+        custom(&mut out, name, data);
+    }
+    Ok(out)
+}
+
+fn param_count(m: &Module<'_>, ty: u32) -> Result<u32, String> {
+    let types = m
+        .raw
+        .iter()
+        .find(|s| s.0 == 1)
+        .map(|s| s.2)
+        .ok_or_else(bad)?;
+    let mut r = Reader::new(types);
+    let count = r.u32().ok_or_else(bad)?;
+    for i in 0..count {
+        if r.byte().ok_or_else(bad)? != 0x60 {
+            return err("unsupported type section entry");
+        }
+        let params = r.u32().ok_or_else(bad)?;
+        r.bytes(params as usize).ok_or_else(bad)?;
+        let results = r.u32().ok_or_else(bad)?;
+        r.bytes(results as usize).ok_or_else(bad)?;
+        if i == ty {
+            return Ok(params);
+        }
+    }
+    Err(bad())
+}
+
+/// Overwrites the 5-byte padded LEB at `at` with `value`.
+fn patch_leb5(body: &mut [u8], at: usize, value: u32) -> Result<(), String> {
+    let slot = body.get_mut(at..at + 5).ok_or_else(bad)?;
+    if slot[..4].iter().any(|b| b & 0x80 == 0) {
+        return err("relocated index is not a padded 5-byte LEB");
+    }
+    for (i, b) in slot.iter_mut().enumerate() {
+        let part = ((value >> (7 * i)) & 0x7f) as u8;
+        *b = if i < 4 { part | 0x80 } else { part };
+    }
+    Ok(())
+}
+
+fn leb(mut v: u32, out: &mut Vec<u8>) {
+    loop {
+        let b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn sleb(mut v: i64, out: &mut Vec<u8>) {
+    loop {
+        let b = (v & 0x7f) as u8;
+        v >>= 7;
+        if (v == 0 && b & 0x40 == 0) || (v == -1 && b & 0x40 != 0) {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn name_bytes(s: &str, out: &mut Vec<u8>) {
+    leb(s.len() as u32, out);
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn section(out: &mut Vec<u8>, id: u8, data: &[u8]) {
+    out.push(id);
+    leb(data.len() as u32, out);
+    out.extend_from_slice(data);
+}
+
+fn custom(out: &mut Vec<u8>, name: &str, data: &[u8]) {
+    let mut body = Vec::with_capacity(name.len() + 5 + data.len());
+    name_bytes(name, &mut body);
+    body.extend_from_slice(data);
+    section(out, 0, &body);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_lebs() {
+        let mut v = Vec::new();
+        sleb(64, &mut v);
+        assert_eq!(v, [0xc0, 0x00]);
+        v.clear();
+        sleb(-1, &mut v);
+        assert_eq!(v, [0x7f]);
+        let mut body = vec![0x80, 0x80, 0x80, 0x80, 0x00];
+        patch_leb5(&mut body, 0, 300).unwrap();
+        let mut r = Reader::new(&body);
+        assert_eq!(r.u32(), Some(300));
+        assert!(patch_leb5(&mut [1, 0, 0, 0, 0], 0, 1).is_err());
+    }
+
+    fn padded(v: u32, out: &mut Vec<u8>) {
+        for i in 0..5 {
+            let part = ((v >> (7 * i)) & 0x7f) as u8;
+            out.push(if i < 4 { part | 0x80 } else { part });
+        }
+    }
+
+    /// `main` (0) calls `shared` (2); the lazy entry (1) calls `shared` and
+    /// `only_lazy` (3); `pointer` (4) sits in the table.
+    fn module(with_relocs: bool) -> Vec<u8> {
+        let mut m = b"\0asm\x01\0\0\0".to_vec();
+        section(&mut m, 1, &[1, 0x60, 0, 0]);
+        section(&mut m, 3, &[5, 0, 0, 0, 0, 0]);
+        section(&mut m, 4, &[1, 0x70, 1, 2, 2]);
+        section(&mut m, 5, &[1, 0, 1]);
+        section(&mut m, 6, &[1, 0x7f, 1, 0x41, 0x10, 0x0b]);
+        let mut ex = Vec::new();
+        leb(2, &mut ex);
+        name_bytes("main", &mut ex);
+        ex.extend_from_slice(&[0, 0]);
+        name_bytes("__lumivy_lazy#report#app::report", &mut ex);
+        ex.extend_from_slice(&[0, 1]);
+        section(&mut m, 7, &ex);
+        section(&mut m, 9, &[1, 0, 0x41, 1, 0x0b, 1, 4]);
+
+        let mut code = vec![5];
+        let mut relocs = Vec::new();
+        let bodies: [&[u32]; 5] = [&[2], &[2, 3], &[], &[], &[]];
+        for calls in bodies {
+            let mut body = vec![0];
+            let mut at = Vec::new();
+            for &c in calls {
+                body.push(0x10);
+                at.push(body.len());
+                padded(c, &mut body);
+            }
+            body.push(0x0b);
+            leb(body.len() as u32, &mut code);
+            let start = code.len();
+            for (off, &c) in at.iter().zip(calls) {
+                relocs.push(((start + off) as u32, c));
+            }
+            code.extend_from_slice(&body);
+        }
+        section(&mut m, 10, &code);
+        if with_relocs {
+            let mut syms = Vec::new();
+            leb(5, &mut syms);
+            for i in 0..5u32 {
+                syms.extend_from_slice(&[0, 0]);
+                leb(i, &mut syms);
+                name_bytes(&format!("f{i}"), &mut syms);
+            }
+            let mut linking = vec![2, 8];
+            leb(syms.len() as u32, &mut linking);
+            linking.extend_from_slice(&syms);
+            custom(&mut m, "linking", &linking);
+            let mut rel = Vec::new();
+            leb(7, &mut rel); // code is the 8th section
+            leb(relocs.len() as u32, &mut rel);
+            for (off, sym) in relocs {
+                rel.push(R_FUNCTION_INDEX_LEB);
+                leb(off, &mut rel);
+                leb(sym, &mut rel);
+            }
+            custom(&mut m, "reloc.CODE", &rel);
+        }
+        m
+    }
+
+    fn section_data(wasm: &[u8], id: u8) -> Vec<u8> {
+        sections(wasm)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap()
+            .data
+            .to_vec()
+    }
+
+    #[test]
+    fn moves_lazy_only_code_into_a_chunk() {
+        let out = split(&module(true)).unwrap().unwrap();
+        assert_eq!(out.chunks.len(), 1);
+        let chunk = &out.chunks[0];
+        assert_eq!(chunk.name, "report");
+        assert_eq!(chunk.functions, 2);
+        assert_eq!(chunk.entries, ["__lumivy_lazy#report#app::report"]);
+
+        // Main: entry export gone, globals exported, lazy bodies stubbed,
+        // `shared` in a new table slot after the two existing ones.
+        let main = &out.main;
+        let exports = section_data(main, 7);
+        assert!(!exports.windows(14).any(|w| w == b"__lumivy_lazy#"));
+        assert!(exports.windows(11).any(|w| w == b"__lumivy_g0"));
+        assert_eq!(section_data(main, 4), [1, 0x70, 0, 3]);
+        assert_eq!(
+            section_data(main, 9),
+            [2, 0, 0x41, 1, 0x0b, 1, 4, 0, 0x41, 2, 0x0b, 1, 2]
+        );
+        let code = section_data(main, 10);
+        let mut r = Reader::new(&code);
+        let bodies: Vec<&[u8]> = (0..r.u32().unwrap())
+            .map(|_| {
+                let len = r.u32().unwrap() as usize;
+                r.bytes(len).unwrap()
+            })
+            .collect();
+        assert_eq!(bodies[1], [0, 0, 0x0b]);
+        assert_eq!(bodies[3], [0, 0, 0x0b]);
+        assert_eq!(bodies[2], [0, 0x0b]);
+        assert_eq!(bodies[0].len(), 8);
+        assert!(sections(main).unwrap().iter().all(|s| s.name != "linking"));
+
+        // Chunk: own functions 0 (entry) and 1 (`only_lazy`), stub 2 for
+        // `shared`, which calls table slot 2.
+        let code = section_data(&chunk.wasm, 10);
+        let mut r = Reader::new(&code);
+        assert_eq!(r.u32(), Some(3));
+        let len = r.u32().unwrap() as usize;
+        let entry = r.bytes(len).unwrap();
+        let mut calls = Reader::new(&entry[2..]);
+        assert_eq!(calls.u32(), Some(2));
+        calls.byte();
+        assert_eq!(calls.u32(), Some(1));
+        let len = r.u32().unwrap() as usize;
+        r.bytes(len).unwrap();
+        let len = r.u32().unwrap() as usize;
+        let stub = r.bytes(len).unwrap();
+        assert_eq!(stub, [0, 0x41, 2, 0x11, 0, 0, 0x0b]);
+        let imports = section_data(&chunk.wasm, 2);
+        assert!(imports.windows(14).any(|w| w == b"__lumivy_table"));
+    }
+
+    #[test]
+    fn requires_relocations() {
+        let e = split(&module(false)).err().unwrap();
+        assert!(e.contains("--emit-relocs"), "{e}");
+    }
+
+    #[test]
+    fn strips_link_sections_and_writes_a_manifest() {
+        let stripped = strip_link_sections(&module(true)).unwrap();
+        assert!(sections(&stripped).unwrap().iter().all(|s| s.id != 0));
+        let m = manifest(&[Chunk {
+            name: "report".into(),
+            wasm: Vec::new(),
+            entries: vec!["e#1".into()],
+            functions: 1,
+        }]);
+        assert_eq!(
+            m,
+            r#"{"version":1,"chunks":{"report":{"file":"chunks/report.wasm","entries":["e#1"]}}}"#
+        );
+    }
+}

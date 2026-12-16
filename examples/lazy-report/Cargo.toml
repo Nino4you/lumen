@@ -1,0 +1,33 @@
+[package]
+name = "lumivy-lazy-report"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.81"
+license = "MIT"
+publish = false
+description = "Code splitting demo: a #[lazy] report loaded on first click"
+
+# Standalone crate: detach from the parent workspace in ../../Cargo.toml.
+[workspace]
+
+# Checked with `lumivy build --release --split` in CI.
+[package.metadata.lumivy.budget]
+initial-gzip = 42000
+chunk-gzip = 5000
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+lumivy = { path = "../../crates/lumivy", default-features = false, features = ["wasm-alloc"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

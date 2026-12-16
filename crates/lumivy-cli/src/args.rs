@@ -36,6 +36,8 @@ pub(crate) struct BuildOpts {
     pub(crate) no_opt: bool,
     /// Print code bytes per crate and the largest functions.
     pub(crate) breakdown: bool,
+    /// Move `#[lazy]` bodies into chunks (`lumivy build --split`).
+    pub(crate) split: bool,
 }
 
 pub(crate) fn help() -> String {
@@ -64,6 +66,7 @@ OPTIONS
   --release               Optimize WASM using wasm-release when available
   --no-opt                Skip wasm-opt
   --breakdown             build: show code bytes per crate and the largest functions
+  --split                 build: move #[lazy] functions into chunks loaded on demand
   --json                  One JSON result on stdout, except for dev
   -h, --help              Show help
   -V, --version           Show version
@@ -116,7 +119,12 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Cmd, String> {
                 .cloned()
                 .collect();
             let build = parse_build_opts(&project)?;
-            if build.release || build.no_opt || build.breakdown || build.out_dir.is_some() {
+            if build.release
+                || build.no_opt
+                || build.breakdown
+                || build.split
+                || build.out_dir.is_some()
+            {
                 return Err("check accepts --example or --manifest-path, --wasm and --json".into());
             }
             Ok(Cmd::Check { build, wasm })
@@ -215,6 +223,7 @@ fn parse_build_opts(args: &[String]) -> Result<BuildOpts, String> {
         release: false,
         no_opt: false,
         breakdown: false,
+        split: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -243,6 +252,7 @@ fn parse_build_opts(args: &[String]) -> Result<BuildOpts, String> {
             "--release" => opts.release = true,
             "--no-opt" => opts.no_opt = true,
             "--breakdown" => opts.breakdown = true,
+            "--split" => opts.split = true,
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 1;
@@ -282,6 +292,7 @@ mod tests {
                 release: true,
                 no_opt: true,
                 breakdown: false,
+                split: false,
             })
         );
         assert_eq!(
@@ -294,6 +305,7 @@ mod tests {
                     release: false,
                     no_opt: false,
                     breakdown: false,
+                    split: false,
                 },
                 dev: DevFlags {
                     port: Some(9090),

@@ -10,6 +10,8 @@ mod hot_tpl;
 pub(crate) mod islands;
 #[cfg(feature = "lens")]
 mod lens_overlay;
+#[cfg(feature = "split")]
+pub mod split;
 mod static_tpl;
 pub(crate) mod stream;
 mod template;

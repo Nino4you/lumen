@@ -348,6 +348,37 @@ def website(page, root):
     print("ok: site hydration, cart, search and Markdown exports")
 
 
+def lazy_split(page, binary):
+    """`lumivy build --split` moves the #[lazy] report into a chunk that loads on first use."""
+    report = cli(binary, "build", "--example", "lazy-report", "--release", "--no-opt", "--split")
+    dist = Path(report["out_dir"])
+    manifest = json.loads((dist / "chunks.json").read_text(encoding="utf-8"))
+    assert manifest["chunks"]["report"]["file"] == "chunks/report.wasm", manifest
+    files = {f["file"]: f for f in report["sizes"]["files"]}
+    assert files["chunks/report.wasm"]["initial"] is False, files
+    chunk_requests = []
+
+    def on_request(request):
+        if request.url.endswith("/chunks/report.wasm"):
+            chunk_requests.append(request.url)
+
+    page.on("request", on_request)
+    try:
+        with serve(dist) as host:
+            page.goto(host + "/index.html")
+            expect(page.locator("#report")).to_have_text("noch nicht geladen")
+            assert not chunk_requests, chunk_requests
+            expected = "n=4 mean=4.438 median=3.500 sd=2.917 min=1.5 max=9.25"
+            page.locator("#load").click()
+            expect(page.locator("#report")).to_have_text(expected)
+            page.locator("#load").click()
+            expect(page.locator("#report")).to_have_text(expected)
+            assert len(chunk_requests) == 1, chunk_requests
+    finally:
+        page.remove_listener("request", on_request)
+    print("ok: split build loads the lazy chunk once, on first use")
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--channel", help="Use an installed browser, e.g. chrome or msedge")
@@ -368,6 +399,7 @@ def main():
             fullstack_dist = cli(binary, "build", "--example", "fullstack-app")["out_dir"]
             hydrate(page, fullstack_dist)
             islands(page, fullstack_dist)
+            lazy_split(page, binary)
             website(page, Path(tmp))
             lens_dir = Path(tmp) / "lens"
             lens_dir.mkdir()

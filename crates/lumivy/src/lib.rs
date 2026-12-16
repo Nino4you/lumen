@@ -82,6 +82,7 @@ pub use lumivy_view::__view_impl;
 
 /// Expansion target of [`lazy`]: calls the body directly. Builds with the
 /// `split` feature on `wasm32` load the body's chunk first.
+#[cfg(not(all(feature = "split", target_arch = "wasm32")))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __lazy {
@@ -89,9 +90,53 @@ macro_rules! __lazy {
         $body($($arg),*)
     };
 }
+
+/// Split build: the body is exported as `__lumivy_lazy#<chunk>#<path>`, the
+/// splitter moves it into `chunks/<chunk>.wasm`, and the first call loads it
+/// and calls it through the function table. Arguments and result pass
+/// through memory, so any Rust types work.
+#[cfg(all(feature = "split", target_arch = "wasm32"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __lazy {
+    ($chunk:literal, $name:ident, $body:ident, ($($arg:ident,)*), ($($ty:tt,)*), $ret:tt) => {{
+        #[export_name = concat!("__lumivy_lazy#", $chunk, "#", module_path!(), "::", stringify!($name))]
+        unsafe extern "C" fn __lumivy_lazy_entry(args: *mut u8, out: *mut u8) {
+            // SAFETY: the caller passes its argument tuple, which it no
+            // longer drops, and room for the result.
+            let ($($arg,)*) = unsafe { ::core::ptr::read(args as *mut ($($ty,)*)) };
+            unsafe { ::core::ptr::write(out as *mut $ret, $body($($arg),*)) };
+        }
+        static __LUMIVY_LAZY_INDEX: ::core::sync::atomic::AtomicU32 =
+            ::core::sync::atomic::AtomicU32::new(0);
+        let mut index = __LUMIVY_LAZY_INDEX.load(::core::sync::atomic::Ordering::Relaxed);
+        if index == 0 {
+            let entry = concat!("__lumivy_lazy#", $chunk, "#", module_path!(), "::", stringify!($name));
+            index = $crate::__split::load_or_throw($chunk, entry).await;
+            __LUMIVY_LAZY_INDEX.store(index, ::core::sync::atomic::Ordering::Relaxed);
+        }
+        // SAFETY: on wasm32 a function pointer is a table index, and
+        // `index` holds `__lumivy_lazy_entry` or its copy in the chunk.
+        let entry: unsafe extern "C" fn(*mut u8, *mut u8) =
+            unsafe { ::core::mem::transmute::<usize, _>(index as usize) };
+        let mut args = ::core::mem::ManuallyDrop::new(($($arg,)*));
+        let mut out = ::core::mem::MaybeUninit::<$ret>::uninit();
+        unsafe {
+            entry(
+                &mut *args as *mut ($($ty,)*) as *mut u8,
+                out.as_mut_ptr() as *mut u8,
+            );
+            out.assume_init()
+        }
+    }};
+}
+
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
 pub use lumivy_web::__hooks as __web_hooks;
+#[cfg(all(feature = "split", target_arch = "wasm32"))]
+#[doc(hidden)]
+pub use lumivy_web::__split;
 
 /// Declarative HTML-like syntax expanding directly to [`View`] trees.
 #[cfg(target_arch = "wasm32")]

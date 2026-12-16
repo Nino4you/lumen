@@ -215,6 +215,9 @@ pub fn spawn_local(
 pub use web::fetch::{fetch_text, FetchResponse};
 #[cfg(target_arch = "wasm32")]
 pub use web::islands::{rescan_islands, Islands};
+#[cfg(all(target_arch = "wasm32", feature = "split"))]
+#[doc(hidden)]
+pub use web::split as __split;
 
 /// Native stand-in for the browser island registry: islands only hydrate
 /// in the browser, so `start` finds nothing.

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `lumivy build --split` moves `#[lazy]` bodies and the code only they use
+  into `chunks/<name>.wasm` and writes `chunks.json`. A dependency-free
+  splitter in the CLI works on cargo's output (linked with
+  `--emit-relocs`) before `wasm-bindgen`; the browser loader in
+  `lumivy-web` (feature `split`, set by the CLI) fetches each chunk once on
+  first use. New example `examples/lazy-report` with a browser smoke test.
+
 - `#[lumivy::lazy]` turns `fn f(args) -> T` into `async fn f(args) -> T`
   whose body can load from a WebAssembly chunk on first call. Without a
   split build the body runs directly and the future is ready on its first

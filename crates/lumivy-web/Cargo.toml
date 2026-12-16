@@ -25,6 +25,8 @@ wasm-alloc = []
 # `web-sys` interop: `mount`/`hydrate` on a `web_sys::Element`, `node_ref_element`
 # and `Event::raw`. Without it the bundle links neither web-sys nor js-sys.
 web-sys = ["dep:web-sys"]
+# Chunk loader for `lumivy build --split`. Set by the CLI, not by apps.
+split = []
 # Lumivy Lens: renderer effects report the element that owns them.
 lens = ["lumivy-core/lens", "lumivy-view/lens"]
 

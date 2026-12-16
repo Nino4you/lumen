@@ -74,12 +74,17 @@ jobs:
           cargo test --manifest-path examples/fullstack-app/Cargo.toml
           cargo clippy --manifest-path examples/dom-bench/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path examples/dom-bench/Cargo.toml
+          cargo clippy --manifest-path examples/lazy-report/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path examples/lazy-report/Cargo.toml
 
       - name: WASM target checks (examples)
         run: |
           cargo check --manifest-path examples/todo-app/Cargo.toml --target wasm32-unknown-unknown
           cargo check --manifest-path examples/fullstack-app/Cargo.toml --target wasm32-unknown-unknown
           cargo check --manifest-path examples/dom-bench/Cargo.toml --target wasm32-unknown-unknown
+          # The chunk loader behind `lumivy build --split`.
+          cargo clippy --locked -p lumivy --lib --target wasm32-unknown-unknown --features split -- -D warnings
+          cargo clippy --manifest-path examples/lazy-report/Cargo.toml --lib --target wasm32-unknown-unknown --features lumivy/split -- -D warnings
 
       - name: Install wasm-bindgen for browser tests
         uses: taiki-e/install-action@v2
@@ -114,19 +119,21 @@ jobs:
             exit 1
           fi
 
-      - name: Bundle size budgets (demo, todo-app, fullstack-app)
+      - name: Bundle size budgets (demo, todo-app, fullstack-app, lazy-report with --split)
         run: |
           # `lumivy build --release` fails when a budget in
           # [package.metadata.lumivy.budget] is exceeded.
           cargo build --locked -q -p lumivy-cli
           echo "## Bundle sizes (before wasm-opt)" >> "$GITHUB_STEP_SUMMARY"
-          for app in demo todo-app fullstack-app; do
+          for app in demo todo-app fullstack-app lazy-report; do
             out=target/browser-$app
             [ "$app" = demo ] && out=target/browser-demo
+            split=
+            [ "$app" = lazy-report ] && split=--split
             echo "### $app" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
             status=0
-            target/debug/lumivy build --example "$app" --out-dir "$out" --release --no-opt --breakdown \
+            target/debug/lumivy build --example "$app" --out-dir "$out" --release --no-opt --breakdown $split \
               > "$RUNNER_TEMP/size.log" 2>&1 || status=$?
             grep -v '^\[lumivy\]\|Compiling\|Finished' "$RUNNER_TEMP/size.log" | tee -a "$GITHUB_STEP_SUMMARY" || true
             echo '```' >> "$GITHUB_STEP_SUMMARY"
