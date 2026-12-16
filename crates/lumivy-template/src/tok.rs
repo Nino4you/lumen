@@ -12,20 +12,20 @@ use std::rc::Rc;
 /// are assigned by whoever produced the tokens (the macro bridge keeps a
 /// table of `proc_macro` spans).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Span(pub(crate) u32);
+pub struct Span(pub u32);
 
 impl Span {
-    pub(crate) fn call_site() -> Self {
+    pub fn call_site() -> Self {
         Span(0)
     }
 
-    pub(crate) fn mixed_site() -> Self {
+    pub fn mixed_site() -> Self {
         Span(1)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Delimiter {
+pub enum Delimiter {
     Parenthesis,
     Brace,
     Bracket,
@@ -33,20 +33,20 @@ pub(crate) enum Delimiter {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Spacing {
+pub enum Spacing {
     Alone,
     Joint,
 }
 
 #[derive(Clone)]
-pub(crate) struct Group {
+pub struct Group {
     delim: Delimiter,
     stream: TokenStream,
     span: Span,
 }
 
 impl Group {
-    pub(crate) fn new(delim: Delimiter, stream: TokenStream) -> Self {
+    pub fn new(delim: Delimiter, stream: TokenStream) -> Self {
         Self {
             delim,
             stream,
@@ -54,52 +54,52 @@ impl Group {
         }
     }
 
-    pub(crate) fn delimiter(&self) -> Delimiter {
+    pub fn delimiter(&self) -> Delimiter {
         self.delim
     }
 
-    pub(crate) fn stream(&self) -> TokenStream {
+    pub fn stream(&self) -> TokenStream {
         self.stream.clone()
     }
 
-    pub(crate) fn span(&self) -> Span {
+    pub fn span(&self) -> Span {
         self.span
     }
 
-    pub(crate) fn set_span(&mut self, span: Span) {
+    pub fn set_span(&mut self, span: Span) {
         self.span = span;
     }
 }
 
 #[derive(Clone)]
-pub(crate) struct Ident {
+pub struct Ident {
     text: Rc<str>,
     span: Span,
 }
 
 impl Ident {
     /// `text` may carry an `r#` prefix for raw identifiers.
-    pub(crate) fn new(text: &str, span: Span) -> Self {
+    pub fn new(text: &str, span: Span) -> Self {
         Self {
             text: Rc::from(text),
             span,
         }
     }
 
-    pub(crate) fn span(&self) -> Span {
+    pub fn span(&self) -> Span {
         self.span
     }
 }
 
 #[derive(Clone)]
-pub(crate) struct Punct {
+pub struct Punct {
     ch: char,
     spacing: Spacing,
     span: Span,
 }
 
 impl Punct {
-    pub(crate) fn new(ch: char, spacing: Spacing) -> Self {
+    pub fn new(ch: char, spacing: Spacing) -> Self {
         Self {
             ch,
             spacing,
@@ -107,26 +107,26 @@ impl Punct {
         }
     }
 
-    pub(crate) fn as_char(&self) -> char {
+    pub fn as_char(&self) -> char {
         self.ch
     }
 
-    pub(crate) fn spacing(&self) -> Spacing {
+    pub fn spacing(&self) -> Spacing {
         self.spacing
     }
 
-    pub(crate) fn span(&self) -> Span {
+    pub fn span(&self) -> Span {
         self.span
     }
 
-    pub(crate) fn set_span(&mut self, span: Span) {
+    pub fn set_span(&mut self, span: Span) {
         self.span = span;
     }
 }
 
 /// How a literal was made; decides how it converts back.
 #[derive(Clone)]
-pub(crate) enum LitRepr {
+pub enum LitRepr {
     /// Source text as written, e.g. `"a\n"`, `r#"x"#`, `1.5`.
     Source(Rc<str>),
     /// Built with [`Literal::string`]: the unescaped value.
@@ -136,49 +136,49 @@ pub(crate) enum LitRepr {
 }
 
 #[derive(Clone)]
-pub(crate) struct Literal {
+pub struct Literal {
     repr: LitRepr,
     span: Span,
 }
 
 impl Literal {
     /// A literal as written in source.
-    pub(crate) fn from_source(text: &str, span: Span) -> Self {
+    pub fn from_source(text: &str, span: Span) -> Self {
         Self {
             repr: LitRepr::Source(Rc::from(text)),
             span,
         }
     }
 
-    pub(crate) fn string(value: &str) -> Self {
+    pub fn string(value: &str) -> Self {
         Self {
             repr: LitRepr::Str(Rc::from(value)),
             span: Span::call_site(),
         }
     }
 
-    pub(crate) fn u8_unsuffixed(n: u8) -> Self {
+    pub fn u8_unsuffixed(n: u8) -> Self {
         Self {
             repr: LitRepr::U8(n),
             span: Span::call_site(),
         }
     }
 
-    pub(crate) fn repr(&self) -> &LitRepr {
+    pub fn repr(&self) -> &LitRepr {
         &self.repr
     }
 
-    pub(crate) fn span(&self) -> Span {
+    pub fn span(&self) -> Span {
         self.span
     }
 
-    pub(crate) fn set_span(&mut self, span: Span) {
+    pub fn set_span(&mut self, span: Span) {
         self.span = span;
     }
 }
 
 #[derive(Clone)]
-pub(crate) enum TokenTree {
+pub enum TokenTree {
     Group(Group),
     Ident(Ident),
     Punct(Punct),
@@ -186,7 +186,7 @@ pub(crate) enum TokenTree {
 }
 
 impl TokenTree {
-    pub(crate) fn span(&self) -> Span {
+    pub fn span(&self) -> Span {
         match self {
             TokenTree::Group(g) => g.span(),
             TokenTree::Ident(i) => i.span(),
@@ -198,14 +198,14 @@ impl TokenTree {
 
 /// Cheap to clone: the tokens are shared until changed.
 #[derive(Clone, Default)]
-pub(crate) struct TokenStream(Rc<Vec<TokenTree>>);
+pub struct TokenStream(Rc<Vec<TokenTree>>);
 
 impl TokenStream {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 }
@@ -315,6 +315,12 @@ impl fmt::Display for TokenTree {
             TokenTree::Punct(p) => p.fmt(f),
             TokenTree::Literal(l) => l.fmt(f),
         }
+    }
+}
+
+impl fmt::Debug for TokenStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TokenStream({self})")
     }
 }
 

@@ -61,6 +61,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- New internal crate `lumivy-template` holds the `view!` front end (parser,
+  template compiler, code generator) and a lexer for Rust source, so
+  `lumivy dev` can run it on source files. `lumivy-macros` is now a thin
+  wrapper that depends on it; at the next release it is published before
+  `lumivy-macros`. All 313 `view!` invocations in the repository expand
+  through the lexer without the compiler (test `repo_views`).
+
 - `view!` front end (parser, template compiler, code generator) runs on its
   own token model instead of `proc_macro`; the macro converts at its
   boundary and keeps every span. Groundwork for template hot reload in

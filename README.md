@@ -142,7 +142,8 @@ cargo run --manifest-path examples/fullstack-app/Cargo.toml -- --port 8090
 | Crate | Contents |
 |---|---|
 | `lumivy-core` | Signals, effects, computed values, batching |
-| `lumivy-macros` | Zero-dependency declarative `view!` proc-macro |
+| `lumivy-template` | Internal `view!` front end (parser, template compiler, code generator), shared by the macro and the CLI |
+| `lumivy-macros` | Zero-dependency declarative `view!` proc-macro (thin wrapper around `lumivy-template`) |
 | `lumivy-view` | View tree, builders, server rendering |
 | `lumivy-web` | WASM DOM renderer (native builds use SSR) |
 | `lumivy-router` | Routing, params, query strings, SPA outlets |

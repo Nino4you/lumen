@@ -1,0 +1,21 @@
+[package]
+name = "lumivy-template"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Internal view! front end of Lumivy (parser, template compiler, code generator), shared by lumivy-macros and lumivy-cli. No stable API."
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+authors.workspace = true
+
+[features]
+# Lumivy Lens: every element records the line of its tag. Enabled through
+# `lumivy-macros/lens`; do not enable it on its own.
+lens = []
+
+[lints]
+workspace = true

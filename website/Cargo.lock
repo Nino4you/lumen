@@ -106,6 +106,9 @@ dependencies = [
 [[package]]
 name = "lumivy-macros"
 version = "0.3.0"
+dependencies = [
+ "lumivy-template",
+]
 
 [[package]]
 name = "lumivy-router"
@@ -115,6 +118,10 @@ dependencies = [
  "lumivy-view",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "lumivy-template"
+version = "0.3.0"
 
 [[package]]
 name = "lumivy-view"
