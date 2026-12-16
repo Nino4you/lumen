@@ -626,6 +626,24 @@ fn cluster_at_abs(abs: &[(u64, u64, usize)], address: u64) -> Option<usize> {
     (address >= start && address < end).then_some(cluster)
 }
 
+fn clusters_in_abs_range(abs: &[(u64, u64, usize)], start: u64, end: u64) -> Vec<usize> {
+    let mut idx = abs.partition_point(|&(_, cluster_end, _)| cluster_end <= start);
+    let mut out = Vec::new();
+    while idx < abs.len() && abs[idx].0 < end {
+        out.push(abs[idx].2);
+        idx += 1;
+    }
+    out
+}
+
+fn data_symbol_address(m: &Module<'_>, ds: DataSym) -> Option<u64> {
+    let seg = m.data_segments.get(ds.segment as usize)?;
+    if (ds.offset as usize) <= seg.data.len() {
+        return Some(u64::from(seg.base?) + u64::from(ds.offset));
+    }
+    (ds.size == 0).then_some(u64::from(ds.offset))
+}
+
 fn data_reloc_nodes(
     m: &Module<'_>,
     rel: &Reloc,
@@ -635,17 +653,24 @@ fn data_reloc_nodes(
     let Some(Symbol::Data(ds)) = m.symbols.get(rel.symbol as usize).copied() else {
         return Vec::new();
     };
-    let Some(Some(sym_cluster)) = sym_cluster.get(rel.symbol as usize).copied() else {
-        return Vec::new();
-    };
+    let cluster = sym_cluster.get(rel.symbol as usize).copied().flatten();
     let mut out = BTreeSet::new();
-    out.insert(Node::Data(sym_cluster));
-    let seg = &m.data_segments[ds.segment as usize];
-    if let Some(base) = seg.base {
-        let symbol_addr = u64::from(base) + u64::from(ds.offset);
+    if let Some(cluster) = cluster {
+        out.insert(Node::Data(cluster));
+    }
+    if let Some(symbol_addr) = data_symbol_address(m, ds) {
         let effective = i128::from(symbol_addr) + i128::from(rel.addend);
         if (0..=i128::from(u64::MAX)).contains(&effective) {
-            if let Some(c) = cluster_at_abs(abs_clusters, effective as u64) {
+            let effective = effective as u64;
+            if rel.addend != 0 || cluster.is_none() {
+                // One access can span up to 16 bytes (v128); keep every
+                // cluster it may touch.
+                for c in
+                    clusters_in_abs_range(abs_clusters, effective, effective.saturating_add(16))
+                {
+                    out.insert(Node::Data(c));
+                }
+            } else if let Some(c) = cluster_at_abs(abs_clusters, effective) {
                 out.insert(Node::Data(c));
             }
         }
@@ -1117,7 +1142,7 @@ fn emit_main_data(
             let mut piece = Vec::new();
             piece.push(0);
             piece.push(0x41);
-            sleb(i64::from(base.saturating_add(a)), &mut piece);
+            sleb(i64::from(base.saturating_add(a) as i32), &mut piece);
             piece.push(0x0b);
             leb(b - a, &mut piece);
             piece.extend_from_slice(&seg.data[a as usize..b as usize]);
@@ -1127,7 +1152,7 @@ fn emit_main_data(
             let mut empty = Vec::new();
             empty.push(0);
             empty.push(0x41);
-            sleb(i64::from(base), &mut empty);
+            sleb(i64::from(base as i32), &mut empty);
             empty.push(0x0b);
             empty.push(0);
             pieces.push(empty);
@@ -1188,7 +1213,7 @@ fn append_elem(data: &[u8], funcs: &[u32], offset: u32) -> Result<Vec<u8>, Strin
     out.extend_from_slice(rest);
     out.push(0);
     out.push(0x41);
-    sleb(offset as i64, &mut out);
+    sleb(i64::from(offset as i32), &mut out);
     out.push(0x0b);
     leb(funcs.len() as u32, &mut out);
     for &f in funcs {
@@ -1294,7 +1319,7 @@ fn emit_chunk(
         for (slot, local) in elem_entries {
             el.push(0);
             el.push(0x41);
-            sleb(i64::from(slot), &mut el);
+            sleb(i64::from(slot as i32), &mut el);
             el.push(0x0b);
             leb(1, &mut el);
             leb(local, &mut el);
@@ -1337,7 +1362,7 @@ fn emit_chunk(
             leb(p, &mut body);
         }
         body.push(0x41);
-        sleb(i64::from(slot_of[&target]), &mut body);
+        sleb(i64::from(slot_of[&target] as i32), &mut body);
         body.push(0x11);
         leb(ty, &mut body);
         body.push(0);
@@ -1352,7 +1377,7 @@ fn emit_chunk(
         for piece in data_pieces {
             ds.push(0);
             ds.push(0x41);
-            sleb(i64::from(piece.base), &mut ds);
+            sleb(i64::from(piece.base as i32), &mut ds);
             ds.push(0x0b);
             leb(piece.bytes.len() as u32, &mut ds);
             ds.extend_from_slice(piece.bytes);
@@ -1732,20 +1757,28 @@ mod tests {
                     offset: 4,
                     size: 4,
                 }),
+                Symbol::Data(DataSym {
+                    segment: 0,
+                    offset: 2,
+                    size: 0,
+                }),
             ],
         );
-        let sym_cluster = [Some(0), Some(1)];
+        let sym_cluster = [Some(0), Some(1), None];
         let abs = [(0x1000u64, 0x1004u64, 0usize), (0x1004, 0x1008, 1)];
-        let rel = Reloc {
-            ty: 4,
-            offset: 0,
-            symbol: 0,
-            addend: 4,
-        };
-        assert_eq!(
-            data_reloc_nodes(&m, &rel, &sym_cluster, &abs),
-            vec![Node::Data(0), Node::Data(1)]
-        );
+        for (symbol, addend) in [(0, 4), (0, 2), (2, 0)] {
+            let rel = Reloc {
+                ty: 4,
+                offset: 0,
+                symbol,
+                addend,
+            };
+            assert_eq!(
+                data_reloc_nodes(&m, &rel, &sym_cluster, &abs),
+                vec![Node::Data(0), Node::Data(1)],
+                "symbol {symbol} addend {addend}"
+            );
+        }
     }
 
     #[test]
@@ -1785,6 +1818,27 @@ mod tests {
         assert_eq!(read_i32_const(&mut r), Some(0x1003));
         let len = r.u32().unwrap() as usize;
         assert_eq!(r.bytes(len).unwrap(), [4]);
+    }
+
+    #[test]
+    fn high_memory_addresses_encode_as_signed_i32() {
+        let bytes = [1u8, 2];
+        let m = data_module(
+            vec![DataSegment {
+                base: Some(0x8000_0000),
+                data: &bytes,
+                payload_start: 0,
+                raw: &[],
+            }],
+            Vec::new(),
+        );
+        let mut removed = BTreeMap::new();
+        removed.insert(0, vec![(0, 1)]);
+        let data = emit_main_data(&m, &removed).unwrap();
+        let mut r = Reader::new(&data);
+        assert_eq!(r.u32(), Some(1));
+        assert_eq!(r.u32(), Some(0));
+        assert_eq!(read_i32_const(&mut r), Some(0x8000_0001u32 as i32));
     }
 
     #[test]
