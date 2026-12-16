@@ -10,8 +10,11 @@
 //! A chunk imports the main module's memory, function table and globals
 //! (`main.memory`, `main.__lumivy_table`, `main.__lumivy_g<i>`). It calls
 //! main functions through stubs that `call_indirect` a table slot the main
-//! module reserves for them. Data, address-taken functions (vtables,
-//! closures) and code needed by more than one chunk stay in the main module.
+//! module reserves for them. Address-taken functions (vtables, closures)
+//! and data (strings, statics) that only one chunk uses move too, keeping
+//! their original table slots and memory addresses; shared, main-used and
+//! passive data stay in the main module. Modules with overlapping active
+//! segments or bulk-memory data instructions are rejected.
 
 use crate::report::quote;
 use crate::wasm::{sections, Reader};
@@ -45,12 +48,13 @@ struct Reloc {
     ty: u8,
     offset: u32,
     symbol: u32,
+    addend: i64,
 }
 
 /// Direct callees and relocations, per defined function.
 type CallGraph = (Vec<Vec<u32>>, Vec<Vec<Reloc>>);
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Node {
     Func(u32),
     Data(usize),
@@ -125,6 +129,7 @@ struct Module<'a> {
     /// Function/data symbol per symbol index (`Other` for table/tag symbols).
     symbols: Vec<Symbol>,
     code_relocs: Vec<Reloc>,
+    has_data_count: bool,
 }
 
 fn err<T>(msg: impl Into<String>) -> Result<T, String> {
@@ -155,6 +160,7 @@ impl<'a> Module<'a> {
             memory: None,
             symbols: Vec::new(),
             code_relocs: Vec::new(),
+            has_data_count: false,
         };
         let code_index = secs.iter().position(|s| s.id == 10);
         let data_index = secs.iter().position(|s| s.id == 11);
@@ -199,6 +205,7 @@ impl<'a> Module<'a> {
                     }
                 }
                 11 => m.parse_data(s.data)?,
+                12 => m.has_data_count = true,
                 0 if s.name == "linking" => m.parse_linking(&mut r).ok_or_else(bad)?,
                 0 if s.name == "reloc.CODE" => {
                     let target = r.u32().ok_or_else(bad)? as usize;
@@ -560,6 +567,25 @@ fn data_clusters(m: &Module<'_>) -> (Vec<DataCluster>, Vec<Option<usize>>) {
     (clusters, sym_cluster)
 }
 
+fn signed_leb(r: &mut Reader<'_>) -> Option<i64> {
+    let mut result = 0i64;
+    let mut shift = 0u32;
+    loop {
+        let b = r.byte()?;
+        result |= i64::from(b & 0x7f) << shift;
+        shift += 7;
+        if b & 0x80 == 0 {
+            if b & 0x40 != 0 && shift < 64 {
+                result |= !0i64 << shift;
+            }
+            return Some(result);
+        }
+        if shift >= 70 {
+            return None;
+        }
+    }
+}
+
 fn parse_relocs(r: &mut Reader<'_>) -> Option<Vec<Reloc>> {
     let count = r.u32()?;
     let mut out = Vec::with_capacity(count as usize);
@@ -567,15 +593,102 @@ fn parse_relocs(r: &mut Reader<'_>) -> Option<Vec<Reloc>> {
         let ty = r.byte()?;
         let offset = r.u32()?;
         let symbol = r.u32()?;
-        if matches!(
+        let addend = if matches!(
             ty,
             3 | 4 | 5 | 8 | 9 | 11 | 14 | 15 | 16 | 17 | 21 | 22 | 23 | 25
         ) {
-            r.u32_any()?;
-        }
-        out.push(Reloc { ty, offset, symbol });
+            signed_leb(r)?
+        } else {
+            0
+        };
+        out.push(Reloc {
+            ty,
+            offset,
+            symbol,
+            addend,
+        });
     }
     Some(out)
+}
+
+fn cluster_at_segment(clusters: &[DataCluster], segment: usize, offset: u32) -> Option<usize> {
+    let idx = clusters
+        .partition_point(|c| c.segment < segment || (c.segment == segment && c.start <= offset));
+    let idx = idx.checked_sub(1)?;
+    let c = &clusters[idx];
+    (c.segment == segment && offset < c.end).then_some(idx)
+}
+
+fn cluster_at_abs(abs: &[(u64, u64, usize)], address: u64) -> Option<usize> {
+    let idx = abs.partition_point(|&(start, _, _)| start <= address);
+    let idx = idx.checked_sub(1)?;
+    let &(start, end, cluster) = &abs[idx];
+    (address >= start && address < end).then_some(cluster)
+}
+
+fn data_reloc_nodes(
+    m: &Module<'_>,
+    rel: &Reloc,
+    sym_cluster: &[Option<usize>],
+    abs_clusters: &[(u64, u64, usize)],
+) -> Vec<Node> {
+    let Some(Symbol::Data(ds)) = m.symbols.get(rel.symbol as usize).copied() else {
+        return Vec::new();
+    };
+    let Some(Some(sym_cluster)) = sym_cluster.get(rel.symbol as usize).copied() else {
+        return Vec::new();
+    };
+    let mut out = BTreeSet::new();
+    out.insert(Node::Data(sym_cluster));
+    let seg = &m.data_segments[ds.segment as usize];
+    if let Some(base) = seg.base {
+        let symbol_addr = u64::from(base) + u64::from(ds.offset);
+        let effective = i128::from(symbol_addr) + i128::from(rel.addend);
+        if (0..=i128::from(u64::MAX)).contains(&effective) {
+            if let Some(c) = cluster_at_abs(abs_clusters, effective as u64) {
+                out.insert(Node::Data(c));
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Rejects valid-but-ambiguous layouts where active segments overlap and
+/// initialization order determines the final table slot or memory bytes.
+fn validate_no_overlaps(m: &Module<'_>) -> Result<(), String> {
+    let mut ranges = Vec::new();
+    for seg in &m.data_segments {
+        if let Some(base) = seg.base {
+            if !seg.data.is_empty() {
+                let start = u64::from(base);
+                let end = start.checked_add(seg.data.len() as u64).ok_or_else(bad)?;
+                ranges.push((start, end));
+            }
+        }
+    }
+    ranges.sort_unstable();
+    for pair in ranges.windows(2) {
+        if pair[0].1 > pair[1].0 {
+            return err("overlapping active data segments are not supported");
+        }
+    }
+    let mut slots = Vec::new();
+    for seg in &m.elem_segments {
+        if let Some(base) = seg.base {
+            let base = i64::from(base);
+            if base < 0 {
+                return err("negative table offset");
+            }
+            for i in 0..seg.funcs.len() {
+                slots.push(base as u64 + i as u64);
+            }
+        }
+    }
+    slots.sort_unstable();
+    if slots.windows(2).any(|w| w[0] == w[1]) {
+        return err("overlapping active element segments are not supported");
+    }
+    Ok(())
 }
 
 /// Splits `wasm`. Returns `None` when it has no `#[lazy]` entries.
@@ -608,6 +721,10 @@ pub(crate) fn split(wasm: &[u8]) -> Result<Option<Split>, String> {
     if chunks.is_empty() {
         return Ok(None);
     }
+    if m.has_data_count {
+        return err("bulk-memory data instructions are not supported");
+    }
+    validate_no_overlaps(&m)?;
 
     let callees = |f: u32| -> &[u32] {
         if f < n_imp {
@@ -618,48 +735,55 @@ pub(crate) fn split(wasm: &[u8]) -> Result<Option<Split>, String> {
     };
 
     let (clusters, sym_cluster) = data_clusters(&m);
+    let mut abs_clusters: Vec<(u64, u64, usize)> = clusters
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let seg = &m.data_segments[c.segment];
+            let base = seg.base?;
+            let start = u64::from(base).checked_add(u64::from(c.start))?;
+            let end = u64::from(base).checked_add(u64::from(c.end))?;
+            Some((start, end, i))
+        })
+        .collect();
+    abs_clusters.sort_unstable();
     let mut deps_func = vec![Vec::new(); m.bodies.len()];
     for (i, rels) in relocs.iter().enumerate() {
         for rel in rels {
-            let target = match rel.ty {
-                R_FUNCTION_INDEX_LEB | R_FUNCTION_INDEX_I32 | 1 | 2 | 12 | 18 | 19 | 24 => {
-                    m.func_symbol(rel.symbol).map(Node::Func)
+            let targets = match rel.ty {
+                R_FUNCTION_INDEX_LEB | R_FUNCTION_INDEX_I32 | 1 | 2 | 12 | 18 | 19 | 24 => m
+                    .func_symbol(rel.symbol)
+                    .map(|f| vec![Node::Func(f)])
+                    .unwrap_or_default(),
+                3 | 4 | 5 | 11 | 14 | 15 | 16 | 17 | 21 | 23 | 25 => {
+                    data_reloc_nodes(&m, rel, &sym_cluster, &abs_clusters)
                 }
-                3 | 4 | 5 | 11 | 14 | 15 | 16 | 17 | 21 | 23 | 25 => sym_cluster
-                    .get(rel.symbol as usize)
-                    .copied()
-                    .flatten()
-                    .map(Node::Data),
-                _ => None,
+                _ => Vec::new(),
             };
-            if let Some(target) = target {
-                deps_func[i].push(target);
-            }
+            deps_func[i].extend(targets);
         }
     }
     let mut deps_data = vec![Vec::new(); clusters.len()];
     let mut main_extra_roots = Vec::new();
     for rel in &m.data_relocs {
-        let owner = m.data_location(rel.offset).and_then(|(seg, off)| {
-            clusters
-                .iter()
-                .position(|c| c.segment == seg && off >= c.start && off < c.end)
-        });
-        let target = match rel.ty {
-            1 | 2 | 12 | 18 | 19 | 24 => m.func_symbol(rel.symbol).map(Node::Func),
-            3 | 4 | 5 | 11 | 14 | 15 | 16 | 17 | 21 | 23 | 25 => sym_cluster
-                .get(rel.symbol as usize)
-                .copied()
-                .flatten()
-                .map(Node::Data),
-            _ => None,
+        let owner = m
+            .data_location(rel.offset)
+            .and_then(|(seg, off)| cluster_at_segment(&clusters, seg, off));
+        let targets = match rel.ty {
+            1 | 2 | 12 | 18 | 19 | 24 => m
+                .func_symbol(rel.symbol)
+                .map(|f| vec![Node::Func(f)])
+                .unwrap_or_default(),
+            3 | 4 | 5 | 11 | 14 | 15 | 16 | 17 | 21 | 23 | 25 => {
+                data_reloc_nodes(&m, rel, &sym_cluster, &abs_clusters)
+            }
+            _ => Vec::new(),
         };
-        let Some(target) = target else {
-            continue;
-        };
-        match owner {
-            Some(c) => deps_data[c].push(target),
-            None => main_extra_roots.push(target),
+        for target in targets {
+            match owner {
+                Some(c) => deps_data[c].push(target),
+                None => main_extra_roots.push(target),
+            }
         }
     }
 
@@ -887,7 +1011,7 @@ fn emit_main(
     data_removed: &BTreeMap<usize, Vec<(u32, u32)>>,
 ) -> Result<Vec<u8>, String> {
     let n_imp = m.imported_funcs();
-    let (data_section, data_count) = emit_main_data(m, data_removed)?;
+    let data_section = emit_main_data(m, data_removed)?;
     let mut out = b"\0asm\x01\0\0\0".to_vec();
     let mut wrote_elem = false;
     for &(id, name, data) in &m.raw {
@@ -928,23 +1052,13 @@ fn emit_main(
             10..=12 if !wrote_elem => {
                 section(&mut out, 9, &append_elem(&[0], shared, slot_base)?);
                 wrote_elem = true;
-                match id {
-                    10 => emit_after_elem(&mut out, id, data, m, moved, n_imp),
-                    11 => section(&mut out, 11, &data_section),
-                    12 => {
-                        let mut count = Vec::new();
-                        leb(data_count, &mut count);
-                        section(&mut out, 12, &count);
-                    }
-                    _ => {}
+                if id == 11 {
+                    section(&mut out, 11, &data_section);
+                } else {
+                    emit_after_elem(&mut out, id, data, m, moved, n_imp);
                 }
             }
             11 => section(&mut out, 11, &data_section),
-            12 => {
-                let mut count = Vec::new();
-                leb(data_count, &mut count);
-                section(&mut out, 12, &count);
-            }
             _ => emit_after_elem(&mut out, id, data, m, moved, n_imp),
         }
     }
@@ -956,17 +1070,17 @@ fn emit_main(
 fn emit_main_data(
     m: &Module<'_>,
     removed: &BTreeMap<usize, Vec<(u32, u32)>>,
-) -> Result<(Vec<u8>, u32), String> {
+) -> Result<Vec<u8>, String> {
     if removed.is_empty() {
-        let body = m
+        return Ok(m
             .raw
             .iter()
             .find(|s| s.0 == 11)
             .map(|s| s.2.to_vec())
-            .unwrap_or_else(|| vec![0]);
-        return Ok((body, m.data_segments.len() as u32));
+            .unwrap_or_else(|| vec![0]));
     }
     let mut pieces: Vec<Vec<u8>> = Vec::new();
+    let mut extra: Vec<Vec<u8>> = Vec::new();
     for (idx, seg) in m.data_segments.iter().enumerate() {
         let Some(base) = seg.base else {
             pieces.push(seg.raw.to_vec());
@@ -995,6 +1109,7 @@ fn emit_main_data(
         if pos < len {
             ranges.push((pos, len));
         }
+        let mut segment_pieces = Vec::new();
         for (a, b) in ranges {
             if b <= a {
                 continue;
@@ -1006,16 +1121,29 @@ fn emit_main_data(
             piece.push(0x0b);
             leb(b - a, &mut piece);
             piece.extend_from_slice(&seg.data[a as usize..b as usize]);
-            pieces.push(piece);
+            segment_pieces.push(piece);
+        }
+        if segment_pieces.is_empty() {
+            let mut empty = Vec::new();
+            empty.push(0);
+            empty.push(0x41);
+            sleb(i64::from(base), &mut empty);
+            empty.push(0x0b);
+            empty.push(0);
+            pieces.push(empty);
+        } else {
+            let mut iter = segment_pieces.into_iter();
+            pieces.push(iter.next().expect("one piece"));
+            extra.extend(iter);
         }
     }
-    let count = pieces.len() as u32;
+    pieces.extend(extra);
     let mut out = Vec::new();
-    leb(count, &mut out);
+    leb(pieces.len() as u32, &mut out);
     for piece in pieces {
         out.extend_from_slice(&piece);
     }
-    Ok((out, count))
+    Ok(out)
 }
 
 fn emit_after_elem(
@@ -1559,6 +1687,130 @@ mod tests {
         sleb(1024, &mut expected);
         expected.extend_from_slice(&[0x0b, 4, 1, 0, 0, 0]);
         assert_eq!(section_data(&chunk.wasm, 11), expected, "chunk data moved");
+    }
+
+    fn data_module<'a>(data_segments: Vec<DataSegment<'a>>, symbols: Vec<Symbol>) -> Module<'a> {
+        Module {
+            raw: Vec::new(),
+            func_import_types: Vec::new(),
+            imported_globals: 0,
+            imported_tables: 0,
+            imported_memories: 0,
+            func_types: Vec::new(),
+            bodies: Vec::new(),
+            exports: Vec::new(),
+            start: None,
+            elem_segments: Vec::new(),
+            data_segments,
+            data_relocs: Vec::new(),
+            globals: Vec::new(),
+            memory: None,
+            symbols,
+            code_relocs: Vec::new(),
+            has_data_count: false,
+        }
+    }
+
+    #[test]
+    fn relocation_addend_retains_the_effective_data_cluster() {
+        let bytes = [0u8; 8];
+        let m = data_module(
+            vec![DataSegment {
+                base: Some(0x1000),
+                data: &bytes,
+                payload_start: 0,
+                raw: &[],
+            }],
+            vec![
+                Symbol::Data(DataSym {
+                    segment: 0,
+                    offset: 0,
+                    size: 4,
+                }),
+                Symbol::Data(DataSym {
+                    segment: 0,
+                    offset: 4,
+                    size: 4,
+                }),
+            ],
+        );
+        let sym_cluster = [Some(0), Some(1)];
+        let abs = [(0x1000u64, 0x1004u64, 0usize), (0x1004, 0x1008, 1)];
+        let rel = Reloc {
+            ty: 4,
+            offset: 0,
+            symbol: 0,
+            addend: 4,
+        };
+        assert_eq!(
+            data_reloc_nodes(&m, &rel, &sym_cluster, &abs),
+            vec![Node::Data(0), Node::Data(1)]
+        );
+    }
+
+    #[test]
+    fn main_data_keeps_original_segment_indices_when_splitting() {
+        let active = [1u8, 2, 3, 4];
+        let raw = [1u8, 3, 9, 9, 9];
+        let m = data_module(
+            vec![
+                DataSegment {
+                    base: Some(0x1000),
+                    data: &active,
+                    payload_start: 0,
+                    raw: &[],
+                },
+                DataSegment {
+                    base: None,
+                    data: &[9, 9, 9],
+                    payload_start: 0,
+                    raw: &raw,
+                },
+            ],
+            Vec::new(),
+        );
+        let mut removed = BTreeMap::new();
+        removed.insert(0, vec![(1, 3)]);
+        let data = emit_main_data(&m, &removed).unwrap();
+        let mut r = Reader::new(&data);
+        assert_eq!(r.u32(), Some(3), "original passive index preserved");
+        assert_eq!(r.u32(), Some(0));
+        assert_eq!(read_i32_const(&mut r), Some(0x1000));
+        let len = r.u32().unwrap() as usize;
+        assert_eq!(r.bytes(len).unwrap(), [1]);
+        for _ in 0..raw.len() {
+            r.byte().unwrap();
+        }
+        assert_eq!(r.u32(), Some(0));
+        assert_eq!(read_i32_const(&mut r), Some(0x1003));
+        let len = r.u32().unwrap() as usize;
+        assert_eq!(r.bytes(len).unwrap(), [4]);
+    }
+
+    #[test]
+    fn overlapping_active_segments_are_rejected() {
+        let a = [0u8; 4];
+        let b = [0u8; 4];
+        let m = data_module(
+            vec![
+                DataSegment {
+                    base: Some(100),
+                    data: &a,
+                    payload_start: 0,
+                    raw: &[],
+                },
+                DataSegment {
+                    base: Some(102),
+                    data: &b,
+                    payload_start: 0,
+                    raw: &[],
+                },
+            ],
+            Vec::new(),
+        );
+        assert!(validate_no_overlaps(&m)
+            .unwrap_err()
+            .contains("overlapping active data"));
     }
 
     #[test]

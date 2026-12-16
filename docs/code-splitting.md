@@ -108,11 +108,11 @@ app's JS.
 `examples/lazy-report` is a small app with a `#[lazy]` report; the browser
 smoke test checks that its chunk loads once, on the first click. After
 moving its address-taken functions and data, the release `--no-opt` build
-has an initial load of 76,947 bytes raw (27,855 gzip) and a report chunk of
+has an initial load of 76,947 bytes raw (27,850 gzip) and a report chunk of
 35,675 bytes raw (14,923 gzip); the budget covers the larger chunk. The
 fullstack example adds a lazy `/report` route: in the release `--no-opt`
 build `chunks/report.wasm` is 3,357 bytes raw (1,867 bytes gzip), the main
-wasm is 153,804 bytes gzip and the initial load is 164,883 bytes gzip
+wasm is 153,812 bytes gzip and the initial load is 164,891 bytes gzip
 within the budget. The smoke test checks preload on visibility and hover,
 retry after a failed preload, the loaded route and direct SSR hydration
 including trailing slashes and percent-encoded paths.
@@ -151,6 +151,9 @@ including trailing slashes and percent-encoded paths.
 - Code that two chunks need stays in the main module.
 - A lazy function that the main module also calls directly cannot be
   split; the build reports it.
+- Active data segments must not overlap each other, and modules using
+  bulk-memory data instructions (`memory.init` / `data.drop`, marked by a
+  data-count section) are rejected by the splitter.
 - A failed chunk load throws a JavaScript error naming the chunk.
 - `lumivy dev` does not split; it calls lazy functions directly.
 
