@@ -108,8 +108,8 @@ app's JS.
 `examples/lazy-report` is a small app with a `#[lazy]` report; the browser
 smoke test checks that its chunk loads once, on the first click. After
 moving its address-taken functions and data, the release `--no-opt` build
-has an initial load of 76,947 bytes raw (27,850 gzip) and a report chunk of
-35,675 bytes raw (14,923 gzip); the budget covers the larger chunk. The
+has an initial load of 77,256 bytes raw (27,929 gzip) and a report chunk of
+35,294 bytes raw (14,826 gzip); the budget covers the larger chunk. The
 fullstack example adds a lazy `/report` route: in the release `--no-opt`
 build `chunks/report.wasm` is 3,357 bytes raw (1,867 bytes gzip), the main
 wasm is 153,812 bytes gzip and the initial load is 164,891 bytes gzip

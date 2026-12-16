@@ -619,13 +619,6 @@ fn cluster_at_segment(clusters: &[DataCluster], segment: usize, offset: u32) -> 
     (c.segment == segment && offset < c.end).then_some(idx)
 }
 
-fn cluster_at_abs(abs: &[(u64, u64, usize)], address: u64) -> Option<usize> {
-    let idx = abs.partition_point(|&(start, _, _)| start <= address);
-    let idx = idx.checked_sub(1)?;
-    let &(start, end, cluster) = &abs[idx];
-    (address >= start && address < end).then_some(cluster)
-}
-
 fn clusters_in_abs_range(abs: &[(u64, u64, usize)], start: u64, end: u64) -> Vec<usize> {
     let mut idx = abs.partition_point(|&(_, cluster_end, _)| cluster_end <= start);
     let mut out = Vec::new();
@@ -636,12 +629,28 @@ fn clusters_in_abs_range(abs: &[(u64, u64, usize)], start: u64, end: u64) -> Vec
     out
 }
 
-fn data_symbol_address(m: &Module<'_>, ds: DataSym) -> Option<u64> {
-    let seg = m.data_segments.get(ds.segment as usize)?;
-    if (ds.offset as usize) <= seg.data.len() {
-        return Some(u64::from(seg.base?) + u64::from(ds.offset));
+fn data_symbol_addresses(m: &Module<'_>, ds: DataSym) -> Vec<u64> {
+    let mut out = Vec::new();
+    if ds.size == 0 {
+        if let Some(seg) = m.data_segments.get(ds.segment as usize) {
+            if let Some(base) = seg.base {
+                if (ds.offset as usize) <= seg.data.len() {
+                    out.push(u64::from(base) + u64::from(ds.offset));
+                }
+            }
+        }
+        // Linker-defined zero-sized anchors may store an absolute address.
+        out.push(u64::from(ds.offset));
+    } else if let Some(seg) = m.data_segments.get(ds.segment as usize) {
+        if (ds.offset as usize) <= seg.data.len() {
+            if let Some(base) = seg.base {
+                out.push(u64::from(base) + u64::from(ds.offset));
+            }
+        }
     }
-    (ds.size == 0).then_some(u64::from(ds.offset))
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 fn data_reloc_nodes(
@@ -653,24 +662,17 @@ fn data_reloc_nodes(
     let Some(Symbol::Data(ds)) = m.symbols.get(rel.symbol as usize).copied() else {
         return Vec::new();
     };
-    let cluster = sym_cluster.get(rel.symbol as usize).copied().flatten();
     let mut out = BTreeSet::new();
-    if let Some(cluster) = cluster {
+    if let Some(Some(cluster)) = sym_cluster.get(rel.symbol as usize).copied() {
         out.insert(Node::Data(cluster));
     }
-    if let Some(symbol_addr) = data_symbol_address(m, ds) {
+    for symbol_addr in data_symbol_addresses(m, ds) {
         let effective = i128::from(symbol_addr) + i128::from(rel.addend);
         if (0..=i128::from(u64::MAX)).contains(&effective) {
             let effective = effective as u64;
-            if rel.addend != 0 || cluster.is_none() {
-                // One access can span up to 16 bytes (v128); keep every
-                // cluster it may touch.
-                for c in
-                    clusters_in_abs_range(abs_clusters, effective, effective.saturating_add(16))
-                {
-                    out.insert(Node::Data(c));
-                }
-            } else if let Some(c) = cluster_at_abs(abs_clusters, effective) {
+            // One access can span up to 16 bytes (v128); keep every cluster it
+            // may touch, including for zero-addend relocations.
+            for c in clusters_in_abs_range(abs_clusters, effective, effective.saturating_add(16)) {
                 out.insert(Node::Data(c));
             }
         }
@@ -1766,7 +1768,7 @@ mod tests {
         );
         let sym_cluster = [Some(0), Some(1), None];
         let abs = [(0x1000u64, 0x1004u64, 0usize), (0x1004, 0x1008, 1)];
-        for (symbol, addend) in [(0, 4), (0, 2), (2, 0)] {
+        for (symbol, addend) in [(0, 4), (0, 2), (0, 0), (2, 0)] {
             let rel = Reloc {
                 ty: 4,
                 offset: 0,
@@ -1779,6 +1781,29 @@ mod tests {
                 "symbol {symbol} addend {addend}"
             );
         }
+    }
+
+    #[test]
+    fn zero_sized_anchor_keeps_both_address_interpretations() {
+        let bytes = vec![0u8; 0x2000];
+        let m = data_module(
+            vec![DataSegment {
+                base: Some(0x1000),
+                data: &bytes,
+                payload_start: 0,
+                raw: &[],
+            }],
+            Vec::new(),
+        );
+        let addresses = data_symbol_addresses(
+            &m,
+            DataSym {
+                segment: 0,
+                offset: 0x1004,
+                size: 0,
+            },
+        );
+        assert_eq!(addresses, vec![0x1004, 0x2004]);
     }
 
     #[test]
@@ -1835,10 +1860,10 @@ mod tests {
         let mut removed = BTreeMap::new();
         removed.insert(0, vec![(0, 1)]);
         let data = emit_main_data(&m, &removed).unwrap();
-        let mut r = Reader::new(&data);
-        assert_eq!(r.u32(), Some(1));
-        assert_eq!(r.u32(), Some(0));
-        assert_eq!(read_i32_const(&mut r), Some(0x8000_0001u32 as i32));
+        let mut expected = vec![1, 0, 0x41];
+        sleb(i64::from(0x8000_0001u32 as i32), &mut expected);
+        expected.extend_from_slice(&[0x0b, 1, 2]);
+        assert_eq!(data, expected);
     }
 
     #[test]
