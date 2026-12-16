@@ -10,11 +10,15 @@ use std::cell::RefCell;
 
 thread_local! {
     static SPANS: RefCell<Vec<pm::Span>> = const { RefCell::new(Vec::new()) };
+    /// Input identifiers by span slot. Some, such as `$crate`, cannot be
+    /// rebuilt with `Ident::new` on older compilers, so they go back as is.
+    static IDENTS: RefCell<Vec<(u32, pm::Ident)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Clears the span table; call once per expansion before [`to_tok`].
 pub(crate) fn reset() {
     SPANS.with(|s| s.borrow_mut().clear());
+    IDENTS.with(|s| s.borrow_mut().clear());
 }
 
 fn span_in(span: pm::Span) -> tok::Span {
@@ -56,7 +60,10 @@ fn tt_in(tt: pm::TokenTree) -> tok::TokenTree {
             tok::TokenTree::Group(out)
         }
         pm::TokenTree::Ident(i) => {
-            tok::TokenTree::Ident(tok::Ident::new(&i.to_string(), span_in(i.span())))
+            let span = span_in(i.span());
+            let text = i.to_string();
+            IDENTS.with(|s| s.borrow_mut().push((span.0, i)));
+            tok::TokenTree::Ident(tok::Ident::new(&text, span))
         }
         pm::TokenTree::Punct(p) => {
             let spacing = match p.spacing() {
@@ -71,6 +78,20 @@ fn tt_in(tt: pm::TokenTree) -> tok::TokenTree {
             tok::TokenTree::Literal(tok::Literal::from_source(&l.to_string(), span_in(l.span())))
         }
     }
+}
+
+/// The input identifier with this span slot and text, if there is one.
+fn original_ident(slot: u32, text: &str) -> Option<pm::Ident> {
+    if slot < 2 {
+        return None;
+    }
+    IDENTS.with(|s| {
+        let s = s.borrow();
+        // Slots grow with input order, so the list is sorted by slot.
+        let i = s.binary_search_by_key(&slot, |(n, _)| *n).ok()?;
+        let ident = &s[i].1;
+        (ident.to_string() == text).then(|| ident.clone())
+    })
 }
 
 pub(crate) fn to_pm(ts: tok::TokenStream) -> pm::TokenStream {
@@ -93,6 +114,11 @@ fn tt_out(tt: tok::TokenTree) -> pm::TokenTree {
         tok::TokenTree::Ident(i) => {
             let text = i.to_string();
             let span = span_out(i.span());
+            if let Some(orig) = original_ident(i.span().0, &text) {
+                let mut orig = orig;
+                orig.set_span(span);
+                return pm::TokenTree::Ident(orig);
+            }
             pm::TokenTree::Ident(match text.strip_prefix("r#") {
                 Some(raw) => pm::Ident::new_raw(raw, span),
                 None => pm::Ident::new(&text, span),
