@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   must stay 0. `TestMount` dispatches `click`, `input`, `change`,
   `set_checked`, `keydown`, `submit` and custom events to the mounted
   elements. Native only: `wasm32` builds are byte-identical.
+- Lumivy Lens traces behind the new `lens` feature (off by default):
+  `signal`, `effect`, `Effect::new`/`new_in`, `computed` and
+  `Computed::new`/`new_in` remember their source location, and
+  `lens::trace` records which signals changed and which effects and
+  computeds ran, with `Trace::to_json` for tools and agents.
+  `TestMount::trace` combines DOM operations and the trace, and a broken
+  update contract prints the trace. Without the feature nothing changes;
+  CI checks that default builds do not enable it.
 
 ### Changed
 

@@ -19,15 +19,18 @@ impl<T> Clone for Computed<T> {
 }
 
 impl<T: Clone + PartialEq + 'static> Computed<T> {
+    #[cfg_attr(feature = "lens", track_caller)]
     pub fn new(f: impl FnMut() -> T + 'static) -> Self {
         Self::create_with_owner(None, f)
     }
 
     /// Create a computed explicitly owned by `scope`.
+    #[cfg_attr(feature = "lens", track_caller)]
     pub fn new_in(scope: Scope, f: impl FnMut() -> T + 'static) -> Self {
         Self::create_with_owner(Some(scope.key), f)
     }
 
+    #[cfg_attr(feature = "lens", track_caller)]
     fn create_with_owner(
         explicit_owner: Option<ScopeKey>,
         mut f: impl FnMut() -> T + 'static,
@@ -38,13 +41,28 @@ impl<T: Clone + PartialEq + 'static> Computed<T> {
             crate::runtime::enable_comp_disposed_hook();
         }
         let inner = signal(untrack(&mut f));
+        #[cfg(feature = "lens")]
+        let at = std::panic::Location::caller();
+        // One body per branch: each branch moves `f` into its own closure.
+        #[cfg(feature = "lens")]
+        macro_rules! body {
+            () => {
+                crate::lens::wrap_run(crate::lens::RunKind::Computed, at, move || inner.set(f()))
+            };
+        }
+        #[cfg(not(feature = "lens"))]
+        macro_rules! body {
+            () => {
+                move || inner.set(f())
+            };
+        }
         let comp = RT.with(|rt| {
             let owner = explicit_owner.or_else(|| rt.resolve_owner_scope());
             if let Some(sc_key) = owner {
                 if !rt.is_scope_alive(sc_key) {
                     return NONE_KEY;
                 }
-                let key = rt.alloc_comp(move || inner.set(f()), true, true, sc_key);
+                let key = rt.alloc_comp(body!(), true, true, sc_key);
                 let (idx, gen) = unpack_key(sc_key);
                 let mut scopes = rt.scopes.borrow_mut();
                 if let Some(slot) = scopes.get_mut(idx) {
@@ -59,7 +77,7 @@ impl<T: Clone + PartialEq + 'static> Computed<T> {
                 rt.dispose_comp(key);
                 return NONE_KEY;
             }
-            let key = rt.alloc_comp(move || inner.set(f()), true, false, NONE_KEY);
+            let key = rt.alloc_comp(body!(), true, false, NONE_KEY);
             rt.run_comp(key);
             key
         });
@@ -100,6 +118,7 @@ impl<T: Clone + PartialEq + 'static> Computed<T> {
 
 /// Create a derived computed signal: `let doubled = computed(move || count.get() * 2);`
 #[inline]
+#[cfg_attr(feature = "lens", track_caller)]
 pub fn computed<T: Clone + PartialEq + 'static>(f: impl FnMut() -> T + 'static) -> Computed<T> {
     Computed::new(f)
 }

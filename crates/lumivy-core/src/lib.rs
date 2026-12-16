@@ -24,6 +24,8 @@
 
 mod computed;
 mod effect;
+#[cfg(feature = "lens")]
+pub mod lens;
 pub mod resource;
 mod runtime;
 mod scope;
