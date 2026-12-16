@@ -63,7 +63,7 @@ pub(crate) struct DevConfig {
 impl DevConfig {
     /// Reads the manifest's settings and applies `flags` on top.
     pub(crate) fn load(manifest: &Path, flags: &DevFlags) -> Result<Self, String> {
-        let meta = manifest_dev_metadata(manifest)?;
+        let meta = manifest_metadata(manifest, "dev")?;
         Self::merge(meta.as_ref(), flags)
     }
 
@@ -237,8 +237,8 @@ fn check_header(name: &str, value: &str) -> Result<(String, String), String> {
     Ok((name.to_string(), value.to_string()))
 }
 
-/// `[package.metadata.lumivy.dev]` of the package at `manifest`, if any.
-fn manifest_dev_metadata(manifest: &Path) -> Result<Option<Json>, String> {
+/// `[package.metadata.lumivy.<key>]` of the package at `manifest`, if any.
+pub(crate) fn manifest_metadata(manifest: &Path, key: &str) -> Result<Option<Json>, String> {
     let out = Command::new("cargo")
         .args([
             "metadata",
@@ -266,11 +266,11 @@ fn manifest_dev_metadata(manifest: &Path) -> Result<Option<Json>, String> {
             continue;
         };
         if Path::new(path).canonicalize().ok().as_deref() == Some(wanted.as_path()) {
-            let dev = pkg
+            let table = pkg
                 .get("metadata")
                 .and_then(|m| m.get("lumivy"))
-                .and_then(|l| l.get("dev"));
-            return Ok(dev.cloned());
+                .and_then(|l| l.get(key));
+            return Ok(table.cloned());
         }
     }
     Ok(None)

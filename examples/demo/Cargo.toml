@@ -7,6 +7,12 @@ license.workspace = true
 publish = false
 description = "Counter demo app for the Lumivy framework"
 
+# Checked by `lumivy build --release` (gzip -9 equivalent, before wasm-opt).
+[package.metadata.lumivy.budget]
+wasm = 45000
+wasm-gzip = 18000
+initial-gzip = 24000
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

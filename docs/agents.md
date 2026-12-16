@@ -104,7 +104,7 @@ fields. `version` identifies the CLI.
 | `templates` | `templates` array of available names |
 | `new <dir> [--template <name>]` | `directory`, `manifest` and `template` |
 | `check [--wasm]` | `manifest` and `checks` in execution order. Stops after the first failed step |
-| `build` | `manifest`, `out_dir`, `js`, `wasm` and final file sizes in `js_bytes` and `wasm_bytes` |
+| `build` | `manifest`, `out_dir`, `js`, `wasm`, final file sizes in `js_bytes` and `wasm_bytes`, and `sizes` (raw and gzip per file plus `initial`). A broken budget sets `ok` to `false` with `error` |
 | Invalid arguments, unreadable manifests or build failures | `error` with the cause. Check stderr for Cargo and bundler output |
 
 When Rust prints standard test summaries, `check` also returns a top-level

@@ -3,13 +3,17 @@
 mod args;
 mod bundle;
 mod check;
+mod demangle;
 mod dev;
 mod devconfig;
 mod devserver;
 mod guide;
+mod gzip;
 mod hot;
 mod report;
 mod scaffold;
+mod size;
+mod wasm;
 
 use args::{help, parse_args, Cmd};
 use bundle::{build_once, resolve_manifest};
@@ -70,18 +74,51 @@ fn run(args: &[String], json: bool) -> Result<Report, String> {
         Cmd::Build(opts) => {
             let manifest = resolve_manifest(&opts)?;
             let bundle = build_once(&opts, &manifest, false)?;
+            let sizes = size::Sizes::measure(&bundle.dir, &bundle.wasm)?;
+            if !json {
+                eprintln!("{}", sizes.table());
+            }
+            if opts.breakdown {
+                let module = fs::read(&bundle.raw_wasm)
+                    .map_err(|e| format!("read {}: {e}", bundle.raw_wasm.display()))?;
+                let text = size::breakdown_text(&module, 12)
+                    .ok_or("could not read the wasm module for --breakdown")?;
+                if !json {
+                    eprintln!("{text}");
+                }
+            }
+            let budget = match devconfig::manifest_metadata(&manifest, "budget")? {
+                Some(meta) => size::Budget::parse(&meta)?,
+                None => size::Budget::default(),
+            };
             let bytes = |path: &Path| {
                 fs::metadata(path)
                     .map(|m| m.len())
                     .map_err(|e| format!("read bundle {}: {e}", path.display()))
             };
-            Ok(report
+            let mut report = report
                 .field("manifest", &manifest.to_string_lossy())
                 .field("out_dir", &bundle.dir.to_string_lossy())
                 .field("wasm", &bundle.wasm.to_string_lossy())
                 .field("js", &bundle.js.to_string_lossy())
                 .bytes("wasm_bytes", bytes(&bundle.wasm)?)
-                .bytes("js_bytes", bytes(&bundle.js)?))
+                .bytes("js_bytes", bytes(&bundle.js)?)
+                .raw("sizes", &sizes.json());
+            // Debug builds are not optimized, so budgets apply to --release.
+            if opts.release && !budget.is_empty() {
+                let over = budget.check(&sizes);
+                if !over.is_empty() {
+                    let message = format!("size budget exceeded:\n  {}", over.join("\n  "));
+                    if !json {
+                        eprintln!("error: {message}");
+                    }
+                    report = report.field("error", &message);
+                    report.ok = false;
+                } else if !json {
+                    eprintln!("[lumivy] size budget ok");
+                }
+            }
+            Ok(report)
         }
         Cmd::Dev { build, dev } => {
             if json {
