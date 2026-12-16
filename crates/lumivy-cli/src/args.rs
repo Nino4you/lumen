@@ -1,3 +1,4 @@
+use crate::devconfig::DevFlags;
 use crate::{guide, VERSION};
 use std::path::{Component, Path, PathBuf};
 
@@ -22,7 +23,7 @@ pub(crate) enum Cmd {
     Build(BuildOpts),
     Dev {
         build: BuildOpts,
-        port: u16,
+        dev: DevFlags,
     },
 }
 
@@ -46,7 +47,7 @@ pub(crate) fn help() -> String {
   lumivy doctor [--wasm]                   Check tools and optional browser prerequisites
   lumivy check [PROJECT] [--wasm]          Run native tests, optionally check the WASM lib
   lumivy build [PROJECT] [OPTIONS]         Build a WASM + wasm-bindgen bundle
-  lumivy dev [PROJECT] [OPTIONS] [--port <port>]  Watch and serve on localhost
+  lumivy dev [PROJECT] [OPTIONS] [DEV OPTIONS]  Watch and serve on localhost
 
 PROJECT (choose one, default ./Cargo.toml or todo-app at the repository root)
   --example <name>        Directory under examples/
@@ -60,10 +61,17 @@ OPTIONS
   --out-dir <dir>         Bundle directory (default target/dist-<name>)
   --release               Optimize WASM using wasm-release when available
   --no-opt                Skip wasm-opt
-  --port <port>           HTTP port for dev (default 8080, 0 selects a free port)
   --json                  One JSON result on stdout, except for dev
   -h, --help              Show help
-  -V, --version           Show version"
+  -V, --version           Show version
+
+DEV OPTIONS (override [package.metadata.lumivy.dev] in Cargo.toml)
+  --port <port>           HTTP port (default 8080, 0 selects a free port)
+  --host <addr>           Listen address (default 127.0.0.1, 0.0.0.0 for the LAN)
+  --open                  Open the browser once serving
+  --proxy <PREFIX=URL>    Forward /PREFIX... to an http:// server (repeatable)
+  --header <'Name: v'>    Add a response header (repeatable)
+  --server <bin>          Fullstack: build and run this server binary, send pages to it"
     )
 }
 
@@ -104,7 +112,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Cmd, String> {
                 .filter(|s| *s != "--wasm")
                 .cloned()
                 .collect();
-            let build = parse_build_opts(&project, false)?.0;
+            let build = parse_build_opts(&project)?;
             if build.release || build.no_opt || build.out_dir.is_some() {
                 return Err("check accepts --example or --manifest-path, --wasm and --json".into());
             }
@@ -145,16 +153,58 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Cmd, String> {
                 template,
             })
         }
-        "build" => Ok(Cmd::Build(parse_build_opts(&args[1..], false)?.0)),
+        "build" => Ok(Cmd::Build(parse_build_opts(&args[1..])?)),
         "dev" => {
-            let (build, port) = parse_build_opts(&args[1..], true)?;
-            Ok(Cmd::Dev { build, port })
+            let (dev, rest) = parse_dev_flags(&args[1..])?;
+            Ok(Cmd::Dev {
+                build: parse_build_opts(&rest)?,
+                dev,
+            })
         }
         other => Err(format!("unknown command `{other}` (try --help)")),
     }
 }
 
-fn parse_build_opts(args: &[String], allow_port: bool) -> Result<(BuildOpts, u16), String> {
+/// Splits `dev`-only flags from the build options.
+fn parse_dev_flags(args: &[String]) -> Result<(DevFlags, Vec<String>), String> {
+    let mut dev = DevFlags::default();
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--port" => {
+                i += 1;
+                let v = value(args, i)?;
+                dev.port = Some(
+                    v.parse::<u16>()
+                        .map_err(|_| format!("invalid port `{v}`"))?,
+                );
+            }
+            "--host" => {
+                i += 1;
+                dev.host = Some(value(args, i)?.to_string());
+            }
+            "--open" => dev.open = true,
+            "--proxy" => {
+                i += 1;
+                dev.proxies.push(value(args, i)?.to_string());
+            }
+            "--header" => {
+                i += 1;
+                dev.headers.push(value(args, i)?.to_string());
+            }
+            "--server" => {
+                i += 1;
+                dev.server = Some(value(args, i)?.to_string());
+            }
+            _ => rest.push(args[i].clone()),
+        }
+        i += 1;
+    }
+    Ok((dev, rest))
+}
+
+fn parse_build_opts(args: &[String]) -> Result<BuildOpts, String> {
     let mut opts = BuildOpts {
         example: None,
         manifest_path: None,
@@ -162,7 +212,6 @@ fn parse_build_opts(args: &[String], allow_port: bool) -> Result<(BuildOpts, u16
         release: false,
         no_opt: false,
     };
-    let mut port = 8080u16;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -189,13 +238,6 @@ fn parse_build_opts(args: &[String], allow_port: bool) -> Result<(BuildOpts, u16
             }
             "--release" => opts.release = true,
             "--no-opt" => opts.no_opt = true,
-            "--port" if allow_port => {
-                i += 1;
-                let v = value(args, i)?;
-                port = v
-                    .parse::<u16>()
-                    .map_err(|_| format!("invalid port `{v}`"))?;
-            }
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 1;
@@ -203,7 +245,7 @@ fn parse_build_opts(args: &[String], allow_port: bool) -> Result<(BuildOpts, u16
     if opts.example.is_some() && opts.manifest_path.is_some() {
         return Err("choose either --example or --manifest-path".into());
     }
-    Ok((opts, port))
+    Ok(opts)
 }
 
 #[cfg(test)]
@@ -246,9 +288,30 @@ mod tests {
                     release: false,
                     no_opt: false,
                 },
-                port: 9090,
+                dev: DevFlags {
+                    port: Some(9090),
+                    ..DevFlags::default()
+                },
             }
         );
+        let Cmd::Dev { dev, .. } = parse_args(&s(&[
+            "dev",
+            "--host",
+            "0.0.0.0",
+            "--open",
+            "--proxy",
+            "/api=http://127.0.0.1:3000",
+            "--header",
+            "X-A: 1",
+        ]))
+        .unwrap() else {
+            panic!("dev expected");
+        };
+        assert_eq!(dev.host.as_deref(), Some("0.0.0.0"));
+        assert!(dev.open);
+        assert_eq!(dev.proxies, ["/api=http://127.0.0.1:3000"]);
+        assert_eq!(dev.headers, ["X-A: 1"]);
+        assert!(parse_args(&s(&["build", "--port", "1"])).is_err());
         assert!(parse_args(&s(&["unknown"])).is_err());
     }
 }

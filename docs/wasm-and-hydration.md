@@ -82,7 +82,44 @@ and producer metadata at the wasm-bindgen step. With `wasm-opt` on `PATH`
 it also runs `wasm-opt -Oz` unless you pass `--no-opt`. See the
 [measured bundle sizes](perf-budget.md).
 
-`lumivy dev` uses Server-Sent Events (`/__lumivy_events` with `/__lumivy_version` polling fallback) for instant browser reload after rebuilds. When only CSS files changed, the page keeps running and reloads its stylesheets instead.
+`lumivy dev` uses Server-Sent Events (`/__lumivy_events` with `/__lumivy_version` polling fallback) for instant browser reload after rebuilds. When only CSS files changed, `dev` skips cargo, copies the assets and the page reloads its stylesheets without a full reload.
+
+When a build fails, the browser shows the compiler error in an overlay (Esc hides it); the next good build removes it. `dev` keeps serving even if the first build fails. Saving again while a build runs stops that build and starts over, and saves that land within about 50 ms count as one change. Each rebuild prints its time, split into cargo and wasm-bindgen.
+
+Dev server settings live in the app's `Cargo.toml`; flags override them:
+
+```toml
+[package.metadata.lumivy.dev]
+port = 8080                 # --port
+host = "127.0.0.1"          # --host, "0.0.0.0" to test from a phone on the LAN
+open = true                 # --open
+server = "my-app-server"    # --server, see below
+proxy = { "/api" = "http://127.0.0.1:3000" }                  # --proxy /api=http://127.0.0.1:3000
+headers = { "Cross-Origin-Opener-Policy" = "same-origin" }   # --header 'Name: value'
+```
+
+A proxy forwards every request whose path is the prefix or below it, with
+the path unchanged (a target path such as `http://host:3000/v1` is put in
+front), `Host` set to the target, and WebSocket upgrades passed through.
+Only `http://` targets are supported. The longest matching prefix wins.
+Headers apply to everything `dev` serves itself, not to proxied responses.
+
+For SSR apps, `server` (or `--server <bin>`) turns on fullstack mode: `dev`
+builds the client bundle and the native server binary, runs the server on a
+free port and sends every request that is not a built file to it. The
+live-reload snippet is added after `<head>` of its HTML pages, so streaming,
+hydration and `server_fn!` run in the same loop as plain apps. A change to
+Rust code rebuilds both and restarts the server before the page reloads.
+The server gets the port as `PORT` and the bundle folder as `LUMIVY_DIST`
+(plus `LUMIVY_DEV=1`); `args` may use `{port}` and `{dist}` instead:
+
+```toml
+[package.metadata.lumivy.dev]
+server = { bin = "lumivy-fullstack-app", args = ["--port", "{port}", "--dist", "{dist}"] }
+```
+
+`examples/fullstack-app` ships this setting: `lumivy dev --example fullstack-app`.
+Stop `dev` with Ctrl-C, which also stops the server.
 
 State that should survive the reload after a rebuild goes into
 `lumivy::hot_signal("key", init)`. Under `lumivy dev` its value is kept in

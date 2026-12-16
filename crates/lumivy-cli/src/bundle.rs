@@ -1,8 +1,11 @@
 use crate::args::BuildOpts;
 use crate::dev::inject_live_reload;
 use std::fs;
+use std::io::{BufRead, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 pub(crate) fn resolve_manifest(opts: &BuildOpts) -> Result<PathBuf, String> {
     if let Some(m) = &opts.manifest_path {
@@ -181,11 +184,56 @@ fn release_rustflags() -> Option<String> {
     Some(flags.join("\x1f"))
 }
 
+/// Why a watched build produced no bundle.
+pub(crate) enum BuildFailure {
+    /// A newer change arrived; the build was stopped early.
+    Superseded,
+    /// A tool failed. `output` holds the captured compiler output (may be empty).
+    Failed { message: String, output: String },
+}
+
+impl From<String> for BuildFailure {
+    fn from(message: String) -> Self {
+        Self::Failed {
+            message,
+            output: String::new(),
+        }
+    }
+}
+
+/// Polls the change check this often while cargo runs.
+const STALE_POLL: Duration = Duration::from_millis(25);
+
 pub(crate) fn build_once(
     opts: &BuildOpts,
     manifest: &Path,
     live_reload: bool,
 ) -> Result<Bundle, String> {
+    build_watched(opts, manifest, live_reload, None).map_err(|f| match f {
+        BuildFailure::Superseded => "build superseded".to_string(),
+        BuildFailure::Failed { message, .. } => message,
+    })
+}
+
+/// Output folder `build` writes to, without building.
+pub(crate) fn dist_dir_for(opts: &BuildOpts, manifest: &Path) -> Result<PathBuf, String> {
+    let (target_dir, pkg_name) = resolve_target_and_pkg(manifest)?;
+    Ok(opts
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| target_dir.join(format!("dist-{pkg_name}"))))
+}
+
+/// Builds like [`build_once`]. With `stale`, cargo output is captured for the
+/// dev overlay, and the build stops with [`BuildFailure::Superseded`] as soon
+/// as `stale` returns `true`.
+pub(crate) fn build_watched(
+    opts: &BuildOpts,
+    manifest: &Path,
+    live_reload: bool,
+    mut stale: Option<&mut dyn FnMut() -> bool>,
+) -> Result<Bundle, BuildFailure> {
+    let started = Instant::now();
     let (target_dir, pkg_name) = resolve_target_and_pkg(manifest)?;
     let app_dir = manifest
         .parent()
@@ -226,12 +274,22 @@ pub(crate) fn build_once(
         "[lumivy] building {} ({profile_dir})...",
         manifest.display()
     );
-    let status = cmd
-        .stdout(std::process::Stdio::null())
-        .status()
-        .map_err(|e| format!("failed to run cargo build: {e}"))?;
-    if !status.success() {
-        return Err("cargo build failed".to_string());
+    let cargo_started = Instant::now();
+    match stale.as_deref_mut() {
+        Some(stale) => run_cargo_watched(cmd, stale)?,
+        None => {
+            let status = cmd
+                .stdout(Stdio::null())
+                .status()
+                .map_err(|e| format!("failed to run cargo build: {e}"))?;
+            if !status.success() {
+                return Err("cargo build failed".to_string().into());
+            }
+        }
+    }
+    let cargo_ms = cargo_started.elapsed().as_millis();
+    if stale.is_some_and(|f| f()) {
+        return Err(BuildFailure::Superseded);
     }
 
     let wasm_in = target_dir
@@ -239,7 +297,7 @@ pub(crate) fn build_once(
         .join(profile_dir)
         .join(format!("{pkg_name}.wasm"));
     if !wasm_in.exists() {
-        return Err(format!("missing wasm artifact: {}", wasm_in.display()));
+        return Err(format!("missing wasm artifact: {}", wasm_in.display()).into());
     }
 
     fs::create_dir_all(&dist_dir).map_err(|e| format!("create dist dir: {e}"))?;
@@ -251,9 +309,12 @@ pub(crate) fn build_once(
         .map_err(|e| format!("resolve app directory: {e}"))?;
     if source.starts_with(&resolved) || resolved.starts_with(source.join("public")) {
         return Err(
-            "choose a separate --out-dir outside public/ and distinct from the project root".into(),
+            "choose a separate --out-dir outside public/ and distinct from the project root"
+                .to_string()
+                .into(),
         );
     }
+    let bindgen_started = Instant::now();
     let mut bindgen = Command::new("wasm-bindgen");
     if opts.release {
         bindgen.args(["--remove-name-section", "--remove-producers-section"]);
@@ -266,8 +327,9 @@ pub(crate) fn build_once(
         .status()
         .map_err(|e| format!("failed to run wasm-bindgen (see `lumivy doctor --wasm`): {e}"))?;
     if !wb_status.success() {
-        return Err("wasm-bindgen failed".to_string());
+        return Err("wasm-bindgen failed".to_string().into());
     }
+    let bindgen_ms = bindgen_started.elapsed().as_millis();
 
     let bg_wasm = dist_dir.join(format!("{pkg_name}_bg.wasm"));
     if opts.release && bg_wasm.exists() && !opts.no_opt {
@@ -324,12 +386,142 @@ pub(crate) fn build_once(
     if copied > 0 {
         eprintln!("[lumivy] copied {copied} static asset(s)");
     }
+    eprintln!(
+        "[lumivy] built in {} ms (cargo {cargo_ms} ms, wasm-bindgen {bindgen_ms} ms)",
+        started.elapsed().as_millis()
+    );
 
     Ok(Bundle {
         js: dist_dir.join(format!("{pkg_name}.js")),
         wasm: bg_wasm,
         dir: dist_dir,
     })
+}
+
+/// Builds the native server binary `bin` of the package at `manifest` for
+/// `lumivy dev --server`, stoppable like [`build_watched`]. Returns its path.
+pub(crate) fn build_server_bin(
+    manifest: &Path,
+    bin: &str,
+    stale: &mut dyn FnMut() -> bool,
+) -> Result<PathBuf, BuildFailure> {
+    let started = Instant::now();
+    let (target_dir, _) = resolve_target_and_pkg(manifest)?;
+    let mut cmd = Command::new("cargo");
+    cmd.args([
+        "build",
+        "--bin",
+        bin,
+        "--manifest-path",
+        &manifest.to_string_lossy(),
+    ]);
+    eprintln!("[lumivy] building server `{bin}`...");
+    run_cargo_watched(cmd, stale)?;
+    let exe = target_dir
+        .join("debug")
+        .join(format!("{bin}{}", std::env::consts::EXE_SUFFIX));
+    if !exe.exists() {
+        return Err(format!("missing server binary: {}", exe.display()).into());
+    }
+    eprintln!(
+        "[lumivy] server built in {} ms",
+        started.elapsed().as_millis()
+    );
+    Ok(exe)
+}
+
+/// Runs cargo with its stderr echoed and captured, and stops it once `stale`
+/// reports a newer change.
+fn run_cargo_watched(
+    mut cmd: Command,
+    stale: &mut dyn FnMut() -> bool,
+) -> Result<(), BuildFailure> {
+    let color = std::io::stderr().is_terminal();
+    cmd.arg(if color {
+        "--color=always"
+    } else {
+        "--color=never"
+    });
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Own process group, so an interrupt reaches rustc as well as cargo.
+        cmd.process_group(0);
+    }
+    let mut child = cmd
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run cargo build: {e}"))?;
+    let pipe = child.stderr.take();
+    let reader = thread::spawn(move || {
+        let mut out = String::new();
+        if let Some(pipe) = pipe {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        out
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let out = reader.join().unwrap_or_default();
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(BuildFailure::Failed {
+                    message: "cargo build failed".to_string(),
+                    output: strip_ansi(&out),
+                });
+            }
+            Ok(None) => {}
+            Err(e) => return Err(format!("wait for cargo build: {e}").into()),
+        }
+        if cfg!(unix) && stale() {
+            interrupt(&mut child);
+            let _ = reader.join();
+            return Err(BuildFailure::Superseded);
+        }
+        thread::sleep(STALE_POLL);
+    }
+}
+
+/// Stops cargo the way Ctrl-C does: SIGINT to its whole process group, so
+/// no rustc keeps writing to the target folder. Falls back to a hard kill.
+fn interrupt(child: &mut Child) {
+    let group = format!("-{}", child.id());
+    let sent = Command::new("kill")
+        .args(["-INT", "--", &group])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !sent {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
+/// Removes ANSI escape sequences (colors) from compiler output.
+pub(crate) fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        if chars.next() == Some('[') {
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Extensions of files next to `index.html` that `build` copies to dist
@@ -362,7 +554,7 @@ pub(crate) fn is_asset(path: &Path) -> bool {
 /// Copies static assets into `dist`: every file in `public/` (keeping its
 /// folders) and asset files next to `index.html`, e.g. `style.css`.
 /// Returns how many files were copied.
-fn copy_static_assets(app_dir: &Path, dist_dir: &Path) -> Result<usize, String> {
+pub(crate) fn copy_static_assets(app_dir: &Path, dist_dir: &Path) -> Result<usize, String> {
     let mut copied = 0;
     if let Ok(entries) = fs::read_dir(app_dir) {
         for entry in entries.flatten() {
@@ -407,6 +599,15 @@ fn copy_static_assets(app_dir: &Path, dist_dir: &Path) -> Result<usize, String> 
 mod tests {
     use super::*;
     use std::env;
+
+    #[test]
+    fn strips_color_codes() {
+        assert_eq!(
+            strip_ansi("\u{1b}[0m\u{1b}[1m\u{1b}[38;5;9merror\u{1b}[0m: bad"),
+            "error: bad"
+        );
+        assert_eq!(strip_ansi("plain"), "plain");
+    }
 
     #[test]
     fn parses_cargo_toml_and_metadata_json() {
