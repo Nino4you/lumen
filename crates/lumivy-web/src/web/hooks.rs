@@ -284,3 +284,11 @@ pub(super) fn call_tpl_class(
         f(node, cls, cond, scope);
     }
 }
+
+/// Let `lumivy dev` swap edited `view!` templates (debug builds only;
+/// `view!` calls this under `debug_assertions`).
+#[inline]
+pub fn enable_hot_templates() {
+    #[cfg(debug_assertions)]
+    super::hot_tpl::enable();
+}

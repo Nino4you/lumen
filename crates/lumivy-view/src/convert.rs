@@ -677,4 +677,24 @@ pub mod __view_convert {
             holes,
         })
     }
+
+    /// Debug-build variant of [`tpl_view`]: `view!` passes the
+    /// template's key, and `lumivy dev` may swap HTML and walk for edited ones.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub fn tpl_view_hot(
+        file: &'static str,
+        line: u32,
+        col: u32,
+        idx: u32,
+        html: &'static str,
+        walk: &'static [u8],
+        first_tag: &'static str,
+        root_count: u8,
+        holes: lumivy_core::__Buf<crate::TemplateHole>,
+    ) -> View {
+        let (html, walk, first_tag) =
+            crate::template::__hot::lookup(file, line, col, idx).unwrap_or((html, walk, first_tag));
+        tpl_view(html, walk, first_tag, root_count, holes)
+    }
 }

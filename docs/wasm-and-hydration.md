@@ -126,6 +126,17 @@ State that should survive the reload after a rebuild goes into
 `sessionStorage`; a manual reload, production builds and native code start
 from `init`. Keys must be unique.
 
+Template overrides (groundwork for template hot reload, debug builds only):
+`view!` keys every compiled template by its call site and its position in
+the invocation, `"file:line:column:index"` with the values of `file!()`,
+`line!()` and `column!()`. When a page from `lumivy dev` defines
+`window.$lumivyTpl = { "<key>": [html, [walk bytes], first_tag] }` before
+the app starts, the renderer uses that HTML and walk for the key. The
+dynamic parts (expressions, handlers, `class:` toggles) stay compiled, so
+an override must keep their number, kinds and order and the root count.
+`lumivy_template::expand_with_templates` returns the templates of one
+`view!` body in key order. Hydration and release builds do not use it.
+
 `lumivy build` and `lumivy dev` copy static assets into the output folder: files next to `index.html` with an asset extension (`style.css`, images, fonts, `.webmanifest`, `.txt`, `.xml`) and regular files in `public/`, preserving subfolders and skipping symbolic links. Link them as usual, e.g. `<link rel="stylesheet" href="style.css">`; changes to them trigger a live reload.
 
 `lumivy dev` is the single dev server entry point; the standalone Python wrapper has been removed.

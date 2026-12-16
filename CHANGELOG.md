@@ -58,6 +58,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   DOM changes and count the DOM updates since the last user input
   (Alt+Shift+L toggles). It observes the page with a `MutationObserver`
   and draws into its own layer. Browser smoke test included.
+- Debug builds key every `view!` template by its call site (`file!()`,
+  `line!()`, `column!()`) and its index in the invocation. In a page from
+  `lumivy dev`, the renderer looks those keys up in `window.$lumivyTpl` and
+  uses the HTML and walk found there instead of the compiled ones; the
+  holes stay as compiled. Groundwork for template hot reload; release
+  builds are byte-identical.
 
 ### Changed
 
