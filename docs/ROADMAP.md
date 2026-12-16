@@ -47,6 +47,18 @@
 - Finish [Before 1.0](stability.md#before-10): settle the async APIs (`suspense_stream` keys, `spawn_local`, server function errors) after real use, decide on the lazy `mount` / `hydrate` variants, promote or drop the remaining provisional items.
 - Collect feedback on the 0.3 async APIs and on Lens in real apps, then a release candidate and 1.0 with no API changes after it.
 
+## Milestones to 1.0 (plan, December 2026)
+
+Dates are targets, not promises. Each milestone needs the one before it. Releases happen only after the maintainer's go-ahead.
+
+- **0.4 "Lens and dev"** (target mid-January 2027): template hot reload steps 3 to 5, a release workflow that publishes the crates in a fixed order (`lumivy-template` before `lumivy-macros`) after a manual approval, Miri for `lumivy-core` and `cargo-semver-checks` as an informational CI job, community files (code of conduct, security policy, issue and PR templates).
+- **0.5 "Ready to freeze"** (target end of February 2027): named component props with defaults and optional props (positional props get a deprecation path), an optional axum adapter crate (SSR with streaming, server functions, static files), head and meta tags from views, an `unsafe` audit with `// SAFETY:` comments, Miri across all crates and fuzzing for the `Transfer` JSON, the router and the stream parser, Before 1.0 items 5 and 6, removal of `error_boundary_reactive` and the `Router::current` field, `missing_docs` in every crate.
+- **0.6 "Prove it"** (target end of March 2027): an entry in the js-framework-benchmark and a comparison page against Leptos, Dioxus, Sycamore, Solid and Svelte, reproducible bundle size and SSR throughput numbers on Linux CI, RealWorld (Conduit) and Hacker News reference apps, the website as a book with "coming from Leptos, Dioxus or React" pages, then a public launch.
+- **1.0 release candidate** (target mid-April 2027): Before 1.0 item 7, `cargo-semver-checks` blocking, six weeks of fixes only.
+- **1.0** (target June 2027): no API changes from the last release candidate, migration guide from 0.3, stated MSRV policy.
+
 ## Later (1.1 candidate)
 
-- **Resumability**: start the browser app from the server-rendered page without re-running components, loading code only when an interaction needs it. Starts as a spike after 1.0.
+- **Islands**: hydrate marked components on their own and leave the rest of the page as static HTML. Planned as the stable part of 1.1.
+- **Resumability**: start the browser app from the server-rendered page without re-running components, loading code only when an interaction needs it. Starts as a spike right after 1.0 and ships as an experimental feature, because it needs WebAssembly code splitting that `wasm-bindgen` does not provide by itself.
+- After that, as users ask for them: static site generation (`lumivy build --static`), headless transitions, a `view!` formatter and editor support.
