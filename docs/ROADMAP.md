@@ -1,5 +1,11 @@
 # Roadmap
 
+## Done on main (unreleased, planned for 0.4)
+
+- **Lumivy Lens**: see why the UI updated. Update contracts (`testing::mount`, `DomOps`, `assert_updates!`) check the DOM operations one interaction causes. The `lens` feature (off by default, zero cost without it) records which signals changed and which effects, computeds and bindings ran, each with its source line, down to the `view!` tag that built the element. In the browser an overlay highlights every changed element and counts the DOM updates since the last input (Alt+Shift+L). See [lens.md](lens.md).
+- **`lumivy dev`, phase 1**: build errors in a browser overlay, superseded builds stop and restart, build timings, settings in `[package.metadata.lumivy.dev]` (port, host, open, proxy, headers) and a fullstack mode that runs and restarts the app's SSR server.
+- **Before 1.0, items 1 to 4**: `#[non_exhaustive]` public enums, `Router::current()`, one reactive `error_boundary`, `SsrData` on `Transfer`. See [stability.md](stability.md#before-10).
+
 ## Completed (0.3.0)
 
 - **Hydration of streamed content**: `suspense_stream(key, future, fallback, view)` streams `Transfer` data with its chunk; the browser hydrates swapped regions in place, waits for chunks still in flight, and loads on the client when nothing was streamed. `suspense_future` now runs in the browser too.
@@ -37,5 +43,10 @@
 
 ## Next (toward 1.0)
 
-- Work through [Before 1.0](stability.md#before-10): `#[non_exhaustive]` public enums, a `Router::current` accessor, one error boundary, and the remaining provisional APIs.
-- Collect feedback on the 0.3 async APIs (`suspense_stream`, server functions, forms) in real apps before promoting them to stable.
+- **Template hot reload**: `lumivy dev` updates changed `view!` markup in the running app without a rebuild or reload, based on the compiled `TemplateView` templates; state stays as it is.
+- Finish [Before 1.0](stability.md#before-10): settle the async APIs (`suspense_stream` keys, `spawn_local`, server function errors) after real use, decide on the lazy `mount` / `hydrate` variants, promote or drop the remaining provisional items.
+- Collect feedback on the 0.3 async APIs and on Lens in real apps, then a release candidate and 1.0 with no API changes after it.
+
+## Later (1.1 candidate)
+
+- **Resumability**: start the browser app from the server-rendered page without re-running components, loading code only when an interaction needs it. Starts as a spike after 1.0.
