@@ -5,6 +5,7 @@
 - **Lumivy Lens**: see why the UI updated. Update contracts (`testing::mount`, `DomOps`, `assert_updates!`) check the DOM operations one interaction causes. The `lens` feature (off by default, zero cost without it) records which signals changed and which effects, computeds and bindings ran, each with its source line, down to the `view!` tag that built the element. In the browser an overlay highlights every changed element and counts the DOM updates since the last input (Alt+Shift+L). See [lens.md](lens.md).
 - **`lumivy dev`, phase 1**: build errors in a browser overlay, superseded builds stop and restart, build timings, settings in `[package.metadata.lumivy.dev]` (port, host, open, proxy, headers) and a fullstack mode that runs and restarts the app's SSR server.
 - **Template hot reload** (`lumivy dev`, phase 2): when a save changes only `view!` markup (text, attributes, static elements), `dev` compiles the changed templates itself with the shared crate `lumivy-template` and reloads without a cargo build: about a millisecond of work instead of a build; `hot_signal` state survives. Debug builds key every template by its call site; code edits, changed dynamic parts and fullstack pages build as before. Browser smoke test included. Later option: patch mounted templates in place without a reload.
+- **Islands**: `island` / `island_with` mark interactive components in server-rendered pages, and `lumivy::islands()` hydrates only those in the browser, each when its strategy says (load, idle, visible, interaction). The rest of the page stays static HTML. See [islands.md](islands.md).
 - **Before 1.0, items 1 to 4**: `#[non_exhaustive]` public enums, `Router::current()`, one reactive `error_boundary`, `SsrData` on `Transfer`. See [stability.md](stability.md#before-10).
 
 ## Completed (0.3.0)
@@ -49,9 +50,9 @@
 
 ## Milestones to 1.0 (plan, December 2026)
 
-Dates are targets, not promises. Each milestone needs the one before it. Releases happen only after the maintainer's go-ahead.
+Dates are targets, not promises. Each milestone needs the one before it. Releases happen only after the maintainer's go-ahead. The dates after 0.4 move with it; they get updated once the first resumability steps show how big the work is.
 
-- **0.4 "Lens and dev"** (target mid-January 2027): template hot reload (done on main), a release workflow that publishes the crates in a fixed order (`lumivy-template` before `lumivy-macros`) after a manual approval, Miri for `lumivy-core` and `cargo-semver-checks` as an informational CI job, community files (code of conduct, security policy, issue and PR templates).
+- **0.4 "Lens, dev and fast pages"** (target spring 2027, moved from mid-January because the maintainer pulled code splitting, islands and full resumability into 0.4 on 16 December 2026): template hot reload (done on main), islands (done on main), code splitting and lazy loading, resumability (experimental feature: islands load their code only on interaction through the code-splitting loader, events that arrive before are replayed, signal state is serialized on the server and resumed instead of re-running components), a release workflow that publishes the crates in a fixed order (`lumivy-template` before `lumivy-macros`) after a manual approval, Miri for `lumivy-core` and `cargo-semver-checks` as an informational CI job, community files (code of conduct, security policy, issue and PR templates).
 - **0.5 "Ready to freeze"** (target end of February 2027): named component props with defaults and optional props (positional props get a deprecation path), an optional axum adapter crate (SSR with streaming, server functions, static files), head and meta tags from views, an `unsafe` audit with `// SAFETY:` comments, Miri across all crates and fuzzing for the `Transfer` JSON, the router and the stream parser, Before 1.0 items 5 and 6, removal of `error_boundary_reactive` and the `Router::current` field, `missing_docs` in every crate.
 - **0.6 "Prove it"** (target end of March 2027): an entry in the js-framework-benchmark and a comparison page against Leptos, Dioxus, Sycamore, Solid and Svelte, reproducible bundle size and SSR throughput numbers on Linux CI, RealWorld (Conduit) and Hacker News reference apps, the website as a book with "coming from Leptos, Dioxus or React" pages, then a public launch.
 - **1.0 release candidate** (target mid-April 2027): Before 1.0 item 7, `cargo-semver-checks` blocking, six weeks of fixes only.
@@ -59,6 +60,5 @@ Dates are targets, not promises. Each milestone needs the one before it. Release
 
 ## Later (1.1 candidate)
 
-- **Islands**: hydrate marked components on their own and leave the rest of the page as static HTML. Planned as the stable part of 1.1.
-- **Resumability**: start the browser app from the server-rendered page without re-running components, loading code only when an interaction needs it. Starts as a spike right after 1.0 and ships as an experimental feature, because it needs WebAssembly code splitting that `wasm-bindgen` does not provide by itself.
+- Islands and resumability moved to 0.4 (see Milestones).
 - After that, as users ask for them: static site generation (`lumivy build --static`), headless transitions, a `view!` formatter and editor support.

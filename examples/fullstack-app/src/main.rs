@@ -17,6 +17,7 @@ mod server {
     };
     use lumivy_fullstack_app::app::{build_app, APP_CSS};
     use lumivy_fullstack_app::guestbook::server_fns;
+    use lumivy_fullstack_app::islands::islands_page;
     use std::env;
     use std::fs;
     use std::io::{Read, Write};
@@ -51,7 +52,20 @@ mod server {
         )
     }
 
+    /// `/islands`: static HTML plus island markers, no SSR data.
+    fn islands_document() -> String {
+        let body = render_app(islands_page);
+        format!(
+            "{}{body}{}",
+            document_head(),
+            document_tail(&lumivy::SsrData::new())
+        )
+    }
+
     fn render_document(path: &str) -> String {
+        if path == "/islands" {
+            return islands_document();
+        }
         let ssr = ssr_data();
         let body_html = render_app(|| {
             lumivy::provide_ssr_data(ssr.clone());
@@ -219,6 +233,17 @@ mod server {
                 }
             }
             write_response(stream, "404 Not Found", "text/plain", b"asset not found");
+            return;
+        }
+
+        if clean == "/islands" {
+            let html = islands_document();
+            write_response(
+                stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                html.as_bytes(),
+            );
             return;
         }
 

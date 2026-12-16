@@ -7,6 +7,7 @@ pub mod hooks;
 pub mod hot;
 #[cfg(debug_assertions)]
 mod hot_tpl;
+pub(crate) mod islands;
 #[cfg(feature = "lens")]
 mod lens_overlay;
 mod static_tpl;

@@ -55,6 +55,10 @@ pub struct FormsDoctests;
 pub struct ServerFunctionsDoctests;
 
 #[cfg(doctest)]
+#[doc = include_str!("../../../docs/islands.md")]
+pub struct IslandsDoctests;
+
+#[cfg(doctest)]
 #[doc = include_str!("../../../docs/tutorial.md")]
 pub struct TutorialDeDoctests;
 
