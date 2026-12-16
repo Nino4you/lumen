@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Islands: `island(name, props, component)` and `island_with(..., HydrateOn)`
+  render a component inside a `<lumivy-island>` marker with its props as
+  `Transfer` JSON. In the browser `lumivy::islands().add(name, component).start()`
+  hydrates each island on its own root scope; the static page around it
+  never runs as WebAssembly and only registered components are linked.
+  Strategies: `Load`, `Idle`, `Visible` and `Interaction` (the triggering
+  event reaches the new handlers). `rescan_islands()` picks up markers
+  added later. See `docs/islands.md`; the fullstack example has an
+  `/islands` page with a browser smoke test.
 - `lumivy build` reports the size of every `.wasm`, `.js` and `.css` file in
   the bundle, raw and gzip, plus the initial load (everything except
   `chunks/`). Gzip sizes come from a built-in encoder equal to zlib level 9,

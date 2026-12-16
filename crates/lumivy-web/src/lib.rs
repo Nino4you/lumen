@@ -214,6 +214,49 @@ pub fn spawn_local(
 #[cfg(target_arch = "wasm32")]
 pub use web::fetch::{fetch_text, FetchResponse};
 #[cfg(target_arch = "wasm32")]
+pub use web::islands::{rescan_islands, Islands};
+
+/// Native stand-in for the browser island registry: islands only hydrate
+/// in the browser, so `start` finds nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use = "call .start() to hydrate the islands"]
+#[derive(Default)]
+pub struct Islands {
+    _private: (),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Islands {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[doc(hidden)]
+    pub fn __lazy() -> Self {
+        Self::default()
+    }
+
+    /// Register `component` under `name`.
+    pub fn add<P: lumivy_core::Transfer + 'static>(
+        self,
+        _name: &'static str,
+        _component: impl Fn(P) -> View + 'static,
+    ) -> Self {
+        self
+    }
+
+    /// Always 0 outside the browser.
+    pub fn start(self) -> usize {
+        0
+    }
+}
+
+/// Native fallback for `rescan_islands`: always 0.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn rescan_islands() -> usize {
+    0
+}
+#[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
 pub use web::hot as __hot;
 

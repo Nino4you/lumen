@@ -365,7 +365,6 @@ extern "C" {
     fn lumivy_f64_op(op: u32) -> f64;
     fn lumivy_str_op(op: u32, id: u32, a: &str, b: &str) -> u32;
     fn lumivy_str_get(op: u32, id: u32, arg: &str) -> Option<String>;
-    #[cfg(feature = "web-sys")]
     fn lumivy_intern(id: u32, node: &JsValue);
     #[cfg(feature = "web-sys")]
     fn lumivy_get_node(id: u32) -> JsValue;
@@ -710,7 +709,6 @@ pub(super) fn query_selector_or_body(selector: &str) -> Option<ArenaRef> {
     }
 }
 
-#[cfg(feature = "web-sys")]
 pub(super) fn intern_node(node: &JsValue) -> ArenaRef {
     let r = alloc_id();
     lumivy_intern(r.id(), node);

@@ -24,6 +24,7 @@ pub mod each;
 pub mod event;
 pub mod html;
 pub mod interpolate;
+mod island;
 mod ssr;
 mod stream;
 pub mod template;
@@ -44,6 +45,7 @@ pub use convert::{__AttrWrap, __CondWrap, __StyleWrap, __ViewWrap, __view_conver
 pub use each::each;
 pub use event::{current_event, Event, EventHandler, EventSource};
 pub use interpolate::{interpolate, TextPart};
+pub use island::{island, island_with, HydrateOn, ISLAND_TAG};
 pub use ssr::{render_into_buf, render_to_string, render_to_writer};
 pub use stream::{
     render_to_async_writer, render_to_async_writer_with, suspense_future, suspense_stream,

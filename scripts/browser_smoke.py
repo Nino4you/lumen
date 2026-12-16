@@ -188,6 +188,30 @@ def starter(page, binary, root):
     print("ok: all five starters, diagnostics, recovery, WASM, interactions, live and template reload")
 
 
+def islands(page, dist):
+    with fullstack(dist) as url:
+        page.goto(url + "/islands")
+        first = page.locator('lumivy-island[data-island="counter"]').first
+        echo = page.locator('lumivy-island[data-island="echo"]')
+        later = page.locator('lumivy-island[data-island="counter"]').last
+        expect(first).to_have_attribute("data-hydrated", "")
+        # Other strategies wait for their trigger.
+        assert echo.get_attribute("data-hydrated") is None
+        assert later.get_attribute("data-hydrated") is None
+        first.get_by_role("button").click()
+        expect(first.get_by_role("button")).to_have_text("Zähler: 6")
+        # The focus that hydrates the island lets the typed text through.
+        echo.get_by_role("textbox").fill("Hallo")
+        expect(echo).to_have_attribute("data-hydrated", "")
+        expect(echo.locator("output")).to_have_text("Hallo")
+        later.get_by_role("button").scroll_into_view_if_needed()
+        expect(later).to_have_attribute("data-hydrated", "")
+        later.get_by_role("button").click()
+        expect(later.get_by_role("button")).to_have_text("Zähler: 101")
+        expect(page.locator("p.static")).to_have_text("Dieser Text ist reines HTML ohne WASM-Code.")
+    print("ok: islands hydrate on load, interaction and visibility")
+
+
 def todo(page, dist):
     with serve(dist) as url:
         page.goto(url)
@@ -341,7 +365,9 @@ def main():
         try:
             starter(page, binary, Path(tmp))
             todo(page, cli(binary, "build", "--example", "todo-app")["out_dir"])
-            hydrate(page, cli(binary, "build", "--example", "fullstack-app")["out_dir"])
+            fullstack_dist = cli(binary, "build", "--example", "fullstack-app")["out_dir"]
+            hydrate(page, fullstack_dist)
+            islands(page, fullstack_dist)
             website(page, Path(tmp))
             lens_dir = Path(tmp) / "lens"
             lens_dir.mkdir()
