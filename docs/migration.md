@@ -32,6 +32,22 @@ Writing the field skipped guards; `navigate` runs them.
 `back` now returns to the entry before the last `push` (it did nothing
 before). `can_go_back` tells whether there is one.
 
+### One `error_boundary`
+
+`error_boundary` and `error_boundary_reactive` are merged into
+`error_boundary`. Its `render` closure returns a `View` or a
+`Result<View, E>` with `E: Display`, and the boundary re-runs when signals
+read in `render` change.
+
+- `error_boundary_reactive(render, fallback)` still compiles with a
+  deprecation warning. Rename the call to `error_boundary`; the closures
+  stay the same.
+- `error_boundary(render, fallback)` now takes `Fn + 'static` closures
+  instead of `FnOnce`. A closure that moved a value out of its capture has
+  to clone it, or build the value inside the closure.
+- An `Err(...)` literal needs a known error type, e.g.
+  `|| -> Result<View, String> { ... }`; any `E: Display` works.
+
 ## 0.2 to 0.3
 
 Most apps only bump the version. Check these points if you stream SSR or

@@ -32,10 +32,12 @@ mod view;
 
 pub use attr::{is_aria_bool_attr, AttrOutput, AttrValue, NodeRef};
 pub use builder::{el, ElementBuilder};
+#[allow(deprecated)]
+pub use control::error_boundary_reactive;
 pub use control::{
-    dyn_view, error_boundary, error_boundary_reactive, for_each, keyed_list, portal, show, show_or,
-    suspense, suspense_resource, try_view, when, DynamicView, Key, KeyedListView, KeyedRowBuilder,
-    ShowView,
+    dyn_view, error_boundary, for_each, keyed_list, portal, show, show_or, suspense,
+    suspense_resource, try_view, when, DynamicView, ErrorBoundaryOutput, Key, KeyedListView,
+    KeyedRowBuilder, ShowView,
 };
 #[doc(hidden)]
 pub use convert::{__AttrWrap, __CondWrap, __StyleWrap, __ViewWrap, __view_convert};

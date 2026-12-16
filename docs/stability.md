@@ -36,7 +36,7 @@ change, and what has to happen before 1.0 freezes the API.
 | --- | --- |
 | Stable | `view!` syntax as documented in the [syntax guide](syntax.md), `el`, `ElementBuilder`, `fragment`, `show`, `show_or`, `for_each`, `keyed_list`, `dyn_view`, `portal`, `NodeRef` |
 | Stable | `render_to_string`, `render_to_writer`, `render_app` |
-| Provisional | `suspense`, `suspense_resource`, `error_boundary`, `error_boundary_reactive`, `try_view`: two error-boundary flavors exist and should merge into one before 1.0. |
+| Provisional | `suspense`, `suspense_resource`, `error_boundary`, `ErrorBoundaryOutput`, `try_view`. `error_boundary_reactive` is deprecated and is removed before 1.0. |
 | Provisional | `suspense_future`, `suspense_stream`, `render_to_async_writer(_with)`, `StreamOptions`, `AsyncWrite`, `STREAM_SWAP_JS` |
 | Internal | `View` variants. Match on them only in renderers; `View` becomes `#[non_exhaustive]` before 1.0. |
 
@@ -76,7 +76,8 @@ not.
 1. Mark `View` and the other public enums `#[non_exhaustive]`.
 2. Done for 0.4: `Router::current()` replaces the field (now deprecated),
    `MemoryHistory::back` restores the previous entry.
-3. Merge the error-boundary flavors into one `error_boundary`.
+3. Done for 0.4: `error_boundary` covers panics and `Result`s and is
+   reactive; `error_boundary_reactive` is deprecated and removed before 1.0.
 4. Move `SsrData` and `create_hydrated_resource` to `Transfer`, so one codec
    covers SSR data, streaming and server functions.
 5. Settle the async API after real use: `suspense_stream` keys,
