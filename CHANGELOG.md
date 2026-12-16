@@ -18,6 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   event reaches the new handlers). `rescan_islands()` picks up markers
   added later. See `docs/islands.md`; the fullstack example has an
   `/islands` page with a browser smoke test.
+- `lumivy build` reports the size of every `.wasm`, `.js` and `.css` file in
+  the bundle, raw and gzip, plus the initial load (everything except
+  `chunks/`). Gzip sizes come from a built-in encoder equal to zlib level 9,
+  so the numbers match on every platform. `--json` adds them as `sizes`.
+- Size budgets in `[package.metadata.lumivy.budget]` (`wasm`, `wasm-gzip`,
+  `initial-gzip`, `chunk-gzip`; bytes or strings such as `"18 kB"`).
+  `lumivy build --release` fails when one is exceeded. CI checks budgets for
+  the demo, the Todo app and the fullstack app and writes the sizes to the
+  job summary.
+- `lumivy build --breakdown` lists code bytes per crate and the largest
+  functions of the `wasm32` build, with demangled names.
 
 - `lumivy dev` settings in `[package.metadata.lumivy.dev]` (`port`, `host`,
   `open`, `proxy`, `headers`) with matching flags `--host`, `--open`,

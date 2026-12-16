@@ -149,6 +149,8 @@ pub(crate) struct Bundle {
     pub(crate) dir: PathBuf,
     pub(crate) wasm: PathBuf,
     pub(crate) js: PathBuf,
+    /// Cargo's `wasm32` output, before `wasm-bindgen`.
+    pub(crate) raw_wasm: PathBuf,
 }
 
 /// Rust flags for release bundles: strip build and cargo paths from panic
@@ -395,6 +397,7 @@ pub(crate) fn build_watched(
         js: dist_dir.join(format!("{pkg_name}.js")),
         wasm: bg_wasm,
         dir: dist_dir,
+        raw_wasm: wasm_in,
     })
 }
 

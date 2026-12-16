@@ -44,6 +44,12 @@ impl Report {
         self
     }
 
+    /// Adds `value`, which must already be JSON.
+    pub fn raw(mut self, key: &'static str, value: &str) -> Self {
+        write!(self.fields, ",\"{key}\":{value}").unwrap();
+        self
+    }
+
     pub fn strings(mut self, key: &'static str, names: &[&str]) -> Self {
         let values = names
             .iter()

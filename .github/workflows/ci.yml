@@ -114,17 +114,24 @@ jobs:
             exit 1
           fi
 
-      - name: Check the browser bundle after wasm-bindgen
+      - name: Bundle size budgets (demo, todo-app, fullstack-app)
         run: |
-          cargo run --locked -q -p lumivy-cli -- build --example demo --out-dir target/browser-demo --release --no-opt
-          WASM=target/browser-demo/lumivy_demo_bg.wasm
-          SIZE=$(wc -c < "$WASM")
-          GZIP_SIZE=$(gzip -9n -c "$WASM" | wc -c)
-          echo "Browser WASM is $SIZE bytes raw / $GZIP_SIZE bytes gzip"
-          if [ "$SIZE" -gt 45000 ] || [ "$GZIP_SIZE" -gt 18000 ]; then
-            echo "Browser WASM exceeds 45000 bytes raw or 18000 bytes gzip"
-            exit 1
-          fi
+          # `lumivy build --release` fails when a budget in
+          # [package.metadata.lumivy.budget] is exceeded.
+          cargo build --locked -q -p lumivy-cli
+          echo "## Bundle sizes (before wasm-opt)" >> "$GITHUB_STEP_SUMMARY"
+          for app in demo todo-app fullstack-app; do
+            out=target/browser-$app
+            [ "$app" = demo ] && out=target/browser-demo
+            echo "### $app" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            status=0
+            target/debug/lumivy build --example "$app" --out-dir "$out" --release --no-opt --breakdown \
+              > "$RUNNER_TEMP/size.log" 2>&1 || status=$?
+            grep -v '^\[lumivy\]\|Compiling\|Finished' "$RUNNER_TEMP/size.log" | tee -a "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            if [ "$status" -ne 0 ]; then exit "$status"; fi
+          done
 
       - name: Verify all publishable packages together
         run: cargo package --workspace --exclude lumivy-demo --locked

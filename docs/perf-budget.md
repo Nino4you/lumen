@@ -25,12 +25,14 @@ Latest measured release results (Windows x86_64):
 | `ssr_data_json_100` (100-entry JSON roundtrip) | ~7.8 us/roundtrip | flat single-buffer slab + SIMD scan | `bench_all`, `ssr_data.rs` |
 | `router_miss_50` / `router_miss_500` / `router_partial_miss_10` | ~12.2 / ~9.7 / ~35.9 ns | **0 heap allocs** on miss | `bench_all`, `zero_alloc_miss.rs` |
 | `router_hit_50` / `router_hit_50_zero_alloc` (`resolve_with`) | ~181.6 ns / ~52.4 ns | **0 heap allocs** via `resolve_with` | `bench_all`, `zero_alloc_miss.rs` |
-| `lumivy_demo_bg.wasm` (`--profile wasm-release` + `wasm-bindgen`) | **30,360 B raw / 13,370 B gzip** | <= 45,000 B raw / <= 18,000 B gzip | `cargo run -p lumivy-cli -- build --example demo --release --no-opt` |
+| `lumivy_demo_bg.wasm` (`--profile wasm-release` + `wasm-bindgen`) | **30,511 B raw / 13,373 B gzip** | <= 45,000 B raw / <= 18,000 B gzip | `cargo run -p lumivy-cli -- build --example demo --release --no-opt` |
+| Demo initial load (WASM + JS + snippets) | **54,511 B raw / 19,999 B gzip** | <= 24,000 B gzip | same, `initial` row |
 
-The bundle measurements use Rust on Windows, `wasm-bindgen` 0.2.130
+The bundle measurements use Rust 1.97 on Linux, `wasm-bindgen` 0.2.130
 and gzip level 9 without a filename. Release builds preserve target features
-until `wasm-bindgen` removes symbol names and producer metadata. CI checks the
-browser WASM before optional `wasm-opt` (45,000 B raw and 18,000 B gzip).
+until `wasm-bindgen` removes symbol names and producer metadata. The limits
+live in each app's `[package.metadata.lumivy.budget]` and `lumivy build
+--release` enforces them (see [Bundle budgets](#bundle-budgets)).
 The demo disables the default `web-sys` feature, so neither `web-sys` nor
 `js-sys` is linked. Keeping that feature on adds about 4 KB raw / 1.5 KB gzip,
 even if the app never calls into `web-sys`.
@@ -38,6 +40,52 @@ For historical comparison it also checks a fully stripped intermediate with
 `CARGO_PROFILE_WASM_RELEASE_STRIP=true` (950,000 B before `wasm-bindgen`).
 
 *Tip:* For minimal production bundles, use `--profile wasm-release` + `wasm-bindgen` (and optionally `wasm-opt -Oz`, integrated into `lumivy build` / `lumivy dev --release`) and serve with gzip/brotli compression.
+
+## Bundle Budgets
+
+`lumivy build` prints every `.wasm`, `.js` and `.css` file of the bundle
+with its raw and gzip size. `initial` is what the page loads before any
+chunk from `chunks/` (code loaded on demand). The gzip numbers come from a
+built-in encoder equal to zlib level 9, so they are the same on Windows,
+macOS and Linux and within about 2 % of GNU `gzip -9n`.
+
+```text
+file                         raw        gzip
+lumivy_demo.js             8,795       2,450
+lumivy_demo_bg.wasm       30,511      13,373
+snippets/...                 ...         ...
+initial                   54,511      19,999
+```
+
+Budgets go in the app's `Cargo.toml`. Values are bytes or strings with
+`B`, `kB` (1000), `KiB` (1024), `MB` or `MiB`:
+
+```toml
+[package.metadata.lumivy.budget]
+wasm = 45000            # main _bg.wasm, raw
+wasm-gzip = "18 kB"     # main _bg.wasm, gzip
+initial-gzip = "24 kB"  # everything loaded with the page, gzip
+chunk-gzip = "8 kB"     # each chunk loaded on demand, gzip
+```
+
+`lumivy build --release` fails with the exceeded limits and by how much.
+Debug builds only report, because they are not optimized. With `--json`
+the result has `sizes.files` and `sizes.initial`.
+
+`--breakdown` shows where the code comes from: code bytes per crate and the
+largest functions of cargo's `wasm32` output, before `wasm-bindgen` removes
+its descriptor functions and before `wasm-opt`. Use it to find what to move
+behind a lazy boundary or out of the app.
+
+CI builds the demo, the Todo app and the fullstack app with `--release
+--no-opt --breakdown`, writes the output to the job summary and fails on a
+broken budget. Measured in December 2026 (gzip, before `wasm-opt`):
+
+| App | Main WASM | Initial load | Budget (initial) |
+|---|---:|---:|---:|
+| demo | 13,373 B | 19,999 B | 24,000 B |
+| todo-app | 46,646 B | 54,086 B | 62,000 B |
+| fullstack-app | 131,629 B | 140,021 B | 160,000 B |
 
 ## Live Browser DOM Benchmark (`examples/dom-bench`)
 
