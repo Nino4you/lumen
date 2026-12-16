@@ -153,10 +153,15 @@ pub(crate) struct Bundle {
     pub(crate) raw_wasm: PathBuf,
 }
 
-/// Rust flags for release bundles: strip build and cargo paths from panic
-/// locations. Uses `CARGO_ENCODED_RUSTFLAGS` (0x1f-separated) so paths with
-/// spaces survive. Returns `None` if the caller already remaps paths.
-fn release_rustflags() -> Option<String> {
+/// Link arguments for `--split`: relocations for the splitter and a table
+/// the chunk loader can grow.
+const SPLIT_LINK_ARGS: [&str; 2] = ["-Clink-arg=--emit-relocs", "-Clink-arg=--growable-table"];
+
+/// Rust flags for bundles, as `CARGO_ENCODED_RUSTFLAGS` (0x1f-separated, so
+/// paths with spaces survive). Release builds strip build and cargo paths
+/// from panic locations unless the caller already remaps paths. Split
+/// builds add [`SPLIT_LINK_ARGS`]. `None` keeps the caller's flags.
+fn bundle_rustflags(release: bool, split: bool) -> Option<String> {
     let mut flags: Vec<String> = match std::env::var("CARGO_ENCODED_RUSTFLAGS") {
         Ok(enc) => enc
             .split('\x1f')
@@ -169,21 +174,84 @@ fn release_rustflags() -> Option<String> {
             .map(String::from)
             .collect(),
     };
-    if flags.iter().any(|f| f.starts_with("--remap-path-prefix")) {
-        return None;
+    let mut changed = false;
+    if release && !flags.iter().any(|f| f.starts_with("--remap-path-prefix")) {
+        if let Ok(cwd) = std::env::current_dir() {
+            flags.push(format!("--remap-path-prefix={}=.", cwd.display()));
+        }
+        let home = std::env::var("CARGO_HOME").or_else(|_| {
+            std::env::var("USERPROFILE")
+                .or_else(|_| std::env::var("HOME"))
+                .map(|h| format!("{h}/.cargo"))
+        });
+        if let Ok(home) = home {
+            flags.push(format!("--remap-path-prefix={home}=c"));
+        }
+        changed = true;
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        flags.push(format!("--remap-path-prefix={}=.", cwd.display()));
+    if split {
+        flags.extend(SPLIT_LINK_ARGS.iter().map(|f| f.to_string()));
+        changed = true;
     }
-    let home = std::env::var("CARGO_HOME").or_else(|_| {
-        std::env::var("USERPROFILE")
-            .or_else(|_| std::env::var("HOME"))
-            .map(|h| format!("{h}/.cargo"))
-    });
-    if let Ok(home) = home {
-        flags.push(format!("--remap-path-prefix={home}=c"));
+    changed.then(|| flags.join("\x1f"))
+}
+
+/// Runs `wasm-opt -Oz` on `path` in place and logs the saving.
+fn wasm_opt(path: &Path) {
+    let before = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let status = Command::new("wasm-opt")
+        .args(["-Oz", "--enable-bulk-memory"])
+        .arg(path)
+        .arg("-o")
+        .arg(path)
+        .stdout(Stdio::null())
+        .status();
+    if status.is_ok_and(|s| s.success()) {
+        let after = fs::metadata(path).map(|m| m.len()).unwrap_or(before);
+        let pct = if before > 0 && after <= before {
+            ((before - after) as f64 / before as f64) * 100.0
+        } else {
+            0.0
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        eprintln!("[lumivy] wasm-opt -Oz {name}: {before} -> {after} bytes ({pct:.1}% saved)");
     }
-    Some(flags.join("\x1f"))
+}
+
+/// Main module after [`crate::split::split`], written next to cargo's
+/// output, and the chunks still in memory.
+struct SplitFiles {
+    main: PathBuf,
+    chunks: Vec<crate::split::Chunk>,
+}
+
+fn split_module(wasm_in: &Path, pkg_name: &str) -> Result<SplitFiles, String> {
+    let started = Instant::now();
+    let input = fs::read(wasm_in).map_err(|e| format!("read {}: {e}", wasm_in.display()))?;
+    let main = wasm_in.with_file_name(format!("{pkg_name}_split.wasm"));
+    let (bytes, chunks) = match crate::split::split(&input)? {
+        Some(split) => (split.main, split.chunks),
+        None => {
+            eprintln!("[lumivy] split: no #[lazy] functions, nothing to split");
+            (crate::split::strip_link_sections(&input)?, Vec::new())
+        }
+    };
+    for c in &chunks {
+        eprintln!(
+            "[lumivy] split: chunk `{}` takes {} function(s), {} bytes",
+            c.name,
+            c.functions,
+            c.wasm.len()
+        );
+    }
+    eprintln!(
+        "[lumivy] split: main {} -> {} bytes in {} ms",
+        input.len(),
+        bytes.len(),
+        started.elapsed().as_millis()
+    );
+    fs::write(&main, bytes).map_err(|e| format!("write {}: {e}", main.display()))?;
+    Ok(SplitFiles { main, chunks })
 }
 
 /// Why a watched build produced no bundle.
@@ -256,11 +324,14 @@ pub(crate) fn build_watched(
         "wasm32-unknown-unknown",
     ]);
 
+    if let Some(flags) = bundle_rustflags(opts.release, opts.split) {
+        cmd.env_remove("RUSTFLAGS");
+        cmd.env("CARGO_ENCODED_RUSTFLAGS", flags);
+    }
+    if opts.split {
+        cmd.args(["--features", "lumivy/split"]);
+    }
     let profile_dir = if opts.release {
-        if let Some(flags) = release_rustflags() {
-            cmd.env_remove("RUSTFLAGS");
-            cmd.env("CARGO_ENCODED_RUSTFLAGS", flags);
-        }
         if has_wasm_release_profile(manifest) {
             cmd.args(["--profile", "wasm-release"]);
             "wasm-release"
@@ -316,15 +387,28 @@ pub(crate) fn build_watched(
                 .into(),
         );
     }
+    let split = if opts.split {
+        Some(split_module(&wasm_in, &pkg_name)?)
+    } else {
+        None
+    };
+    let bindgen_input = split.as_ref().map_or(&wasm_in, |s| &s.main);
     let bindgen_started = Instant::now();
     let mut bindgen = Command::new("wasm-bindgen");
     if opts.release {
         bindgen.args(["--remove-name-section", "--remove-producers-section"]);
     }
     let wb_status = bindgen
-        .args(["--target", "web", "--no-typescript", "--out-dir"])
+        .args([
+            "--target",
+            "web",
+            "--no-typescript",
+            "--out-name",
+            &pkg_name,
+            "--out-dir",
+        ])
         .arg(&dist_dir)
-        .arg(&wasm_in)
+        .arg(bindgen_input)
         .stdout(std::process::Stdio::null())
         .status()
         .map_err(|e| format!("failed to run wasm-bindgen (see `lumivy doctor --wasm`): {e}"))?;
@@ -334,29 +418,29 @@ pub(crate) fn build_watched(
     let bindgen_ms = bindgen_started.elapsed().as_millis();
 
     let bg_wasm = dist_dir.join(format!("{pkg_name}_bg.wasm"));
+    let chunk_dir = dist_dir.join(crate::size::CHUNK_DIR);
+    if chunk_dir.exists() {
+        fs::remove_dir_all(&chunk_dir)
+            .map_err(|e| format!("clear {}: {e}", chunk_dir.display()))?;
+    }
+    let mut chunk_files = Vec::new();
+    if let Some(split) = &split {
+        if !split.chunks.is_empty() {
+            fs::create_dir_all(&chunk_dir).map_err(|e| format!("create chunk dir: {e}"))?;
+        }
+        for chunk in &split.chunks {
+            let path = chunk_dir.join(format!("{}.wasm", chunk.name));
+            fs::write(&path, &chunk.wasm).map_err(|e| format!("write {}: {e}", path.display()))?;
+            chunk_files.push(path);
+        }
+        let manifest = crate::split::manifest(&split.chunks);
+        fs::write(dist_dir.join("chunks.json"), manifest)
+            .map_err(|e| format!("write chunks.json: {e}"))?;
+    }
     if opts.release && bg_wasm.exists() && !opts.no_opt {
-        let before = fs::metadata(&bg_wasm).map(|m| m.len()).unwrap_or(0);
         if command_exists("wasm-opt") {
-            let opt_status = Command::new("wasm-opt")
-                .args([
-                    "-Oz",
-                    "--enable-bulk-memory",
-                    &bg_wasm.to_string_lossy(),
-                    "-o",
-                    &bg_wasm.to_string_lossy(),
-                ])
-                .stdout(std::process::Stdio::null())
-                .status();
-            if let Ok(s) = opt_status {
-                if s.success() {
-                    let after = fs::metadata(&bg_wasm).map(|m| m.len()).unwrap_or(before);
-                    let pct = if before > 0 && after <= before {
-                        ((before - after) as f64 / before as f64) * 100.0
-                    } else {
-                        0.0
-                    };
-                    eprintln!("[lumivy] wasm-opt -Oz: {before} -> {after} bytes ({pct:.1}% saved)");
-                }
+            for path in std::iter::once(&bg_wasm).chain(&chunk_files) {
+                wasm_opt(path);
             }
         } else {
             eprintln!(

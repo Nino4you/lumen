@@ -4,9 +4,8 @@ A Lumivy app ships as one WebAssembly module. Every component, route and
 helper is in it, also those the first page never shows. Code splitting moves
 code that is not needed at start into chunks that load on demand.
 
-Status (December 2026): measuring and `#[lazy]` are on main. The splitter
-behind `lumivy build --split` and lazy routes follow; until then `#[lazy]`
-functions run without a chunk, so apps can adopt the API now.
+Status (December 2026): measuring, `#[lazy]` and `lumivy build --split`
+are on main. Lazy routes follow.
 
 ## Measure first
 
@@ -34,8 +33,8 @@ async fn show_chart() -> View {
 
 `#[lazy]` turns `fn f(args) -> T` into `async fn f(args) -> T`:
 
-- In a split build the body, and everything only it uses, moves into
-  `chunks/chart.wasm`. The first `.await` fetches and instantiates the
+- In a split build (`lumivy build --release --split`) the body, and the
+  code only it uses, moves into `chunks/chart.wasm`. The first `.await` fetches and instantiates the
   chunk; later calls go straight to the code.
 - In every other build (native tests, SSR, `lumivy dev`, release builds
   without `--split`) the body is called directly. The future is ready on
@@ -48,14 +47,67 @@ async fn show_chart() -> View {
 Await a lazy function where the UI can wait, such as in `spawn_local`, a
 `suspense_future` or a route that loads its page.
 
+## Split builds
+
+```sh
+lumivy build --release --split
+```
+
+writes the usual bundle plus `chunks/<name>.wasm` per chunk and
+`chunks.json`:
+
+```json
+{"version":1,"chunks":{"chart":{"file":"chunks/chart.wasm","entries":["__lumivy_lazy#chart#app::chart"]}}}
+```
+
+The size report marks chunks as `(on demand)` and leaves them out of
+`initial`; `chunk-gzip` in `[package.metadata.lumivy.budget]` limits each
+one. Serve the folder as it is: the loader fetches chunks relative to the
+app's JS.
+
+`examples/lazy-report` is a small app with a `#[lazy]` report; the browser
+smoke test checks that its chunk loads once, on the first click.
+
+### How it works
+
+1. `--split` turns on the `lumivy/split` feature and links with
+   `--emit-relocs` and `--growable-table`. Each `#[lazy]` body is then a
+   WebAssembly export named `__lumivy_lazy#<chunk>#<path>`; the async
+   function loads it and calls it through a function pointer, with
+   arguments and result passed in memory.
+2. Before `wasm-bindgen`, the CLI's splitter reads the relocations to find
+   every direct call. Code reachable only from a chunk's entries moves into
+   the chunk. In the main module those functions shrink to a 3-byte
+   `unreachable` body, so no function index changes and `wasm-bindgen` and
+   `wasm-opt` see an ordinary module.
+3. A chunk imports the app's memory, function table and globals. It calls
+   main-module functions through small stubs and table slots that the main
+   module reserves for them.
+4. On first use the loader (`lumivy-web`, about 1 KB) fetches and
+   instantiates the chunk once, adds the entry to the function table and
+   caches the index.
+
+### Limits
+
+- Data (string constants, statics) and functions whose address is taken
+  (trait objects, closures in vtables, `core::fmt` formatting) stay in the
+  main module. Splitting pays off for large views and computations, not
+  for a few lines that mostly format text.
+- Code that two chunks need stays in the main module.
+- A lazy function that the main module also calls directly cannot be
+  split; the build reports it.
+- A failed chunk load throws a JavaScript error naming the chunk.
+- `lumivy dev` does not split; it calls lazy functions directly.
+
 ## Plan
 
 1. Measure and budget bundles (done).
-2. `#[lazy]` functions (done, runs without splitting).
-3. `lumivy build --release --split`: a WebAssembly splitter after the cargo
-   build, the chunk loader and `dist/chunks.json` (chunk files and their
-   dependencies, for preload links).
-4. Lazy routes with preload on hover or when a link becomes visible.
+2. `#[lazy]` functions (done).
+3. `lumivy build --release --split` with the chunk loader and
+   `chunks.json` (done).
+4. Lazy routes with preload on hover or when a link becomes visible, and a
+   measurement on the fullstack example.
+5. Move address-taken functions and data that only a chunk uses.
 
 Islands and resumability use the same loader: an island's code loads when
 it hydrates or on its first interaction.

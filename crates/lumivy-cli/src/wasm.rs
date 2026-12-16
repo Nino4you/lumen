@@ -42,6 +42,25 @@ impl<'a> Reader<'a> {
         None
     }
 
+    /// Skips a signed or unsigned LEB of up to 32 bits.
+    pub(crate) fn u32_any(&mut self) -> Option<()> {
+        self.skip_leb(5)
+    }
+
+    /// Skips a signed or unsigned LEB of up to 64 bits.
+    pub(crate) fn u64_any(&mut self) -> Option<()> {
+        self.skip_leb(10)
+    }
+
+    fn skip_leb(&mut self, max: usize) -> Option<()> {
+        for _ in 0..max {
+            if self.byte()? & 0x80 == 0 {
+                return Some(());
+            }
+        }
+        None
+    }
+
     pub(crate) fn bytes(&mut self, len: usize) -> Option<&'a [u8]> {
         let end = self.pos.checked_add(len)?;
         let out = self.data.get(self.pos..end)?;

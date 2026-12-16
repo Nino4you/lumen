@@ -496,10 +496,11 @@ let v = lumivy::task::block_on(report(vec![1, 2, 3]));
 assert_eq!(lumivy::render_to_string(&v), "<p>Total 6</p>");
 ```
 
-`#[lazy]` makes the function `async`. Split builds put its body in a chunk
-fetched on the first `.await`; other builds call it directly. Check sizes
-with `lumivy build --release --breakdown` and set limits in
-`[package.metadata.lumivy.budget]`.
+`#[lazy]` makes the function `async`. `lumivy build --release --split` puts
+its body in `chunks/<name>.wasm`, fetched on the first `.await`; other
+builds call it directly. Check sizes with `lumivy build --release
+--breakdown` and set limits in `[package.metadata.lumivy.budget]`
+(`chunk-gzip` for each chunk).
 
 ## errors
 
