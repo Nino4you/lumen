@@ -494,5 +494,13 @@ pub(crate) fn hydrate_view<B: DomBackend>(
         View::Show(sv) => hydrate_show(backend, sv, parent, cursor, scope),
         View::DynamicView(dv) => hydrate_dynamic_view(backend, dv, parent, cursor, scope),
         View::KeyedList(kl) => hydrate_keyed_list(backend, kl, parent, cursor, scope),
+        // Unknown variant: render fresh instead of adopting SSR nodes.
+        _ => {
+            let nodes = backend.build_view(view, scope);
+            for n in &nodes {
+                backend.insert_before_in_parent(parent, n, cursor.as_ref());
+            }
+            nodes
+        }
     }
 }

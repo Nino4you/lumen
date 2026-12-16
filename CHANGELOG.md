@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** all public enums are `#[non_exhaustive]`: `View`,
+  `AttrValue`, `TextPart`, `TemplateHole`, `Key` (lists), `ResourceState`,
+  `Locale`, `GuardDecision`, `NavOutcome` and the a11y enums `Key`,
+  `Orientation`, `Activation`, `ComboboxAction`, `MenuAction`,
+  `DialogAction`. A `match` on them outside Lumivy needs a `_` arm. New
+  variants are no longer breaking changes.
 - `error_boundary` is now the single error boundary. `render` may return a
   `View` or a `Result<View, E: Display>` (new trait `ErrorBoundaryOutput`);
   an `Err` reaches the fallback on every target, and panics are still caught

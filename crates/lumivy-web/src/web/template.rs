@@ -241,6 +241,7 @@ fn check_children(
             | View::AsyncSuspense(_) => {
                 return false;
             }
+            _ => return false,
         }
     }
     true

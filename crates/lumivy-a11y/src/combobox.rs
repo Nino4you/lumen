@@ -3,6 +3,7 @@
 use crate::key::{Key, KeyPress};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ComboboxAction {
     /// Show the popup (`aria-expanded="true"`).
     Open,

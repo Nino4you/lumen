@@ -46,6 +46,7 @@ impl NodeRef {
 /// An attribute value: fixed, or bound to a signal (renderer updates
 /// just this attribute when the signal changes).
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum AttrValue {
     Static(String),
     /// Static string literal without heap allocation at view construction.

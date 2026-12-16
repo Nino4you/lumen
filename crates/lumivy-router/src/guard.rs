@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 /// Decision of a guard for one hop of a navigation attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GuardDecision {
     Allow,
     Block,
@@ -25,6 +26,7 @@ pub struct NavRequest<'a> {
 
 /// Outcome of one guarded navigation attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NavOutcome {
     /// Final committed path (post-redirect).
     Allowed(String),

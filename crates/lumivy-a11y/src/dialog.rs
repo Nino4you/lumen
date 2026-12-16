@@ -3,6 +3,7 @@
 use crate::key::{Key, KeyPress};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DialogAction {
     /// Move DOM focus to this focusable index.
     Focus(usize),

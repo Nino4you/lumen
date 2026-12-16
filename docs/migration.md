@@ -6,7 +6,8 @@ change before 1.0, and the [changelog](../CHANGELOG.md) for everything new.
 
 ## 0.3 to 0.4
 
-Nothing breaks; the old field only warns.
+The old `Router::current` field only warns. Exhaustive `match`es on
+public enums need a `_` arm.
 
 ### `Router::current` is a method
 
@@ -47,6 +48,25 @@ read in `render` change.
   to clone it, or build the value inside the closure.
 - An `Err(...)` literal needs a known error type, e.g.
   `|| -> Result<View, String> { ... }`; any `E: Display` works.
+
+### Public enums are `#[non_exhaustive]`
+
+`View`, `AttrValue`, `TextPart`, `TemplateHole`, `Key`, `ResourceState`,
+`Locale`, `GuardDecision`, `NavOutcome` and the a11y enums (`Key`,
+`Orientation`, `Activation`, `ComboboxAction`, `MenuAction`,
+`DialogAction`) can gain variants in a minor release. A `match` on them
+needs a `_` arm:
+
+```rust,ignore
+match res.state() {
+    ResourceState::Loading => fallback(),
+    ResourceState::Ready(v) => content(v),
+    ResourceState::Error(e) => on_error(e),
+    _ => fallback(),
+}
+```
+
+`matches!`, `==` and building variants work as before.
 
 ## 0.2 to 0.3
 

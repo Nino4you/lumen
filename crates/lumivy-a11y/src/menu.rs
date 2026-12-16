@@ -4,6 +4,7 @@ use crate::key::{Key, KeyPress};
 use crate::typeahead::Typeahead;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MenuAction {
     /// Move DOM focus to this item index.
     Focus(usize),
