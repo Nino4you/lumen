@@ -170,9 +170,8 @@ impl Route {
             }
         };
 
-        for i in 0..limit {
-            if let Segment::Static { raw, decoded } = &self.segments[i] {
-                let h = have[i];
+        for (seg, &h) in self.segments.iter().zip(have).take(limit) {
+            if let Segment::Static { raw, decoded } = seg {
                 if raw == h {
                     continue;
                 }

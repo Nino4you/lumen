@@ -28,20 +28,20 @@ pub(crate) fn listen(on: bool, cb: &JsValue) {
 pub fn navigate_browser(router: &Router, path: &str) {
     if let NavOutcome::Allowed(final_path) = router.plan_navigate(path) {
         lr_go(false, &final_path);
-        router.current.set(final_path);
+        router.set_path(final_path);
     }
 }
 
 pub fn on_popstate(router: Router) -> Closure<dyn FnMut()> {
     let cb = Closure::wrap(Box::new(move || {
         let p = lr_path();
-        let from = router.current.get_untracked();
+        let from = router.current().get_untracked();
         match router.plan_navigate(&p) {
             NavOutcome::Allowed(final_path) => {
                 if final_path != p {
                     lr_go(true, &final_path);
                 }
-                router.current.set(final_path);
+                router.set_path(final_path);
             }
             _ => lr_go(true, &from),
         }
