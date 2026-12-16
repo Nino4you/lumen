@@ -59,13 +59,14 @@ pub use lumivy_view::{
     render_to_async_writer, render_to_async_writer_with, render_to_string, render_to_writer,
     static_text, text, try_view, when, AsyncSuspenseView, AsyncWrite, AttrOutput, AttrValue,
     DynamicText, DynamicView, Element, ElementBuilder, ErrorBoundaryOutput, Event, EventSource,
-    Key, KeyedListView, NodeRef, ShowView, StreamOptions, TextPart, View, ViewThunk,
-    STREAM_SWAP_JS,
+    HydrateOn, Key, KeyedListView, NodeRef, ShowView, StreamOptions, TextPart, View, ViewThunk,
+    ISLAND_TAG, STREAM_SWAP_JS,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use lumivy_view::{
-    current_event, dyn_view, el, error_boundary, for_each, fragment, keyed_list, portal, show,
-    show_or, suspense, suspense_future, suspense_resource, suspense_stream,
+    current_event, dyn_view, el, error_boundary, for_each, fragment, island, island_with,
+    keyed_list, portal, show, show_or, suspense, suspense_future, suspense_resource,
+    suspense_stream,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -120,6 +121,27 @@ mod wasm_facade {
     pub fn current_event() -> Option<Event> {
         __hooks::enable_current_event();
         lumivy_view::current_event()
+    }
+
+    #[inline]
+    pub fn island<P: lumivy_core::Transfer>(
+        name: &'static str,
+        props: P,
+        component: impl FnOnce(P) -> View,
+    ) -> View {
+        __hooks::enable_element();
+        lumivy_view::island(name, props, component)
+    }
+
+    #[inline]
+    pub fn island_with<P: lumivy_core::Transfer>(
+        name: &'static str,
+        props: P,
+        when: lumivy_view::HydrateOn,
+        component: impl FnOnce(P) -> View,
+    ) -> View {
+        __hooks::enable_element();
+        lumivy_view::island_with(name, props, when, component)
     }
 
     #[inline]
@@ -256,8 +278,9 @@ mod wasm_facade {
 pub use wasm_facade::error_boundary_reactive;
 #[cfg(target_arch = "wasm32")]
 pub use wasm_facade::{
-    current_event, dyn_view, el, error_boundary, for_each, fragment, keyed_list, portal, show,
-    show_or, suspense, suspense_future, suspense_resource, suspense_stream,
+    current_event, dyn_view, el, error_boundary, for_each, fragment, island, island_with,
+    keyed_list, portal, show, show_or, suspense, suspense_future, suspense_resource,
+    suspense_stream,
 };
 
 pub mod form;
@@ -304,7 +327,32 @@ pub use lumivy_web::{
 };
 #[cfg(all(target_arch = "wasm32", feature = "web-sys"))]
 pub use lumivy_web::{__hydrate_lazy as hydrate, __mount_lazy as mount, node_ref_element};
-pub use lumivy_web::{fetch_text, read_ssr_data, spawn_local, FetchResponse, Mount};
+pub use lumivy_web::{
+    fetch_text, read_ssr_data, rescan_islands, spawn_local, FetchResponse, Islands, Mount,
+};
+
+/// The island registry for a page rendered with [`island`]: register each
+/// component by name, then call [`Islands::start`]. Enables only the
+/// renderer parts the islands use. See `docs/islands.md`.
+///
+/// ```rust
+/// use lumivy::{island, islands, render_to_string, signal, view, View};
+///
+/// fn counter(start: i32) -> View {
+///     let n = signal(start);
+///     view! { <button on:click={move || n.update(|v| *v += 1)}>{n}</button> }
+/// }
+///
+/// // Server: the page is static HTML with one interactive island.
+/// let html = render_to_string(&view! { <main><h1>"Docs"</h1>{island("counter", 2, counter)}</main> });
+/// assert!(html.contains("data-island=\"counter\" data-props=\"2\""));
+///
+/// // Browser (wasm32): hydrate only the islands. Native builds find none.
+/// assert_eq!(islands().add("counter", counter).start(), 0);
+/// ```
+pub fn islands() -> Islands {
+    Islands::__lazy()
+}
 #[cfg(not(target_arch = "wasm32"))]
 pub use lumivy_web::{hydrate, mount};
 

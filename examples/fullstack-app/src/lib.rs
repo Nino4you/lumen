@@ -1,8 +1,10 @@
 //! WASM browser entry: hydrates the SSR-rendered DOM inside `#app` and
-//! attaches browser history (`popstate`) to the `Scope`.
+//! attaches browser history (`popstate`) to the `Scope`. On `/islands` it
+//! hydrates only the islands.
 
 pub mod app;
 pub mod guestbook;
+pub mod islands;
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
@@ -10,6 +12,11 @@ pub fn start() {
     let path = web_sys::window()
         .and_then(|w| w.location().pathname().ok())
         .unwrap_or_else(|| "/".into());
+    // The islands page hydrates its islands only, not the whole app.
+    if path == "/islands" {
+        islands::registry().start();
+        return;
+    }
     let ssr = lumivy::read_ssr_data();
     let build = || {
         lumivy::provide_ssr_data(ssr);

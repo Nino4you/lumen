@@ -14,7 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   split build the body runs directly and the future is ready on its first
   poll. `#[lazy(name)]` groups functions into one chunk. See
   `docs/code-splitting.md`.
-
+- Islands: `island(name, props, component)` and `island_with(..., HydrateOn)`
+  render a component inside a `<lumivy-island>` marker with its props as
+  `Transfer` JSON. In the browser `lumivy::islands().add(name, component).start()`
+  hydrates each island on its own root scope; the static page around it
+  never runs as WebAssembly and only registered components are linked.
+  Strategies: `Load`, `Idle`, `Visible` and `Interaction` (the triggering
+  event reaches the new handlers). `rescan_islands()` picks up markers
+  added later. See `docs/islands.md`; the fullstack example has an
+  `/islands` page with a browser smoke test.
 - `lumivy build` reports the size of every `.wasm`, `.js` and `.css` file in
   the bundle, raw and gzip, plus the initial load (everything except
   `chunks/`). Gzip sizes come from a built-in encoder equal to zlib level 9,
@@ -26,7 +34,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   job summary.
 - `lumivy build --breakdown` lists code bytes per crate and the largest
   functions of the `wasm32` build, with demangled names.
-
 - `lumivy dev` settings in `[package.metadata.lumivy.dev]` (`port`, `host`,
   `open`, `proxy`, `headers`) with matching flags `--host`, `--open`,
   `--proxy PREFIX=URL` and `--header 'Name: value'`. The proxy forwards
