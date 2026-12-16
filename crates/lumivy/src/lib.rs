@@ -255,6 +255,11 @@ pub use hot::hot_signal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod testing;
 
+/// Lumivy Lens: origins and traces of reactive work. Needs the `lens`
+/// feature; see [`lens::trace`].
+#[cfg(feature = "lens")]
+pub use lumivy_core::lens;
+
 /// Assert the DOM operations one interaction causes on a
 /// [`testing::mount`] handle. Name the expected counters of
 /// [`testing::DomOps`]; every counter not named must be 0.
@@ -272,13 +277,12 @@ pub mod testing;
 #[macro_export]
 macro_rules! assert_updates {
     ($mount:expr, $action:expr $(, $field:ident = $n:expr)* $(,)?) => {{
-        let __actual = $mount.measure(|| {
-            $action;
-        });
         #[allow(unused_mut)]
         let mut __expected = $crate::testing::DomOps::default();
         $(__expected.$field = $n;)*
-        $crate::testing::__check_updates(stringify!($action), __actual, __expected);
+        $crate::testing::__assert_updates(&$mount, stringify!($action), __expected, || {
+            $action;
+        });
     }};
 }
 

@@ -310,6 +310,13 @@ impl TestMount {
         self.inner.ops().since(&before)
     }
 
+    /// Run `action` and return its DOM operations together with the
+    /// signals that changed and the effects that ran.
+    #[cfg(feature = "lens")]
+    pub fn trace(&self, action: impl FnOnce()) -> (DomOps, crate::lens::Trace) {
+        crate::lens::trace(|| self.measure(action))
+    }
+
     /// The mounted tree as HTML with tags, classes, styles and text.
     /// Other attributes are left out; read them with [`TestMount::attr`].
     pub fn html(&self) -> String {
@@ -365,7 +372,11 @@ impl TestMount {
 
 #[doc(hidden)]
 #[track_caller]
-pub fn __check_updates(action: &str, actual: DomOps, expected: DomOps) {
+pub fn __assert_updates(mount: &TestMount, action: &str, expected: DomOps, run: impl FnOnce()) {
+    #[cfg(feature = "lens")]
+    let (actual, trace) = crate::lens::trace(|| mount.measure(run));
+    #[cfg(not(feature = "lens"))]
+    let actual = mount.measure(run);
     if actual == expected {
         return;
     }
@@ -385,5 +396,9 @@ pub fn __check_updates(action: &str, actual: DomOps, expected: DomOps) {
             msg.push_str(&format!("\n  {name}: expected {want}, got {got}"));
         }
     }
+    #[cfg(feature = "lens")]
+    msg.push_str(&format!("\nreactive work (lens):\n{trace}"));
+    #[cfg(not(feature = "lens"))]
+    msg.push_str("\nenable the `lens` feature to see which signals and effects ran");
     panic!("{msg}");
 }

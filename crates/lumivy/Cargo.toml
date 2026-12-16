@@ -23,6 +23,9 @@ wasm-alloc = ["lumivy-web/wasm-alloc"]
 web-sys = ["lumivy-web/web-sys"]
 # Optional headless accessibility state machines (`lumivy::a11y`).
 a11y = ["dep:lumivy-a11y"]
+# Lumivy Lens: origins and traces of reactive work (`lumivy::lens`).
+# For tests and development; leave it off in release builds.
+lens = ["lumivy-core/lens"]
 
 [dependencies]
 lumivy-core = { path = "../lumivy-core", version = "0.3.0" }

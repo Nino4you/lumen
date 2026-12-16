@@ -45,6 +45,22 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
+      - name: Lens (feature on, tests and clippy)
+        run: |
+          cargo clippy --locked -p lumivy-core -p lumivy --all-targets --features lumivy/lens -- -D warnings
+          cargo test --locked -p lumivy-core -p lumivy --features lumivy/lens
+
+      - name: Lens stays out of default builds
+        run: |
+          # Lens code is compiled only with the `lens` feature. The first
+          # line checks that the query sees the feature at all; the second
+          # fails if a default build of the demo enables it.
+          cargo tree --locked -e features -i lumivy-core --features lumivy/lens | grep -q 'lumivy-core feature "lens"'
+          if cargo tree --locked -e features -i lumivy-core -p lumivy-demo --target wasm32-unknown-unknown | grep -q 'feature "lens"'; then
+            echo "The default lumivy-demo build enables the lens feature"
+            exit 1
+          fi
+
       - name: Public documentation
         env:
           RUSTDOCFLAGS: -D warnings

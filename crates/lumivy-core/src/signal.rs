@@ -148,6 +148,8 @@ impl<T> Signal<T> {
 
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     fn notify_all(&self) {
+        #[cfg(feature = "lens")]
+        crate::lens::signal_set(self.ptr as usize);
         let sb = unsafe { &*self.ptr };
         #[cfg(target_arch = "wasm32")]
         {
@@ -214,7 +216,14 @@ impl<T> Signal<T> {
     /// Subscribe an effect owned by `scope` directly to `self` without running
     /// `f` initially. Useful when the initial value has already been rendered.
     #[inline]
+    #[cfg_attr(feature = "lens", track_caller)]
     pub fn on_change_in(&self, scope: Scope, f: impl FnMut() + 'static) -> Effect {
+        #[cfg(feature = "lens")]
+        let f = crate::lens::wrap_run(
+            crate::lens::RunKind::Effect,
+            std::panic::Location::caller(),
+            f,
+        );
         let sb = unsafe { &*self.ptr };
         let rt = unsafe { &*sb.header.rt };
         Effect::from_raw_key(rt.on_change_in_comp(&sb.header, scope.key, f))
@@ -224,7 +233,14 @@ impl<T> Signal<T> {
     /// a droppable [`Effect`] handle.
     #[doc(hidden)]
     #[inline]
+    #[cfg_attr(feature = "lens", track_caller)]
     pub fn __spawn_on_change_in(&self, scope: Scope, f: impl FnMut() + 'static) {
+        #[cfg(feature = "lens")]
+        let f = crate::lens::wrap_run(
+            crate::lens::RunKind::Effect,
+            std::panic::Location::caller(),
+            f,
+        );
         let sb = unsafe { &*self.ptr };
         let rt = unsafe { &*sb.header.rt };
         let _ = rt.on_change_in_comp(&sb.header, scope.key, f);
@@ -286,6 +302,7 @@ impl<T: PartialEq> Signal<T> {
 }
 
 /// Create a signal: `let count = signal(0);`
+#[cfg_attr(feature = "lens", track_caller)]
 pub fn signal<T: 'static>(initial: T) -> Signal<T> {
     let borrow_init = if is_plain_scalar::<T>() {
         BORROW_PLAIN_BIT
@@ -305,6 +322,8 @@ pub fn signal<T: 'static>(initial: T) -> Signal<T> {
         value: UnsafeCell::new(initial),
     }));
     RT.with(|rt| rt.register_signal_header(ptr as *mut SignalHeader, drop_signal_box::<T>));
+    #[cfg(feature = "lens")]
+    crate::lens::signal_created(ptr as usize, std::panic::Location::caller());
     Signal {
         ptr,
         _marker: PhantomData,

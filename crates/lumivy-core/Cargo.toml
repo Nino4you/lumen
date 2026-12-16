@@ -16,3 +16,8 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+
+[features]
+# Lumivy Lens: origins and traces of reactive work. Off by default;
+# without it no Lens code is compiled.
+lens = []
