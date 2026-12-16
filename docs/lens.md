@@ -63,7 +63,22 @@ run  binding  tests/app.rs:8:10
 ```
 
 Element origins are recorded by the native renderer that tests use. The
-browser renderer does not record them yet.
+browser renderer does not record them yet, so the overlay shows counts
+and highlights but no source lines.
+
+## Browser overlay
+
+A browser build with `lens` shows an overlay after the first `mount_app`,
+`hydrate_app`, `mount` or `hydrate`. Every element whose DOM changes
+flashes, and a panel in the corner counts the DOM updates since the last
+user input and in total. Alt+Shift+L hides and shows it. The overlay
+watches the page with a `MutationObserver` and draws into its own fixed
+layer, so it does not touch the app's DOM. Use it in development builds
+only:
+
+```sh
+cargo build --target wasm32-unknown-unknown --features lumivy/lens
+```
 
 ## Cost
 

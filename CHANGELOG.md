@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that line instead of a renderer source location. `lumivy-view`,
   `lumivy-web` and `lumivy-macros` get a `lens` feature;
   `lumivy/lens` enables all of them.
+- Lens overlay: browser builds with `lens` highlight every element whose
+  DOM changes and count the DOM updates since the last user input
+  (Alt+Shift+L toggles). It observes the page with a `MutationObserver`
+  and draws into its own layer. Browser smoke test included.
 
 ### Changed
 
