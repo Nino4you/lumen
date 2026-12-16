@@ -83,6 +83,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `create_hydrated_resource` return the raw JSON text for entries that are
   not JSON strings. String entries and the payload format are unchanged.
 
+- The roadmap lists the milestones to 1.0 (0.4 to 0.6, release candidate,
+  1.0) and plans islands as the stable part of 1.1, with resumability as an
+  experimental feature.
+
 ### Deprecated
 
 - The public field `Router::current`. Read with `Router::current()`, write
