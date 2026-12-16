@@ -1,0 +1,91 @@
+//! Lumivy Lens overlay (feature `lens`, browser only). Highlights every
+//! element whose DOM changes and counts the changes since the last user
+//! input. It watches the page with a `MutationObserver` and draws
+//! into its own fixed layer, so the renderer and the app's DOM stay
+//! untouched. Alt+Shift+L hides and shows it.
+
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(inline_js = "
+let layer = null;
+let panel = null;
+let on = true;
+let burst = 0;
+let total = 0;
+let fresh = false;
+
+function plural(n) {
+    return n + (n === 1 ? ' DOM update' : ' DOM updates');
+}
+
+function label() {
+    panel.textContent = 'Lumivy Lens: ' + plural(burst) + ' since the last input, ' + total + ' total. Alt+Shift+L hides';
+}
+
+function flash(el) {
+    const r = el.getBoundingClientRect();
+    if (!r.width && !r.height) return;
+    const b = document.createElement('div');
+    b.setAttribute('data-lumivy-lens-flash', '');
+    b.style.cssText = 'position:fixed;box-sizing:border-box;left:' + r.left + 'px;top:' + r.top + 'px;width:' + r.width + 'px;height:' + r.height + 'px;outline:2px solid #e0109a;background:rgba(224,16,154,.12);transition:opacity .6s;';
+    layer.appendChild(b);
+    requestAnimationFrame(() => requestAnimationFrame(() => { b.style.opacity = '0'; }));
+    setTimeout(() => b.remove(), 700);
+}
+
+export function lumivy_lens_overlay() {
+    if (layer || typeof MutationObserver === 'undefined') return;
+    layer = document.createElement('div');
+    layer.setAttribute('data-lumivy-lens', '');
+    layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+    panel = document.createElement('div');
+    panel.setAttribute('data-lumivy-lens-panel', '');
+    panel.style.cssText = 'position:fixed;right:8px;bottom:8px;font:12px/1.4 ui-monospace,monospace;background:rgba(20,20,20,.85);color:#fff;padding:4px 8px;border-radius:4px;';
+    layer.appendChild(panel);
+    document.documentElement.appendChild(layer);
+    label();
+    new MutationObserver((records) => {
+        if (!on) return;
+        const seen = new Set();
+        let n = 0;
+        for (const rec of records) {
+            let t = rec.target;
+            if (layer.contains(t)) continue;
+            n++;
+            if (t.nodeType !== 1) t = t.parentElement;
+            if (t && !seen.has(t)) {
+                seen.add(t);
+                flash(t);
+            }
+        }
+        if (!n) return;
+        if (fresh) {
+            fresh = false;
+            burst = 0;
+        }
+        burst += n;
+        total += n;
+        label();
+    }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    // A new user input starts a new count; updates from timers or fetches
+    // add to the current one.
+    for (const t of ['pointerdown', 'keydown', 'input']) {
+        addEventListener(t, () => { fresh = true; }, true);
+    }
+    addEventListener('keydown', (e) => {
+        if (e.altKey && e.shiftKey && e.code === 'KeyL') {
+            on = !on;
+            layer.style.display = on ? '' : 'none';
+        }
+    });
+}
+")]
+extern "C" {
+    fn lumivy_lens_overlay();
+}
+
+/// Install the overlay once. Called after the first mount or hydration,
+/// so the initial render is not counted.
+pub(crate) fn install() {
+    lumivy_lens_overlay();
+}

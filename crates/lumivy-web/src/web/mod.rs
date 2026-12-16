@@ -5,6 +5,8 @@ mod event;
 pub(crate) mod fetch;
 pub mod hooks;
 pub mod hot;
+#[cfg(feature = "lens")]
+mod lens_overlay;
 mod static_tpl;
 pub(crate) mod stream;
 mod template;
@@ -395,6 +397,8 @@ fn mount_into_owned(view: View, backend: &WebDom, parent_id: u32, scope: Scope) 
 pub(crate) fn attach<const REUSE: bool>(view: &View, container: &web_sys::Element, scope: Scope) {
     let container_ref = bridge::intern_node(container.as_ref());
     attach_arena::<REUSE>(view, &container_ref, scope);
+    #[cfg(feature = "lens")]
+    lens_overlay::install();
 }
 
 pub(crate) fn attach_app<const REUSE: bool>(
@@ -415,6 +419,8 @@ pub(crate) fn attach_app<const REUSE: bool>(
     } else {
         attach_arena_owned(view, &container, root.scope);
     }
+    #[cfg(feature = "lens")]
+    lens_overlay::install();
     Ok(root)
 }
 

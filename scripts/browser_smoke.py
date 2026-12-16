@@ -185,6 +185,33 @@ def todo(page, dist):
     print("ok: keyed list, conditional branch and bound form")
 
 
+def lens_build(out):
+    """The counter demo built with the `lens` feature, as wasm-bindgen output."""
+    cargo("build", "--locked", "-p", "lumivy-demo", "--lib", "--target", "wasm32-unknown-unknown",
+          "--features", "lumivy/lens")
+    wasm = target("Cargo.toml") / "wasm32-unknown-unknown" / "debug" / "lumivy_demo.wasm"
+    subprocess.check_call(["wasm-bindgen", "--target", "web", "--out-dir", str(out), str(wasm)])
+    (out / "index.html").write_bytes((ROOT / "examples" / "demo" / "index.html").read_bytes())
+    return out
+
+
+def lens(page, dist):
+    with serve(dist) as url:
+        page.goto(url)
+        panel = page.locator("[data-lumivy-lens-panel]")
+        expect(panel).to_contain_text("0 DOM updates since the last input, 0 total")
+        button = page.get_by_role("button").first
+        button.click()
+        expect(panel).to_contain_text("1 DOM update since the last input, 1 total")
+        button.click()
+        button.click()
+        expect(panel).to_contain_text("1 DOM update since the last input, 3 total")
+        expect(page.locator("[data-lumivy-lens-flash]")).not_to_have_count(0)
+        page.keyboard.press("Alt+Shift+L")
+        expect(page.locator("[data-lumivy-lens]")).to_be_hidden()
+    print("ok: lens overlay counts and highlights updates")
+
+
 def hydrate(page, dist):
     with fullstack(dist) as url:
         # Hold the WASM request until the server-rendered node is recorded.
@@ -297,6 +324,9 @@ def main():
             todo(page, cli(binary, "build", "--example", "todo-app")["out_dir"])
             hydrate(page, cli(binary, "build", "--example", "fullstack-app")["out_dir"])
             website(page, Path(tmp))
+            lens_dir = Path(tmp) / "lens"
+            lens_dir.mkdir()
+            lens(page, lens_build(lens_dir))
             assert not errors, errors
         finally:
             if errors:
