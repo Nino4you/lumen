@@ -329,6 +329,8 @@ pub use wasm_facade::{
 };
 
 pub mod form;
+mod lazy;
+pub use lazy::{lazy_view, preload_chunk};
 mod hot;
 pub mod server;
 pub use hot::hot_signal;

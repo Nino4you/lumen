@@ -4,8 +4,8 @@ A Lumivy app ships as one WebAssembly module. Every component, route and
 helper is in it, also those the first page never shows. Code splitting moves
 code that is not needed at start into chunks that load on demand.
 
-Status (December 2026): measuring, `#[lazy]` and `lumivy build --split`
-are on main. Lazy routes follow.
+Status (December 2026): measuring, `#[lazy]`, `lumivy build --split` and
+lazy routes are on main. Hydrating server-rendered lazy pages follows.
 
 ## Measure first
 
@@ -47,6 +47,47 @@ async fn show_chart() -> View {
 Await a lazy function where the UI can wait, such as in `spawn_local`, a
 `suspense_future` or a route that loads its page.
 
+## Lazy routes and views
+
+`lazy_view(future, fallback)` shows the view a lazy function yields. It
+polls the future once: when the code is already there (every build except
+a split one, or a chunk loaded before) the view is used directly, with the
+same HTML as a plain call. Otherwise `fallback` shows until the chunk has
+loaded.
+
+```rust
+use lumivy::router::{link, routes_view, Routes};
+use lumivy::{lazy, lazy_view, preload_chunk, view, View};
+
+#[lazy(table)]
+fn table_page(rows: u32) -> View {
+    view! { <p>{rows}" rows"</p> }
+}
+
+let routes = Routes::new()
+    .route("/", |_| view! { <h1>"Start"</h1> })
+    .route("/table", |_| lazy_view(table_page(5), || view! { <p>"Loading"</p> }));
+let router = routes.router_at("/table");
+let page = view! {
+    <nav>
+        <span on:mouseenter={|_| preload_chunk("table")}>{link(&router, "/table", "Table")}</span>
+    </nav>
+    {routes_view(&router, &routes)}
+};
+assert!(lumivy::render_to_string(&page).contains("5 rows"));
+```
+
+`preload_chunk(name)` starts loading a chunk in the background, for
+example on hover, so the click finds it ready. It does nothing outside
+split builds.
+
+Server-rendered pages that hydrate: a lazy page renders in full on the
+server, but in a split build the browser would see the fallback until the
+chunk is there, so hydration would not match. Until hydration waits for
+the chunks a page used, split only what appears after an interaction (a
+dialog, a report, a route reached by navigation) or use islands with
+`add_lazy`.
+
 ## Split builds
 
 ```sh
@@ -65,8 +106,9 @@ The size report marks chunks as `(on demand)` and leaves them out of
 one. Serve the folder as it is: the loader fetches chunks relative to the
 app's JS.
 
-`examples/lazy-report` is a small app with a `#[lazy]` report; the browser
-smoke test checks that its chunk loads once, on the first click.
+`examples/lazy-report` is a small app with a `#[lazy]` report and a lazy
+route. The browser smoke test checks that the report's chunk loads once, on
+the first click, and that hovering the route's link preloads its chunk.
 
 ### How it works
 
@@ -105,9 +147,9 @@ smoke test checks that its chunk loads once, on the first click.
 2. `#[lazy]` functions (done).
 3. `lumivy build --release --split` with the chunk loader and
    `chunks.json` (done).
-4. Lazy routes with preload on hover or when a link becomes visible, and a
-   measurement on the fullstack example.
-5. Move address-taken functions and data that only a chunk uses.
+4. Lazy routes with `lazy_view` and `preload_chunk` (done).
+5. Hydration that loads the chunks a server-rendered page used first.
+6. Move address-taken functions and data that only a chunk uses.
 
 Islands and resumability use the same loader: an island's code loads when
 it hydrates or on its first interaction.

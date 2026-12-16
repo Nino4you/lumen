@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `lumivy::lazy_view(future, fallback)` for lazy routes and views: the view
+  is used directly when the code is already there (every build except a
+  split one, or a loaded chunk), otherwise `fallback` shows until the chunk
+  has loaded. `lumivy::preload_chunk(name)` loads a chunk in the
+  background, for example on hover. The loader caches entries, so a second
+  call of a lazy function is ready on the first poll.
+
 - `lumivy build --split` moves `#[lazy]` bodies and the code only they use
   into `chunks/<name>.wasm` and writes `chunks.json`. A dependency-free
   splitter in the CLI works on cargo's output (linked with

@@ -1,8 +1,11 @@
 //! Code splitting demo. `report` is a `#[lazy]` function: with
 //! `lumivy build --release --split` its code lives in `chunks/report.wasm`
-//! and loads on the first click. Every other build calls it directly.
+//! and loads on the first click. The `/tabelle` route is a lazy page in
+//! `chunks/table.wasm`, preloaded when the pointer moves over its link.
+//! Every other build calls both directly.
 
-use lumivy::{lazy, signal, spawn_local, view, View};
+use lumivy::router::{link, routes_view, Routes};
+use lumivy::{fragment, lazy, lazy_view, preload_chunk, signal, spawn_local, view, View};
 
 /// Summary statistics, formatted. Only the report needs this code.
 #[lazy]
@@ -29,7 +32,23 @@ pub fn report(rows: Vec<f64>) -> String {
     )
 }
 
-pub fn app() -> View {
+/// A page that only `/tabelle` shows.
+#[lazy(table)]
+pub fn table_page(rows: u32) -> View {
+    let squares: Vec<(u32, u64)> = (1..=rows)
+        .map(|n| (n, u64::from(n) * u64::from(n)))
+        .collect();
+    view! {
+        <section id="table">
+            <h2>"Quadrate"</h2>
+            <table>
+                {fragment(squares.into_iter().map(|(n, sq)| view! { <tr><td>{n}</td><td>{sq}</td></tr> }))}
+            </table>
+        </section>
+    }
+}
+
+fn home() -> View {
     let out = signal(String::from("noch nicht geladen"));
     let load = move || {
         let _ = spawn_local(async move {
@@ -37,12 +56,38 @@ pub fn app() -> View {
         });
     };
     view! {
-        <main>
-            <h1>"Lazy-Bericht"</h1>
+        <section>
             <button id="load" type="button" on:click={load}>"Bericht laden"</button>
             <p id="report">{out}</p>
+        </section>
+    }
+}
+
+pub fn app_at(path: &str) -> View {
+    let routes = Routes::new()
+        .route("/", |_| home())
+        .route("/tabelle", |_| {
+            lazy_view(table_page(5), || view! { <p id="loading">"Lädt..."</p> })
+        })
+        .fallback(home);
+    let router = routes.router_at(path);
+    view! {
+        <main>
+            <h1>"Lazy-Bericht"</h1>
+            <nav>
+                {link(&router, "/", "Start")}
+                " "
+                <span id="to-table" on:mouseenter={|_| preload_chunk("table")}>
+                    {link(&router, "/tabelle", "Tabelle")}
+                </span>
+            </nav>
+            {routes_view(&router, &routes)}
         </main>
     }
+}
+
+pub fn app() -> View {
+    app_at("/")
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -65,6 +110,13 @@ mod tests {
             "n=4 mean=4.438 median=3.500 sd=2.917 min=1.5 max=9.25"
         );
         assert_eq!(block_on(report(Vec::new())), "keine Daten");
+    }
+
+    #[test]
+    fn lazy_route_renders_inline_without_split() {
+        let html = lumivy::render_to_string(&app_at("/tabelle"));
+        assert!(html.contains("<tr><td>5</td><td>25</td></tr>"), "{html}");
+        assert!(!html.contains("Lädt"), "{html}");
     }
 
     #[test]

@@ -15,6 +15,7 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = "
 const CHUNKS = new Map();
+const ENTRIES = new Map();
 const STATE = [];
 const ERROR = [];
 const BASE = new URL('../../', import.meta.url);
@@ -39,13 +40,17 @@ function instantiate(chunk, exports, table) {
 }
 export function ls_load(chunk, entry, exports, table) {
     const id = STATE.length;
-    STATE.push(0);
+    const known = ENTRIES.get(entry);
+    STATE.push(known || 0);
+    if (known) return id;
     const own = exports[entry];
     (own ? Promise.resolve({ [entry]: own }) : instantiate(chunk, exports, table)).then((ex) => {
         const f = ex[entry];
         try {
             if (!f) throw new Error(ex.error || 'no export ' + entry);
-            STATE[id] = table.grow(1, f);
+            const index = ENTRIES.get(entry) || table.grow(1, f);
+            ENTRIES.set(entry, index);
+            STATE[id] = index;
         } catch (e) {
             STATE[id] = -1;
             ERROR[id] = 'chunk `' + chunk + '`: ' + e;
@@ -78,7 +83,8 @@ pub extern "C" fn __lumivy_chunk_ready() {
     }
 }
 
-/// Loads `entry` from `chunk` and returns its function table index.
+/// Loads `entry` from `chunk` and returns its function table index. An
+/// entry loaded before is ready on the first poll.
 /// The chunk is fetched once from `chunks/<chunk>.wasm` next to the app's
 /// JS. If the main module still exports `entry` (a build without the
 /// splitter), that export is used and nothing is fetched.

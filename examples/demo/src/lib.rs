@@ -65,3 +65,7 @@ pub struct TutorialDeDoctests;
 #[cfg(doctest)]
 #[doc = include_str!("../../../website/content/tutorial.en.md")]
 pub struct TutorialEnDoctests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/code-splitting.md")]
+pub struct CodeSplittingDoctests;

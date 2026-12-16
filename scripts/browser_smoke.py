@@ -354,13 +354,17 @@ def lazy_split(page, binary):
     dist = Path(report["out_dir"])
     manifest = json.loads((dist / "chunks.json").read_text(encoding="utf-8"))
     assert manifest["chunks"]["report"]["file"] == "chunks/report.wasm", manifest
+    assert manifest["chunks"]["table"]["file"] == "chunks/table.wasm", manifest
     files = {f["file"]: f for f in report["sizes"]["files"]}
     assert files["chunks/report.wasm"]["initial"] is False, files
     chunk_requests = []
+    table_requests = []
 
     def on_request(request):
         if request.url.endswith("/chunks/report.wasm"):
             chunk_requests.append(request.url)
+        if request.url.endswith("/chunks/table.wasm"):
+            table_requests.append(request.url)
 
     page.on("request", on_request)
     try:
@@ -374,9 +378,17 @@ def lazy_split(page, binary):
             page.locator("#load").click()
             expect(page.locator("#report")).to_have_text(expected)
             assert len(chunk_requests) == 1, chunk_requests
+            # Lazy route: hovering the link preloads its chunk, the click shows it.
+            assert not table_requests, table_requests
+            page.locator("#to-table").hover()
+            page.wait_for_function("() => performance.getEntriesByType('resource')"
+                                   ".some((e) => e.name.endsWith('/chunks/table.wasm'))")
+            page.locator("#to-table a").click()
+            expect(page.locator("#table tr").last).to_have_text("525")
+            assert len(table_requests) == 1, table_requests
     finally:
         page.remove_listener("request", on_request)
-    print("ok: split build loads the lazy chunk once, on first use")
+    print("ok: split build loads lazy chunks once, on first use or on hover")
 
 
 def main():
