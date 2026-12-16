@@ -27,9 +27,36 @@
 
 ## SPA UI Helpers
 
-- `link(&router, "/about", "About")` — renders `<a href="/about" data-lumivy-link="">About</a>`; `lumivy-web` prevents full-page reload on click and calls `router.navigate_browser`.
+- `link(&router, "/about", "About")` — renders `<a href="/about" data-lumivy-link="">About</a>`; `lumivy-web` prevents full-page reload on click and calls `router.navigate_browser`. Links to lazy routes also carry `data-lumivy-preload="<chunk>"`, which fetches the chunk on hover, focus or when visible in a split build.
 - `nav_link(&router, "/users/42", "active", "Ada")` — like `link`, plus reactively toggles `active` class and `aria-current="page"`.
 - `router_view(&router, |matched| ...)` — mounts the active route view inside a child `Scope` and disposes the previous page's `Scope` on navigation.
+
+## Lazy routes
+
+`Routes::lazy_route(path, chunk, page, fallback)` registers a page whose
+future loads from `chunk` in a `lumivy build --split` build. `page`
+receives `Params` and returns a future of `View`; `lazy_view` renders it
+directly when ready on first poll, otherwise shows `fallback` until it
+resolves. Links built from the resulting router preload the chunk:
+
+```rust
+use lumivy::router::{routes_view, Routes};
+use lumivy::{lazy, render_to_string, view, View};
+
+#[lazy(report)]
+fn report_page() -> View {
+    view! { <h1>"Bericht"</h1> }
+}
+
+let routes = Routes::new().lazy_route(
+    "/report",
+    "report",
+    |_| report_page(),
+    || view! { <p>"Lade..."</p> },
+);
+let router = routes.router_at("/report");
+assert_eq!(render_to_string(&routes_view(&router, &routes)), "<h1>Bericht</h1>");
+```
 
 ## Nested Routes & Layouts
 

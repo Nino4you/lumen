@@ -2,7 +2,7 @@
 //! browser WASM hydrator (`lib.rs`).
 
 use lumivy::i18n::{I18n, Locale};
-use lumivy::router::{nav_link, router_view, GuardDecision, Router};
+use lumivy::router::{nav_link, routes_view, GuardDecision, Router, Routes};
 use lumivy::{
     create_hydrated_transfer_resource, error_boundary, for_each, portal, provide_context, show,
     show_or, signal, suspense_resource, use_context, view, NodeRef, Resource, ResourceSetter,
@@ -103,6 +103,7 @@ fn NavBar(router: Router) -> View {
             <nav class="nav">
                 {nav_link(&router, "/", "active", lumivy::reactive(move || i_home.t_tracked("nav.home")))}
                 {nav_link(&router, "/notes", "active", lumivy::reactive(move || i_notes.t_tracked("nav.notes")))}
+                {nav_link(&router, "/report", "active", "Bericht")}
                 {nav_link(&router, "/admin", "active", lumivy::reactive(move || i_admin.t_tracked("nav.admin")))}
                 {nav_link(&router, "/guestbook", "active", "Gästebuch")}
             </nav>
@@ -248,8 +249,9 @@ fn notes_page() -> View {
     }
 }
 
-fn login_page(router: Router) -> View {
+fn login_page() -> View {
     let ctx = use_context::<AppCtx>().expect("AppCtx provided");
+    let router = use_context::<Router>().expect("Router provided");
     let i18n = ctx.i18n.clone();
     view! {
         <section class="page">
@@ -271,8 +273,9 @@ fn login_page(router: Router) -> View {
     }
 }
 
-fn admin_page(router: Router) -> View {
+fn admin_page() -> View {
     let ctx = use_context::<AppCtx>().expect("AppCtx provided");
+    let router = use_context::<Router>().expect("Router provided");
     let i18n = ctx.i18n.clone();
     view! {
         <section class="page">
@@ -345,10 +348,29 @@ pub fn build_app(initial_path: &str, auto_resolve_resource: bool) -> (View, Rout
     };
     provide_context(ctx.clone());
 
-    let router = Router::with_path(
-        &["/", "/notes", "/admin", "/login", "/guestbook"],
-        initial_path,
-    );
+    let routes = Routes::new()
+        .route("/", |_| home_page())
+        .route("/notes", |_| notes_page())
+        .route("/login", |_| login_page())
+        .route("/admin", |_| admin_page())
+        .route("/guestbook", |_| crate::guestbook::guestbook_page())
+        .lazy_route(
+            "/report",
+            "report",
+            |_| crate::report::report_page(),
+            || {
+                view! {
+                    <section class="page">
+                        <div class="card"><p>"Lade Bericht..."</p></div>
+                    </section>
+                }
+            },
+        )
+        .fallback(|| {
+            view! { <section class="page"><div class="card"><h1>"404"</h1></div></section> }
+        });
+    let router = routes.router_at(initial_path);
+    provide_context(router.clone());
     router.add_route_guard("/admin", move |_| {
         if logged_in.get_untracked() {
             GuardDecision::Allow
@@ -385,17 +407,7 @@ pub fn build_app(initial_path: &str, auto_resolve_resource: bool) -> (View, Rout
     let root = view! {
         <div class="shell" class:dark={dark} on:mount={move || mounted_flag.set(true)}>
             <NavBar router={router_nav} />
-            {router_view(&router_outlet.clone(), move |matched| {
-                let r = router_outlet.clone();
-                match matched.as_ref().map(|(p, _)| p.as_str()) {
-                    Some("/") => home_page(),
-                    Some("/notes") => notes_page(),
-                    Some("/login") => login_page(r),
-                    Some("/admin") => admin_page(r),
-                    Some("/guestbook") => crate::guestbook::guestbook_page(),
-                    _ => view! { <section class="page"><div class="card"><h1>"404"</h1></div></section> },
-                }
-            })}
+            {routes_view(&router_outlet, &routes)}
             {modal_view}
         </div>
     };

@@ -48,8 +48,8 @@ pub use interpolate::{interpolate, TextPart};
 pub use island::{island, island_with, HydrateOn, ISLAND_TAG};
 pub use ssr::{render_into_buf, render_to_string, render_to_writer};
 pub use stream::{
-    render_to_async_writer, render_to_async_writer_with, suspense_future, suspense_stream,
-    AsyncSuspenseView, AsyncWrite, StreamOptions, ViewThunk, STREAM_SWAP_JS,
+    lazy_view, render_to_async_writer, render_to_async_writer_with, suspense_future,
+    suspense_stream, AsyncSuspenseView, AsyncWrite, StreamOptions, ViewThunk, STREAM_SWAP_JS,
 };
 pub use template::{TemplateHole, TemplateView};
 pub use text::{bound_text, dyn_computed, dyn_text, reactive, DynamicText};

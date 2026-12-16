@@ -255,6 +255,39 @@ def lens(page, dist):
     print("ok: lens overlay counts and highlights updates")
 
 
+def lazy_fullstack(page, dist):
+    """Split fullstack build: lazy report route preloads on visibility and hover."""
+    with fullstack(dist) as url:
+        with page.expect_request(lambda r: r.url.endswith("/chunks/report.wasm")) as request:
+            page.goto(url)
+        assert request.value.url.endswith("/chunks/report.wasm")
+        page.wait_for_function("document.body.innerText.includes('DOM gemounted')")
+        page.locator('a[href="/report"]').click()
+        expect(page.locator("#report-summary")).to_contain_text("Primzahlen bis 20000: 2262")
+
+        # Direct load waits for the route chunk before hydrating.
+        page.goto(url + "/report")
+        expect(page.locator("#report-summary")).to_contain_text("Letzte 19997")
+        button = page.get_by_role("button", name="DE")
+        button.click()
+        expect(page.get_by_role("button", name="EN")).to_be_visible()
+
+        # With no IntersectionObserver only hover preloads the chunk.
+        hover = page.context.browser.new_page()
+        hover_errors = []
+        hover.on("pageerror", lambda error: hover_errors.append(str(error)))
+        hover.add_init_script("Object.defineProperty(window, 'IntersectionObserver', {value: undefined});")
+        try:
+            hover.goto(url)
+            hover.wait_for_function("document.body.innerText.includes('DOM gemounted')")
+            with hover.expect_request(lambda r: r.url.endswith("/chunks/report.wasm"), timeout=5000):
+                hover.evaluate("document.querySelector('a[href=\"/report\"]').dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
+            assert not hover_errors, hover_errors
+        finally:
+            hover.close()
+    print("ok: lazy route chunk preloads on visibility and hover, SSR hydrates after chunk load")
+
+
 def hydrate(page, dist):
     with fullstack(dist) as url:
         # Hold the WASM request until the server-rendered node is recorded.
@@ -396,9 +429,10 @@ def main():
         try:
             starter(page, binary, Path(tmp))
             todo(page, cli(binary, "build", "--example", "todo-app")["out_dir"])
-            fullstack_dist = cli(binary, "build", "--example", "fullstack-app")["out_dir"]
+            fullstack_dist = cli(binary, "build", "--example", "fullstack-app", "--split")["out_dir"]
             hydrate(page, fullstack_dist)
             islands(page, fullstack_dist)
+            lazy_fullstack(page, fullstack_dist)
             lazy_split(page, binary)
             website(page, Path(tmp))
             lens_dir = Path(tmp) / "lens"

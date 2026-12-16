@@ -502,6 +502,36 @@ builds call it directly. Check sizes with `lumivy build --release
 --breakdown` and set limits in `[package.metadata.lumivy.budget]`
 (`chunk-gzip` for each chunk).
 
+## lazy-routes
+
+Load a page from a split chunk and preload it from links.
+
+```rust
+use lumivy::router::{link, routes_view, Routes};
+use lumivy::{lazy, render_to_string, view, View};
+
+#[lazy(report)]
+fn report_page() -> View {
+    view! { <p>"Bericht"</p> }
+}
+
+let routes = Routes::new().lazy_route(
+    "/report",
+    "report",
+    |_| report_page(),
+    || view! { <p>"Lade..."</p> },
+);
+let router = routes.router_at("/report");
+assert_eq!(render_to_string(&routes_view(&router, &routes)), "<p>Bericht</p>");
+assert!(render_to_string(&link(&router, "/report", "Plan"))
+    .contains(r#"data-lumivy-preload="report""#));
+```
+
+`lazy_view(future, fallback)` uses the fallback only while the future is
+pending. In a split build, `link` and `nav_link` add
+`data-lumivy-preload="<chunk>"` to lazy routes; the loader fetches the
+chunk on hover, focus or when the link becomes visible.
+
 ## errors
 
 Diagnose common compile errors and stale UI.

@@ -89,6 +89,24 @@ fn notes_i18n_dark_mode_and_resource_suspense_work_together() {
 }
 
 #[test]
+fn lazy_report_route_renders_on_ssr_and_preloads_from_links() {
+    let scope = Scope::new();
+    let (home, _, _) = mount_in_scope(scope, "/");
+    let home_html = render_to_string(&home);
+    assert!(home_html.contains(r#"data-lumivy-preload="report""#));
+    scope.dispose();
+
+    let scope = Scope::new();
+    let (report, router, _) = mount_in_scope(scope, "/report");
+    assert_eq!(router.path(), "/report");
+    let html = render_to_string(&report);
+    assert!(html.contains("Lazy-Bericht"));
+    assert!(html.contains("Primzahlen bis 20000: 2262"));
+    assert!(html.contains("Letzte 19997"));
+    scope.dispose();
+}
+
+#[test]
 fn islands_page_marks_only_the_interactive_parts() {
     let html = lumivy::render_app(lumivy_fullstack_app::islands::islands_page);
     assert_eq!(html.matches("<lumivy-island").count(), 3);

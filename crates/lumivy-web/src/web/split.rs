@@ -15,6 +15,7 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = "
 const CHUNKS = new Map();
+const LOADS = new Map();
 const STATE = [];
 const ERROR = [];
 const BASE = new URL('../../', import.meta.url);
@@ -38,7 +39,11 @@ function instantiate(chunk, exports, table) {
     return p;
 }
 export function ls_load(chunk, entry, exports, table) {
+    const key = chunk + '\\0' + entry;
+    const known = LOADS.get(key);
+    if (known !== undefined) return known;
     const id = STATE.length;
+    LOADS.set(key, id);
     STATE.push(0);
     const own = exports[entry];
     (own ? Promise.resolve({ [entry]: own }) : instantiate(chunk, exports, table)).then((ex) => {
@@ -49,6 +54,7 @@ export function ls_load(chunk, entry, exports, table) {
         } catch (e) {
             STATE[id] = -1;
             ERROR[id] = 'chunk `' + chunk + '`: ' + e;
+            LOADS.delete(key);
         }
         exports.__lumivy_chunk_ready();
     });
@@ -57,12 +63,51 @@ export function ls_load(chunk, entry, exports, table) {
 export function ls_state(id) { return STATE[id]; }
 export function ls_error(id) { return ERROR[id] || ''; }
 export function ls_preload(chunk, exports, table) { instantiate(chunk, exports, table); }
+let WATCHING = false;
+export function ls_watch_preload(exports, table) {
+    if (WATCHING) return;
+    WATCHING = true;
+    const seen = new WeakSet();
+    const preload = (el) => {
+        const chunk = el.getAttribute && el.getAttribute('data-lumivy-preload');
+        if (!chunk) return;
+        if (io) io.unobserve(el);
+        ls_preload(chunk, exports, table);
+    };
+    const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
+        for (const e of entries) if (e.isIntersecting) preload(e.target);
+    }) : null;
+    const watch = (el) => {
+        if (seen.has(el)) return;
+        seen.add(el);
+        if (io) io.observe(el);
+    };
+    const scan = (root) => {
+        if (!root || root.nodeType !== 1) return;
+        if (root.matches && root.matches('[data-lumivy-preload]')) watch(root);
+        if (root.querySelectorAll) for (const el of root.querySelectorAll('[data-lumivy-preload]')) watch(el);
+    };
+    const onHover = (ev) => {
+        const t = ev.target;
+        const el = t && t.closest ? t.closest('[data-lumivy-preload]') : null;
+        if (el) preload(el);
+    };
+    document.addEventListener('mouseover', onHover, { passive: true });
+    document.addEventListener('focusin', onHover, true);
+    scan(document.documentElement);
+    if (typeof MutationObserver === 'function') {
+        new MutationObserver((mutations) => {
+            for (const m of mutations) for (const n of m.addedNodes) scan(n);
+        }).observe(document.documentElement, { childList: true, subtree: true });
+    }
+}
 ")]
 extern "C" {
     fn ls_load(chunk: &str, entry: &str, exports: JsValue, table: JsValue) -> u32;
     fn ls_state(id: u32) -> i32;
     fn ls_error(id: u32) -> String;
     fn ls_preload(chunk: &str, exports: JsValue, table: JsValue);
+    fn ls_watch_preload(exports: JsValue, table: JsValue);
 }
 
 lumivy_core::__local_storage! {
@@ -109,6 +154,12 @@ pub fn preload_chunk(chunk: &str) {
         wasm_bindgen::exports(),
         wasm_bindgen::function_table(),
     );
+}
+
+/// Watch `data-lumivy-preload` links in the document: load their chunk on
+/// hover/focus or when the link enters the viewport.
+pub fn watch_preload() {
+    ls_watch_preload(wasm_bindgen::exports(), wasm_bindgen::function_table());
 }
 
 struct EntryLoad {
