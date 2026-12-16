@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `lumivy dev` shows build errors in a browser overlay and clears it on the
+  next good build, also when the first build fails. A save during a build
+  stops it and starts over; saves within about 50 ms are one change.
+  Stylesheet-only changes skip cargo. Each build logs its time, split into
+  cargo and wasm-bindgen.
 - `Router::current()` returns `CurrentPath`, a read-only `Copy` handle to
   the current path (`get`, `get_untracked`, `with`, `with_untracked`).
 - `MemoryHistory::back` restores the entry before the last `push`;

@@ -1,5 +1,7 @@
 use crate::args::BuildOpts;
-use crate::bundle::{build_once, is_asset, resolve_manifest};
+use crate::bundle::{
+    build_watched, copy_static_assets, dist_dir_for, is_asset, resolve_manifest, BuildFailure,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -10,45 +12,85 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 /// Thread-safe reload sequence broadcaster for SSE clients and polling fallback.
-/// Each bump is a full reload or a stylesheet-only refresh.
+/// Each bump is a full reload, a stylesheet-only refresh or a build error.
 struct ReloadBus {
-    // (current version, last version that needs a full reload)
-    state: Mutex<(u64, u64)>,
+    state: Mutex<BusState>,
     cv: Condvar,
+}
+
+struct BusState {
+    /// Bumped on every event.
+    ver: u64,
+    /// Last version that needs a full reload.
+    reload_ver: u64,
+    /// Last version with a successful build (polling fallback).
+    ok_ver: u64,
+    /// Overlay text while the latest build failed.
+    error: Option<Arc<str>>,
 }
 
 impl ReloadBus {
     fn new(initial: u64) -> Self {
         Self {
-            state: Mutex::new((initial, initial)),
+            state: Mutex::new(BusState {
+                ver: initial,
+                reload_ver: initial,
+                ok_ver: initial,
+                error: None,
+            }),
             cv: Condvar::new(),
         }
     }
 
-    fn current(&self) -> u64 {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).0
+    fn lock(&self) -> std::sync::MutexGuard<'_, BusState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn current(&self) -> u64 {
+        self.lock().ver
+    }
+
+    fn current_ok(&self) -> u64 {
+        self.lock().ok_ver
+    }
+
+    fn error(&self) -> Option<Arc<str>> {
+        self.lock().error.clone()
+    }
+
+    /// A successful build: clears the error overlay.
     fn bump_kind(&self, css_only: bool) -> u64 {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.0 = guard.0.wrapping_add(1);
+        let mut g = self.lock();
+        g.ver = g.ver.wrapping_add(1);
         if !css_only {
-            guard.1 = guard.0;
+            g.reload_ver = g.ver;
         }
-        let v = guard.0;
+        g.ok_ver = g.ver;
+        g.error = None;
+        let v = g.ver;
+        self.cv.notify_all();
+        v
+    }
+
+    /// A failed build: shows `text` in the error overlay.
+    fn fail(&self, text: &str) -> u64 {
+        let mut g = self.lock();
+        g.ver = g.ver.wrapping_add(1);
+        g.error = Some(Arc::from(text));
+        let v = g.ver;
         self.cv.notify_all();
         v
     }
 
     /// `true` if any bump after `seen` needs a full reload.
     fn needs_reload_since(&self, seen: u64) -> bool {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).1 > seen
+        self.lock().reload_ver > seen
     }
 
     fn wait_change(&self, last: u64, timeout: Duration) -> Option<u64> {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.lock();
         let deadline = Instant::now() + timeout;
-        while guard.0 == last {
+        while guard.ver == last {
             let now = Instant::now();
             if now >= deadline {
                 return None;
@@ -58,12 +100,56 @@ impl ReloadBus {
                 .wait_timeout(guard, deadline - now)
                 .unwrap_or_else(|e| e.into_inner());
             guard = next_guard;
-            if res.timed_out() && guard.0 == last {
+            if res.timed_out() && guard.ver == last {
                 return None;
             }
         }
-        Some(guard.0)
+        Some(guard.ver)
     }
+}
+
+/// Largest compiler output sent to the overlay.
+const OVERLAY_MAX: usize = 16 * 1024;
+
+/// Overlay text for a failed build: the compiler output from its first
+/// `error` line on (warnings before it are noise here), capped in size.
+fn overlay_text(message: &str, output: &str) -> String {
+    let start = output
+        .lines()
+        .scan(0, |pos, line| {
+            let at = *pos;
+            *pos += line.len() + 1;
+            Some((at, line))
+        })
+        .find(|(_, l)| l.starts_with("error"))
+        .map_or(0, |(at, _)| at);
+    let body = output[start..].trim_end();
+    if body.is_empty() {
+        return message.to_string();
+    }
+    if body.len() <= OVERLAY_MAX {
+        return body.to_string();
+    }
+    let mut cut = OVERLAY_MAX;
+    while !body.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}\n...", &body[..cut])
+}
+
+/// SSE frame whose data may span lines.
+fn sse_event(kind: &str, data: &str) -> String {
+    let mut msg = format!("event: {kind}\n");
+    for line in data.lines() {
+        msg.push_str("data: ");
+        msg.push_str(line);
+        msg.push('\n');
+    }
+    if data.is_empty() {
+        msg.push_str("data:\n");
+    }
+    msg.push('\n');
+    msg
 }
 
 /// `true` when every changed watched file is a stylesheet.
@@ -123,10 +209,30 @@ const LIVE_RELOAD_SNIPPET: &str = r#"<script>
       l[i].setAttribute('href', h + (h.indexOf('?') < 0 ? '?' : '&') + 'lumivy-css=' + Date.now());
     }
   }
+  var ov = null;
+  function hide(){ if (ov) { ov.remove(); ov = null; } }
+  function show(t){
+    hide();
+    ov = document.createElement('div');
+    ov.id = 'lumivy-build-error';
+    ov.setAttribute('role', 'alert');
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483647;overflow:auto;padding:24px;background:rgba(16,16,16,.95);color:#eee;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace';
+    var h = document.createElement('p');
+    h.style.cssText = 'margin:0 0 12px;font-weight:700;color:#ff8080';
+    h.textContent = 'lumivy dev: build failed. Save a fix and the page updates. Esc hides this.';
+    var pre = document.createElement('pre');
+    pre.style.cssText = 'margin:0;white-space:pre-wrap';
+    pre.textContent = t;
+    ov.appendChild(h);
+    ov.appendChild(pre);
+    document.body.appendChild(ov);
+  }
+  document.addEventListener('keydown', function(e){ if (e.key === 'Escape') hide(); });
   if (typeof EventSource !== 'undefined') {
     var es = new EventSource('/__lumivy_events');
     es.addEventListener('reload', reload);
-    es.addEventListener('css', css);
+    es.addEventListener('css', function(){ hide(); css(); });
+    es.addEventListener('build-error', function(e){ show(e.data); });
     return;
   }
   var ver = null;
@@ -154,7 +260,7 @@ pub(crate) fn inject_live_reload(html: &str) -> String {
     }
 }
 
-fn scan_mtimes(roots: &[PathBuf], output: &Path) -> BTreeMap<PathBuf, SystemTime> {
+fn scan_mtimes(roots: &[PathBuf], output: &Path) -> Mtimes {
     let mut map = BTreeMap::new();
     let public = roots[0].join("public");
     let mut stack: Vec<PathBuf> = roots.iter().filter(|p| p.exists()).cloned().collect();
@@ -237,16 +343,23 @@ fn serve_sse_events(mut stream: TcpStream, bus: &ReloadBus) {
     if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
+    if let Some(err) = bus.error() {
+        let msg = sse_event("build-error", &err);
+        if stream.write_all(msg.as_bytes()).is_err() || stream.flush().is_err() {
+            return;
+        }
+    }
     loop {
         match bus.wait_change(ver, Duration::from_secs(20)) {
             Some(next) => {
-                let kind = if bus.needs_reload_since(ver) {
-                    "reload"
+                let msg = if let Some(err) = bus.error() {
+                    sse_event("build-error", &err)
+                } else if bus.needs_reload_since(ver) {
+                    sse_event("reload", &next.to_string())
                 } else {
-                    "css"
+                    sse_event("css", &next.to_string())
                 };
                 ver = next;
-                let msg = format!("event: {kind}\ndata: {ver}\n\n");
                 if stream.write_all(msg.as_bytes()).is_err() || stream.flush().is_err() {
                     break;
                 }
@@ -279,7 +392,7 @@ fn handle_client(stream: TcpStream, dist_dir: &Path, bus: &ReloadBus) {
     }
 
     if clean == "/__lumivy_version" {
-        let v = bus.current().to_string();
+        let v = bus.current_ok().to_string();
         let _ = write_http_response(stream, "200 OK", "text/plain; charset=ascii", v.as_bytes());
         return;
     }
@@ -309,13 +422,54 @@ fn handle_client(stream: TcpStream, dist_dir: &Path, bus: &ReloadBus) {
     }
 }
 
+/// How often the watcher scans for changes.
+const POLL: Duration = Duration::from_millis(200);
+/// Quiet time before a burst of saves counts as settled.
+const SETTLE: Duration = Duration::from_millis(50);
+
+/// Rescans until two scans `SETTLE` apart agree, so one save of several
+/// files (or an editor's write-then-rename) starts a single build.
+fn settle(roots: &[PathBuf], ignore: &Path, mut cur: Mtimes) -> Mtimes {
+    for _ in 0..10 {
+        thread::sleep(SETTLE);
+        let next = scan_mtimes(roots, ignore);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur
+}
+
+type Mtimes = BTreeMap<PathBuf, SystemTime>;
+
+/// Shell page served until the first build succeeds, so the overlay can show.
+const FALLBACK_INDEX: &str = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>lumivy dev</title></head><body></body></html>";
+
 pub(crate) fn cmd_dev(opts: BuildOpts, port: u16) -> Result<(), String> {
     let manifest = resolve_manifest(&opts)?;
-    let dist_dir = build_once(&opts, &manifest, true)?
-        .dir
-        .canonicalize()
-        .map_err(|e| format!("resolve output directory: {e}"))?;
     let bus = Arc::new(ReloadBus::new(1));
+    let first = build_watched(&opts, &manifest, true, Some(&mut || false));
+    let dist_dir = match first {
+        Ok(bundle) => bundle.dir,
+        Err(BuildFailure::Superseded) => unreachable!("first build is never stale"),
+        Err(BuildFailure::Failed { message, output }) => {
+            let e = overlay_text(&message, &output);
+            // Keep serving: the overlay shows the error until a fix builds.
+            eprintln!("[lumivy] build error: {message}");
+            let dir = dist_dir_for(&opts, &manifest)?;
+            fs::create_dir_all(&dir).map_err(|e| format!("create dist dir: {e}"))?;
+            let index = dir.join("index.html");
+            if !index.exists() {
+                fs::write(&index, inject_live_reload(FALLBACK_INDEX))
+                    .map_err(|e| format!("write dist index.html: {e}"))?;
+            }
+            bus.fail(&e);
+            dir
+        }
+    }
+    .canonicalize()
+    .map_err(|e| format!("resolve output directory: {e}"))?;
 
     let app_dir = manifest
         .parent()
@@ -333,23 +487,17 @@ pub(crate) fn cmd_dev(opts: BuildOpts, port: u16) -> Result<(), String> {
     }
 
     let bus_watch = Arc::clone(&bus);
-    let opts_watch = opts.clone();
-    let manifest_watch = manifest.clone();
-    let ignore = dist_dir.clone();
-    let mut prev = scan_mtimes(&watch_roots, &ignore);
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_millis(600));
-        let cur = scan_mtimes(&watch_roots, &ignore);
-        if cur != prev {
-            let css_only = only_css_changed(&prev, &cur);
-            prev = cur;
-            match build_once(&opts_watch, &manifest_watch, true) {
-                Ok(_) => {
-                    bus_watch.bump_kind(css_only);
-                }
-                Err(e) => eprintln!("[lumivy] rebuild error: {e}"),
-            }
-        }
+    let dist_watch = dist_dir.clone();
+    let prev = scan_mtimes(&watch_roots, &dist_dir);
+    thread::spawn(move || {
+        watch_loop(
+            &opts,
+            &manifest,
+            &watch_roots,
+            &dist_watch,
+            prev,
+            &bus_watch,
+        )
     });
 
     let addr = format!("127.0.0.1:{port}");
@@ -365,6 +513,83 @@ pub(crate) fn cmd_dev(opts: BuildOpts, port: u16) -> Result<(), String> {
         thread::spawn(move || handle_client(stream, &dist, &bus_c));
     }
     Ok(())
+}
+
+/// Watches `roots` and rebuilds on change. A change during a build stops it
+/// and starts over; stylesheet-only changes skip cargo and just copy assets.
+fn watch_loop(
+    opts: &BuildOpts,
+    manifest: &Path,
+    roots: &[PathBuf],
+    dist_dir: &Path,
+    mut prev: Mtimes,
+    bus: &ReloadBus,
+) {
+    let app_dir = &roots[0];
+    // Stays `true` only while every change since the last good build was CSS.
+    // A failed first build served a shell page, so the next success must reload.
+    let mut css_only = bus.error().is_none();
+    loop {
+        thread::sleep(POLL);
+        let cur = scan_mtimes(roots, dist_dir);
+        if cur == prev {
+            continue;
+        }
+        let cur = settle(roots, dist_dir, cur);
+        css_only &= only_css_changed(&prev, &cur);
+        prev = cur;
+
+        if css_only && bus.error().is_none() {
+            match copy_static_assets(app_dir, dist_dir) {
+                Ok(_) => {
+                    eprintln!("[lumivy] stylesheets updated");
+                    bus.bump_kind(true);
+                }
+                Err(e) => {
+                    eprintln!("[lumivy] copy error: {e}");
+                    bus.fail(&e);
+                }
+            }
+            continue;
+        }
+
+        loop {
+            let mut newer: Option<Mtimes> = None;
+            let mut last_check = Instant::now();
+            let mut stale = || {
+                if last_check.elapsed() < POLL {
+                    return false;
+                }
+                last_check = Instant::now();
+                let now = scan_mtimes(roots, dist_dir);
+                if now == prev {
+                    return false;
+                }
+                newer = Some(now);
+                true
+            };
+            let res = build_watched(opts, manifest, true, Some(&mut stale));
+            match res {
+                Ok(_) => {
+                    bus.bump_kind(css_only);
+                    css_only = true;
+                    break;
+                }
+                Err(BuildFailure::Superseded) => {
+                    eprintln!("[lumivy] newer change, restarting build");
+                    let next = newer.unwrap_or_else(|| scan_mtimes(roots, dist_dir));
+                    let next = settle(roots, dist_dir, next);
+                    css_only &= only_css_changed(&prev, &next);
+                    prev = next;
+                }
+                Err(BuildFailure::Failed { message, output }) => {
+                    eprintln!("[lumivy] rebuild error: {message}");
+                    bus.fail(&overlay_text(&message, &output));
+                    break;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -421,5 +646,39 @@ mod tests {
 
         let html = inject_live_reload("<body></body>");
         assert!(html.contains("$lumivyHot") && html.contains("addEventListener('css'"));
+    }
+
+    #[test]
+    fn build_errors_reach_the_overlay_and_clear_on_success() {
+        let bus = ReloadBus::new(1);
+        assert!(bus.error().is_none());
+        bus.fail("error[E0308]: mismatched types");
+        assert_eq!(bus.current(), 2);
+        assert_eq!(bus.current_ok(), 1, "polling clients keep the page");
+        assert!(bus.error().is_some());
+        assert!(!bus.needs_reload_since(1));
+        bus.bump_kind(false);
+        assert!(bus.error().is_none());
+        assert_eq!(bus.current_ok(), 3);
+        assert!(bus.needs_reload_since(2));
+
+        let out = "   Compiling app v0.1.0\nwarning: unused\nerror[E0425]: cannot find value `x`\n --> src/lib.rs:3:5\n\nerror: could not compile `app`\n";
+        let text = overlay_text("cargo build failed", out);
+        assert!(text.starts_with("error[E0425]"));
+        assert!(text.contains("src/lib.rs:3:5") && !text.contains("warning"));
+        assert_eq!(
+            overlay_text("wasm-bindgen failed", ""),
+            "wasm-bindgen failed"
+        );
+        let long = format!("error: {}", "\u{e4}".repeat(OVERLAY_MAX));
+        assert!(overlay_text("x", &long).len() <= OVERLAY_MAX + 4);
+
+        assert_eq!(
+            sse_event("build-error", "a\nb"),
+            "event: build-error\ndata: a\ndata: b\n\n"
+        );
+        assert_eq!(sse_event("reload", "7"), "event: reload\ndata: 7\n\n");
+        let html = inject_live_reload("<body></body>");
+        assert!(html.contains("addEventListener('build-error'"));
     }
 }

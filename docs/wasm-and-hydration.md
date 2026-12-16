@@ -82,7 +82,9 @@ and producer metadata at the wasm-bindgen step. With `wasm-opt` on `PATH`
 it also runs `wasm-opt -Oz` unless you pass `--no-opt`. See the
 [measured bundle sizes](perf-budget.md).
 
-`lumivy dev` uses Server-Sent Events (`/__lumivy_events` with `/__lumivy_version` polling fallback) for instant browser reload after rebuilds. When only CSS files changed, the page keeps running and reloads its stylesheets instead.
+`lumivy dev` uses Server-Sent Events (`/__lumivy_events` with `/__lumivy_version` polling fallback) for instant browser reload after rebuilds. When only CSS files changed, `dev` skips cargo, copies the assets and the page reloads its stylesheets without a full reload.
+
+When a build fails, the browser shows the compiler error in an overlay (Esc hides it); the next good build removes it. `dev` keeps serving even if the first build fails. Saving again while a build runs stops that build and starts over, and saves that land within about 50 ms count as one change. Each rebuild prints its time, split into cargo and wasm-bindgen.
 
 State that should survive the reload after a rebuild goes into
 `lumivy::hot_signal("key", init)`. Under `lumivy dev` its value is kept in
