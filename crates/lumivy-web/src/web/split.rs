@@ -15,6 +15,7 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = "
 const CHUNKS = new Map();
+const READY = new Map();
 const LOADS = new Map();
 const STATE = [];
 const ERROR = [];
@@ -35,6 +36,13 @@ function instantiate(chunk, exports, table) {
             : res.then((r) => r.arrayBuffer()).then((b) => WebAssembly.instantiate(b, imp))
         ).then((r) => r.instance.exports, (e) => ({ error: String(e) }));
         CHUNKS.set(chunk, p);
+        p.then((ex) => {
+            if (ex && ex.error) {
+                if (CHUNKS.get(chunk) === p) CHUNKS.delete(chunk);
+            } else {
+                READY.set(chunk, ex);
+            }
+        });
     }
     return p;
 }
@@ -45,8 +53,7 @@ export function ls_load(chunk, entry, exports, table) {
     const id = STATE.length;
     LOADS.set(key, id);
     STATE.push(0);
-    const own = exports[entry];
-    (own ? Promise.resolve({ [entry]: own }) : instantiate(chunk, exports, table)).then((ex) => {
+    const settle = (ex) => {
         const f = ex[entry];
         try {
             if (!f) throw new Error(ex.error || 'no export ' + entry);
@@ -56,6 +63,15 @@ export function ls_load(chunk, entry, exports, table) {
             ERROR[id] = 'chunk `' + chunk + '`: ' + e;
             LOADS.delete(key);
         }
+    };
+    const ready = READY.get(chunk);
+    if (ready && ready[entry]) {
+        settle(ready);
+        return id;
+    }
+    const own = exports[entry];
+    (own ? Promise.resolve({ [entry]: own }) : instantiate(chunk, exports, table)).then((ex) => {
+        settle(ex);
         exports.__lumivy_chunk_ready();
     });
     return id;

@@ -62,6 +62,9 @@ impl Router {
     }
 
     fn preload_for(&self, path: &str) -> Option<String> {
+        if self.lazy_chunks.is_empty() {
+            return None;
+        }
         let pattern = self.match_pattern(path)?;
         self.lazy_chunks
             .iter()

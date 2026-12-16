@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only while pending. `link` and `nav_link` mark lazy destinations with
   `data-lumivy-preload="<chunk>"`; split builds preload the chunk on hover,
   focus or when the link enters the viewport (`preload_chunk` also starts
-  it manually). The fullstack example has a lazy `/report` route with
+  it manually), and a failed speculative load is retried on the next
+  trigger. The fullstack example has a lazy `/report` route with
   split-bundle measurement and browser tests for preload, navigation and
   direct SSR hydration.
 

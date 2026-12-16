@@ -265,11 +265,23 @@ def lazy_fullstack(page, dist):
         page.locator('a[href="/report"]').click()
         expect(page.locator("#report-summary")).to_contain_text("Primzahlen bis 20000: 2262")
 
-        # Direct load waits for the route chunk before hydrating.
-        page.goto(url + "/report")
+        # Direct load waits for the route chunk before hydrating and keeps SSR DOM.
+        def record_report(route):
+            page.evaluate("window.reportRoot = document.querySelector('#report-summary')")
+            route.continue_()
+
+        page.route("**/*.wasm", record_report, times=1)
+        page.goto(url + "/report", wait_until="networkidle")
         expect(page.locator("#report-summary")).to_contain_text("Letzte 19997")
         button = page.get_by_role("button", name="DE")
         button.click()
+        expect(page.get_by_role("button", name="EN")).to_be_visible()
+        assert page.evaluate("window.reportRoot && window.reportRoot === document.querySelector('#report-summary')")
+
+        # Trailing slashes match the same route and also wait for the chunk.
+        page.goto(url + "/report///", wait_until="networkidle")
+        expect(page.locator("#report-summary")).to_contain_text("Letzte 19997")
+        page.get_by_role("button", name="DE").click()
         expect(page.get_by_role("button", name="EN")).to_be_visible()
 
         # With no IntersectionObserver only hover preloads the chunk.
@@ -285,7 +297,36 @@ def lazy_fullstack(page, dist):
             assert not hover_errors, hover_errors
         finally:
             hover.close()
-    print("ok: lazy route chunk preloads on visibility and hover, SSR hydrates after chunk load")
+
+        # A failed speculative preload must not poison later navigation.
+        retry = page.context.browser.new_page()
+        retry_errors = []
+        attempts = []
+
+        def fail_first(route):
+            attempts.append(route.request.url)
+            if len(attempts) == 1:
+                route.abort()
+            else:
+                route.continue_()
+
+        retry.on("pageerror", lambda error: retry_errors.append(str(error)))
+        retry.route("**/chunks/report.wasm", fail_first)
+        try:
+            retry.goto(url)
+            retry.wait_for_function("document.body.innerText.includes('DOM gemounted')")
+            for _ in range(100):
+                if attempts:
+                    break
+                retry.wait_for_timeout(50)
+            assert attempts, "visible link should preload the chunk"
+            retry.locator('a[href="/report"]').click()
+            expect(retry.locator("#report-summary")).to_contain_text("Primzahlen bis 20000: 2262")
+            assert len(attempts) >= 2, attempts
+            assert not retry_errors, retry_errors
+        finally:
+            retry.close()
+    print("ok: lazy route chunk preloads on visibility and hover, retries, SSR hydrates after chunk load")
 
 
 def hydrate(page, dist):

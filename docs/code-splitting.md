@@ -79,7 +79,8 @@ its first poll (non-split builds and loaded chunks), otherwise it shows the
 page loader. Links built with `link` or `nav_link` to a lazy route carry
 `data-lumivy-preload="<chunk>"`; a split build fetches the chunk on hover,
 focus or when the link enters the viewport, so the click usually finds the
-chunk ready. `preload_chunk("<chunk>")` starts the fetch manually.
+chunk ready. `preload_chunk("<chunk>")` starts the fetch manually. A failed
+speculative load is discarded and retried on the next trigger.
 
 The fullstack example has a lazy `/report` route and is built with
 `--split` in the browser test. The engine waits for its chunk before
@@ -107,10 +108,10 @@ app's JS.
 `examples/lazy-report` is a small app with a `#[lazy]` report; the browser
 smoke test checks that its chunk loads once, on the first click. The
 fullstack example adds a lazy `/report` route: in the release `--no-opt`
-build `chunks/report.wasm` is 3,118 bytes raw (1,682 bytes gzip), and the
-initial load is 161,543 bytes gzip within the updated budget. The smoke
-test checks preload on visibility and hover, the loaded route and direct
-SSR hydration.
+build `chunks/report.wasm` is 3,108 bytes raw (1,683 bytes gzip), and the
+initial load is 162,551 bytes gzip within the updated budget. The smoke
+test checks preload on visibility and hover, retry after a failed preload,
+the loaded route and direct SSR hydration.
 
 ### How it works
 
