@@ -103,7 +103,7 @@ impl KeyMap {
 }
 
 pub(crate) type HydrateCursor<N> = Rc<RefCell<Option<(N, Option<N>)>>>;
-#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type MountQueue = Rc<RefCell<Vec<Rc<dyn Fn()>>>>;
 
 pub(crate) struct RowEntry<N> {
