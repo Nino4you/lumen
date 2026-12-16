@@ -21,12 +21,23 @@ pub fn expand(input: tok::TokenStream) -> tok::TokenStream {
 }
 
 /// [`expand`], plus the templates it compiled for `wasm32`, in the order of
-/// their keys' index (see `lumivy_view::template::__hot`). Templates inside
-/// the native fallback branches are listed too; they are never looked up.
+/// their keys' index (see `lumivy_view::template::__hot`). Templates in code
+/// that only native builds compile get no key and are not listed.
 pub fn expand_with_templates(input: tok::TokenStream) -> (tok::TokenStream, Vec<CompiledTemplate>) {
     template::reset_emitted();
     let out = expand_inner(input);
     (out, template::take_emitted())
+}
+
+/// What `lumivy dev` compares to tell a template-only edit from a code edit:
+/// the expansion for `wasm32` with template contents left out (as text), and
+/// the templates in key order. Two bodies with equal skeletons and the same
+/// root counts and holes per template differ only in template markup.
+pub fn expand_skeleton(input: tok::TokenStream) -> (String, Vec<CompiledTemplate>) {
+    template::set_skeleton(true);
+    let (out, templates) = expand_with_templates(input);
+    template::set_skeleton(false);
+    (out.to_string(), templates)
 }
 
 fn expand_inner(input: tok::TokenStream) -> tok::TokenStream {

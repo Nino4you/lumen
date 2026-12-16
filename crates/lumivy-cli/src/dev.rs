@@ -5,6 +5,7 @@ use crate::bundle::{
 };
 use crate::devconfig::{DevConfig, DevFlags, Proxy};
 use crate::devserver::{pipe_head_with_snippet, AppServer};
+use crate::hot::{self, Overrides, Snapshot};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -515,6 +516,8 @@ struct Server {
     cfg: DevConfig,
     /// Fullstack mode: port of the app server while it runs.
     upstream: Arc<Mutex<Option<u16>>>,
+    /// `<script>` with the current template overrides, added to pages.
+    templates: Arc<Mutex<String>>,
 }
 
 fn handle_client(stream: TcpStream, srv: &Server) {
@@ -607,7 +610,13 @@ fn handle_client(stream: TcpStream, srv: &Server) {
     }
 
     match fs::read(&target) {
-        Ok(bytes) => {
+        Ok(mut bytes) => {
+            if target.extension().and_then(|e| e.to_str()) == Some("html") {
+                let script = srv.templates.lock().unwrap_or_else(|e| e.into_inner());
+                if !script.is_empty() {
+                    bytes = hot::insert_script(&bytes, &script);
+                }
+            }
             let _ = write_http_response(stream, "200 OK", mime_type(&target), headers, &bytes);
         }
         Err(_) => {
@@ -704,7 +713,20 @@ pub(crate) fn cmd_dev(opts: BuildOpts, flags: DevFlags) -> Result<(), String> {
     }
 
     let upstream = Arc::new(Mutex::new(None));
+    let templates = Arc::new(Mutex::new(String::new()));
     let first_ok = bus.error().is_none();
+    // Template hot reload needs the page from dist; fullstack pages come
+    // from the app server (and hydrate), so they always rebuild.
+    let hot = if cfg.server.is_none() {
+        hot::workspace_root(&manifest).map(|key_root| HotTemplates {
+            snapshot: first_ok.then(|| Snapshot::take(&watch_roots[..1], &key_root)),
+            key_root,
+            overrides: Overrides::new(),
+            script: Arc::clone(&templates),
+        })
+    } else {
+        None
+    };
     let watch = Watch {
         opts,
         manifest,
@@ -714,6 +736,7 @@ pub(crate) fn cmd_dev(opts: BuildOpts, flags: DevFlags) -> Result<(), String> {
         bus: Arc::clone(&bus),
         app: cfg.server.clone().map(AppServer::new),
         upstream: Arc::clone(&upstream),
+        hot,
     };
     thread::spawn(move || watch.run(first_ok));
 
@@ -750,6 +773,7 @@ pub(crate) fn cmd_dev(opts: BuildOpts, flags: DevFlags) -> Result<(), String> {
         bus,
         cfg,
         upstream,
+        templates,
     });
     for stream in listener.incoming().flatten() {
         let srv = Arc::clone(&srv);
@@ -770,6 +794,45 @@ struct Watch {
     app: Option<AppServer>,
     /// Port of the running app server.
     upstream: Arc<Mutex<Option<u16>>>,
+    /// Template hot reload state; `None` in fullstack mode.
+    hot: Option<HotTemplates>,
+}
+
+/// Template hot reload: the app's Rust files as built and the overrides
+/// served since.
+struct HotTemplates {
+    /// `None` until a build succeeds.
+    snapshot: Option<Snapshot>,
+    key_root: PathBuf,
+    overrides: Overrides,
+    script: Arc<Mutex<String>>,
+}
+
+impl HotTemplates {
+    /// Applies a change that touches only template markup; `false` when it
+    /// needs a build.
+    fn try_patch(&mut self, changed: &[PathBuf]) -> bool {
+        let Some(snapshot) = &self.snapshot else {
+            return false;
+        };
+        if snapshot.patch(changed, &mut self.overrides).is_none() {
+            return false;
+        }
+        self.publish();
+        true
+    }
+
+    /// After a good build: the built files are the new base.
+    fn rebase(&mut self, app_dir: &Path) {
+        self.snapshot = Some(Snapshot::take(&[app_dir.to_path_buf()], &self.key_root));
+        self.overrides.clear();
+        self.publish();
+    }
+
+    fn publish(&self) {
+        *self.script.lock().unwrap_or_else(|e| e.into_inner()) =
+            hot::overrides_script(&self.overrides);
+    }
 }
 
 /// Result of one build attempt.
@@ -799,8 +862,24 @@ impl Watch {
                 continue;
             }
             let cur = settle(&self.roots, &self.dist_dir, cur);
+            let changed = hot::changed_paths(&self.prev, &cur);
             css_only &= only_css_changed(&self.prev, &cur);
             self.prev = cur;
+
+            if !css_only && self.bus.error().is_none() {
+                let started = Instant::now();
+                if let Some(hot) = self.hot.as_mut() {
+                    if hot.try_patch(&changed) {
+                        eprintln!(
+                            "[lumivy] templates updated in {} ms (no cargo build)",
+                            started.elapsed().as_millis()
+                        );
+                        self.bus.bump_kind(false);
+                        css_only = true;
+                        continue;
+                    }
+                }
+            }
 
             if css_only && self.bus.error().is_none() {
                 match copy_static_assets(&self.roots[0], &self.dist_dir) {
@@ -834,6 +913,16 @@ impl Watch {
             server_only = false;
             match step {
                 Step::Done => {
+                    if let Some(hot) = self.hot.as_mut() {
+                        hot.rebase(&self.roots[0]);
+                    }
+                    // A save after the last stale check is not in the build:
+                    // drop the base, so the next change builds.
+                    if self.hot.is_some() && self.scan() != self.prev {
+                        if let Some(hot) = self.hot.as_mut() {
+                            hot.snapshot = None;
+                        }
+                    }
                     self.bus.bump_kind(*css_only);
                     *css_only = true;
                     return;

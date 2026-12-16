@@ -21,3 +21,6 @@ doc = false
 
 [lints]
 workspace = true
+
+[dependencies]
+lumivy-template = { path = "../lumivy-template", version = "0.3.0" }

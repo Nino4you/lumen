@@ -84,6 +84,8 @@ it also runs `wasm-opt -Oz` unless you pass `--no-opt`. See the
 
 `lumivy dev` uses Server-Sent Events (`/__lumivy_events` with `/__lumivy_version` polling fallback) for instant browser reload after rebuilds. When only CSS files changed, `dev` skips cargo, copies the assets and the page reloads its stylesheets without a full reload.
 
+Template hot reload: when a save changes only `view!` markup (text, attributes, static elements and their order) and no Rust code, `dev` skips cargo. It compiles the changed templates with `lumivy-template`, adds them to the served page as `window.$lumivyTpl` and reloads; debug builds use them in place of the compiled ones. Expressions, handlers, `class:` toggles and other dynamic parts must stay as they are, and every other file change builds as usual, as does fullstack mode (the server renders and hydrates the old markup). After the next build the templates are compiled in again. Elements that `view!` does not compile to templates (for example `svg`, `table`, `select`, elements with `bind:` or `on:` other than `click`) count as code.
+
 When a build fails, the browser shows the compiler error in an overlay (Esc hides it); the next good build removes it. `dev` keeps serving even if the first build fails. Saving again while a build runs stops that build and starts over, and saves that land within about 50 ms count as one change. Each rebuild prints its time, split into cargo and wasm-bindgen.
 
 Dev server settings live in the app's `Cargo.toml`; flags override them:

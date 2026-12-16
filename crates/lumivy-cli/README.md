@@ -31,7 +31,8 @@ lumivy build --release --json
 lumivy dev --port 8080 --open --proxy /api=http://127.0.0.1:3000
 ```
 
-`dev` watches for changes and keeps running. Its settings can also live in
+`dev` watches for changes and keeps running. Edits that change only `view!`
+markup reload without a cargo build. Its settings can also live in
 `[package.metadata.lumivy.dev]`; see `lumivy --help`. All other commands accept
 `--json`. Use the exit code and the top-level `ok` field to check success.
 See the [JSON contract](../../docs/agents.md#json-contract) and

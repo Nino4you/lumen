@@ -68,6 +68,9 @@ version = "0.3.0"
 [[package]]
 name = "lumivy-cli"
 version = "0.3.0"
+dependencies = [
+ "lumivy-template",
+]
 
 [[package]]
 name = "lumivy-core"

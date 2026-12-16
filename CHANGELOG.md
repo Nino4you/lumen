@@ -64,6 +64,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uses the HTML and walk found there instead of the compiled ones; the
   holes stay as compiled. Groundwork for template hot reload; release
   builds are byte-identical.
+- Template hot reload in `lumivy dev`: when a save changes only `view!`
+  markup (text, attributes, static elements) and no code, `dev` compiles
+  the changed templates itself, serves them with the page and reloads
+  without running cargo. Any other change, including expressions inside
+  `view!`, new or removed dynamic parts, and fullstack mode, builds as
+  before. The log says `templates updated in N ms (no cargo build)`.
 
 ### Changed
 
