@@ -1,4 +1,4 @@
-use proc_macro::{Ident, Literal, Span, TokenStream};
+use crate::tok::{Ident, Literal, Span, TokenStream};
 
 #[derive(Clone)]
 pub(crate) struct AttrItem {

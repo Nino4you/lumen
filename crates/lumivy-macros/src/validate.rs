@@ -1,5 +1,5 @@
 use crate::cursor::compile_error;
-use proc_macro::{Span, TokenStream, TokenTree};
+use crate::tok::{Span, TokenStream, TokenTree};
 
 // DOM events `on:<name>` accepts besides the typed ones (`click`, `input`,
 // ...). Names containing `-` pass as custom events; anything else stays a

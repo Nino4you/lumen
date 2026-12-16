@@ -4,8 +4,8 @@ use crate::cursor::{
     compile_error, is_nondecimal_numeric, is_string_literal, literal_string_value,
     numeric_literal_text, string_literal_with_span, Cursor, BAD_NUMERIC_MSG,
 };
+use crate::tok::{Delimiter, Literal, Span, TokenStream, TokenTree};
 use crate::validate::{check_handler, check_seen, event_suggestion, is_dom_event};
-use proc_macro::{Delimiter, Literal, Span, TokenStream, TokenTree};
 
 #[derive(Default)]
 pub(super) struct ElementAttrs {

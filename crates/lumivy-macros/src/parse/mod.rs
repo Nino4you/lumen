@@ -5,9 +5,9 @@ use crate::cursor::{
     compile_error, is_nondecimal_numeric, is_string_literal, numeric_literal_text, Cursor,
     BAD_NUMERIC_MSG,
 };
+use crate::tok::{Delimiter, Ident, Span, TokenStream, TokenTree};
 use crate::validate::is_void_tag;
 use attrs::parse_element_attrs;
-use proc_macro::{Delimiter, Ident, Span, TokenStream, TokenTree};
 
 pub(crate) fn parse_krate_prefix(c: &mut Cursor) -> Result<Vec<TokenTree>, TokenStream> {
     if !c.peek_punct('@') {
