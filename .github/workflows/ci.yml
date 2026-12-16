@@ -36,6 +36,22 @@ jobs:
       - name: Miri (lumivy-core)
         run: cargo +nightly miri test --locked -p lumivy-core
 
+  semver:
+    runs-on: ubuntu-latest
+    # Informational: pre-1.0 API changes stay visible without blocking CI.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch baseline tag
+        run: git fetch --force origin refs/tags/v0.3.0:refs/tags/v0.3.0
+      - name: Check public lumivy API against v0.3.0
+        uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          package: lumivy
+          baseline-rev: v0.3.0
+
   ci:
     runs-on: ubuntu-latest
     steps:

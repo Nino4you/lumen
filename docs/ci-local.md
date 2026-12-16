@@ -17,6 +17,8 @@ cargo package --workspace --exclude lumivy-demo --locked
 
 Miri needs a nightly toolchain with `miri` and `rust-src` components
 (`rustup toolchain install nightly --component miri --component rust-src`).
+The API compatibility report uses `cargo semver-checks --package lumivy
+--baseline-rev v0.3.0`; it is informational and does not block CI.
 The package check expects a clean working tree. To verify an unpublished
 local edit, add `--allow-dirty`. This command builds archives locally.
 
