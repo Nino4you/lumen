@@ -155,12 +155,13 @@ impl Routes {
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
         self.flatten("", &mut Vec::new(), &mut |pattern, chain| {
-            if !seen.insert(pattern.clone()) {
+            if seen.contains(&pattern) {
                 return;
             }
             if let Some(Entry::Lazy { chunk, .. }) = chain.last().map(|e| &**e) {
-                out.push((pattern, chunk.clone()));
+                out.push((pattern.clone(), chunk.clone()));
             }
+            seen.insert(pattern);
         });
         out
     }

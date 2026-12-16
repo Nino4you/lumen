@@ -357,6 +357,50 @@ def lazy_fullstack(page, dist):
             expect(broken.get_by_text("Klicks: 1", exact=True)).to_be_visible()
         finally:
             broken.close()
+
+        # A failed state slot stays reserved until its last waiter is dropped.
+        loader = page.context.browser.new_page()
+        try:
+            snippet = next(
+                path for path in (dist / "snippets").rglob("*.js")
+                if "export function ls_load" in path.read_text(encoding="utf-8")
+            )
+            loader.goto(url + "/chunks.json")
+            ids = loader.evaluate(
+                """async (src) => {
+                    const m = await import(src);
+                    const ex = { __lumivy_chunk_ready() {} };
+                    const table = { grow() { return 7; } };
+                    const waitFailed = async (id) => {
+                        for (let i = 0; i < 500; i++) {
+                            if (m.ls_state(id) === -1) return;
+                            await new Promise((resolve) => setTimeout(resolve, 10));
+                        }
+                        throw new Error("timeout waiting for chunk failure");
+                    };
+                    const first = m.ls_load("missing", "x", ex, table);
+                    const second = m.ls_load("missing", "x", ex, table);
+                    if (first !== second) throw new Error("same key should share state id");
+                    await waitFailed(first);
+                    m.ls_drop(first);
+                    if (m.ls_state(first) !== -1) throw new Error("failed slot freed with waiter left");
+                    const other = m.ls_load("other", "y", ex, table);
+                    if (other === first) throw new Error("failed slot reused with waiter left");
+                    m.ls_drop(second);
+                    const again = m.ls_load("missing", "x", ex, table);
+                    if (again !== first || m.ls_state(again) !== 0) {
+                        throw new Error("expected released slot reuse");
+                    }
+                    await waitFailed(again);
+                    m.ls_drop(again);
+                    m.ls_drop(other);
+                    return [first, other, again];
+                }""",
+                url + "/" + snippet.relative_to(dist).as_posix(),
+            )
+            assert ids[0] == ids[2] and ids[0] != ids[1], ids
+        finally:
+            loader.close()
     print("ok: lazy route chunk preloads on visibility and hover, retries, SSR hydrates after chunk load")
 
 

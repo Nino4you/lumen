@@ -19,6 +19,7 @@ const READY = new Map();
 const LOADS = new Map();
 const STATE = [];
 const ERROR = [];
+const REF = [];
 const FREE = [];
 const BASE = new URL('../../', import.meta.url);
 function imports(exports, table) {
@@ -28,6 +29,7 @@ function alloc_state() {
     const id = FREE.length ? FREE.pop() : STATE.length;
     STATE[id] = 0;
     ERROR[id] = '';
+    REF[id] = 0;
     return id;
 }
 function instantiate(chunk, exports, table) {
@@ -54,41 +56,44 @@ function instantiate(chunk, exports, table) {
 export function ls_load(chunk, entry, exports, table) {
     const key = chunk + '\\0' + entry;
     const known = LOADS.get(key);
-    if (known !== undefined) return known;
+    if (known !== undefined) {
+        REF[known]++;
+        return known;
+    }
     const id = alloc_state();
+    REF[id] = 1;
     LOADS.set(key, id);
-    const release = () => queueMicrotask(() => {
-        if (STATE[id] === -1) {
-            STATE[id] = 0;
-            ERROR[id] = '';
-            FREE.push(id);
-        }
-    });
     const settle = (ex) => {
         const f = ex[entry];
         try {
             if (!f) throw new Error(ex.error || 'no export ' + entry);
             STATE[id] = table.grow(1, f);
-            return false;
         } catch (e) {
             STATE[id] = -1;
             ERROR[id] = 'chunk `' + chunk + '`: ' + e;
             LOADS.delete(key);
-            return true;
         }
     };
     const ready = READY.get(chunk);
     if (ready && ready[entry]) {
-        if (settle(ready)) release();
+        settle(ready);
         return id;
     }
     const own = exports[entry];
     (own ? Promise.resolve({ [entry]: own }) : instantiate(chunk, exports, table)).then((ex) => {
-        const failed = settle(ex);
+        settle(ex);
         exports.__lumivy_chunk_ready();
-        if (failed) release();
     });
     return id;
+}
+export function ls_drop(id) {
+    if (!(REF[id] > 0)) return;
+    REF[id]--;
+    if (REF[id] === 0 && STATE[id] === -1) {
+        STATE[id] = 0;
+        ERROR[id] = '';
+        FREE.push(id);
+    }
 }
 export function ls_state(id) { return STATE[id]; }
 export function ls_error(id) { return ERROR[id] || ''; }
@@ -151,6 +156,7 @@ export function ls_throw_later(msg) {
 extern "C" {
     fn ls_load(chunk: &str, entry: &str, exports: JsValue, table: JsValue) -> u32;
     fn ls_state(id: u32) -> i32;
+    fn ls_drop(id: u32);
     fn ls_error(id: u32) -> String;
     fn ls_preload(chunk: &str, exports: JsValue, table: JsValue);
     fn ls_watch_preload(exports: JsValue, table: JsValue);
@@ -230,5 +236,11 @@ impl Future for EntryLoad {
             -1 => Poll::Ready(Err(ls_error(self.id))),
             index => Poll::Ready(Ok(index as u32)),
         }
+    }
+}
+
+impl Drop for EntryLoad {
+    fn drop(&mut self) {
+        ls_drop(self.id);
     }
 }

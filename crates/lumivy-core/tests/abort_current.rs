@@ -28,12 +28,13 @@ fn abort_current_frees_a_pending_task_and_drops_its_future() {
 #[test]
 fn nested_panic_does_not_cancel_the_outer_task() {
     let handle = spawn_local(async {
-        spawn_local(async {
+        let inner = spawn_local(async {
             abort_current();
             panic!("inner task panic");
         });
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_until_stalled));
         assert!(caught.is_err());
+        assert!(!inner.is_pending(), "panicked task slot must be reclaimed");
         pending::<()>().await;
     });
     run_until_stalled();

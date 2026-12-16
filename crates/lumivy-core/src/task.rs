@@ -234,10 +234,23 @@ pub fn run_until_stalled() -> usize {
                 };
                 polls += 1;
                 let guard = TaskStateGuard::enter((idx, gen));
-                let done = fut
-                    .as_mut()
-                    .poll(&mut Context::from_waker(&waker))
-                    .is_ready();
+                let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    fut.as_mut().poll(&mut Context::from_waker(&waker))
+                }));
+                let done = match polled {
+                    Ok(poll) => poll.is_ready(),
+                    Err(payload) => {
+                        drop(guard);
+                        let mut slots = ex.slots.borrow_mut();
+                        if let Some(slot) = slots.get_mut(idx as usize) {
+                            *slot = Slot::Free(gen.wrapping_add(1));
+                        }
+                        drop(slots);
+                        ex.free.borrow_mut().push(idx);
+                        drop(fut);
+                        std::panic::resume_unwind(payload);
+                    }
+                };
                 let abort = guard.abort_requested();
                 drop(guard);
                 let mut slots = ex.slots.borrow_mut();
