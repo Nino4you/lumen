@@ -33,9 +33,15 @@ pub(super) struct ElementAttrs {
 }
 
 impl ElementAttrs {
-    pub(super) fn into_element(self, tag: String, children: Vec<Node>) -> ElementNode {
+    pub(super) fn into_element(
+        self,
+        tag: String,
+        tag_span: Span,
+        children: Vec<Node>,
+    ) -> ElementNode {
         ElementNode {
             tag,
+            tag_span,
             attrs: self.attrs,
             dyn_classes: self.dyn_classes,
             dyn_styles: self.dyn_styles,

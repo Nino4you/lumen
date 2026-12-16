@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TestMount::trace` combines DOM operations and the trace, and a broken
   update contract prints the trace. Without the feature nothing changes;
   CI checks that default builds do not enable it.
+- With `lens`, elements remember where they were built: `view!` records
+  the line of each tag, `el` the line of its call (`Element::origin`).
+  Renderer effects for an element are reported as `RunKind::Binding` with
+  that line instead of a renderer source location. `lumivy-view`,
+  `lumivy-web` and `lumivy-macros` get a `lens` feature;
+  `lumivy/lens` enables all of them.
 
 ### Changed
 

@@ -1,4 +1,4 @@
-use proc_macro::{Ident, Literal, TokenStream};
+use proc_macro::{Ident, Literal, Span, TokenStream};
 
 #[derive(Clone)]
 pub(crate) struct AttrItem {
@@ -19,6 +19,9 @@ pub(crate) enum AttrKind {
 #[derive(Clone)]
 pub(crate) struct ElementNode {
     pub(crate) tag: String,
+    /// Span of the opening tag name. The element constructor call carries
+    /// it, so `#[track_caller]` (feature `lens`) reports the tag's line.
+    pub(crate) tag_span: Span,
     pub(crate) attrs: Vec<AttrItem>,
     pub(crate) dyn_classes: Vec<(String, TokenStream)>,
     pub(crate) dyn_styles: Vec<(String, TokenStream)>,

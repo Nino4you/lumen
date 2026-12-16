@@ -15,5 +15,10 @@ authors.workspace = true
 [lib]
 proc-macro = true
 
+[features]
+# Lumivy Lens: every element records the line of its tag. Enabled through
+# `lumivy-view/lens`; do not enable it on its own.
+lens = []
+
 [lints]
 workspace = true

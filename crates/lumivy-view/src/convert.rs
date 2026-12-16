@@ -541,6 +541,7 @@ pub mod __view_convert {
     // Non-inlined on wasm32 so every tag avoids repeating 14 empty field inits.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(feature = "lens", track_caller)]
     pub fn el_new(tag: &'static str) -> crate::Element {
         crate::Element {
             tag: String::from(tag),
@@ -558,7 +559,15 @@ pub mod __view_convert {
             on_blur: None,
             on_focus: None,
             events: Vec::new(),
+            #[cfg(feature = "lens")]
+            origin: Some(lumivy_core::lens::Origin::caller()),
         }
+    }
+
+    /// Set the origin `view!` reports for this element (feature `lens`).
+    #[cfg(feature = "lens")]
+    pub fn el_origin(el: &mut crate::Element, file: &'static str, line: u32, column: u32) {
+        el.origin = Some(lumivy_core::lens::Origin::new(file, line, column));
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -588,6 +597,7 @@ pub mod __view_convert {
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(feature = "lens", track_caller)]
     pub fn el_text(tag: &'static str, text: &'static str) -> View {
         let mut el = el_new(tag);
         el.children.push(View::StaticText(text));
@@ -596,6 +606,7 @@ pub mod __view_convert {
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(feature = "lens", track_caller)]
     pub fn el_child(tag: &'static str, child: View) -> View {
         let mut el = el_new(tag);
         el.children.push(child);
@@ -604,6 +615,7 @@ pub mod __view_convert {
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(feature = "lens", track_caller)]
     pub fn el_attr1_child(
         tag: &'static str,
         name: &'static str,

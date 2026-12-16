@@ -8,6 +8,19 @@ fn push_path(out: &mut Vec<TokenTree>, krate: &[TokenTree], item: &str) {
     out.push(TokenTree::Ident(Ident::new(item, Span::call_site())));
 }
 
+// `::a::b` with every token at `span`.
+fn push_std_path_at(out: &mut Vec<TokenTree>, parts: &[&str], span: Span) {
+    for p in parts {
+        let mut j = Punct::new(':', Spacing::Joint);
+        j.set_span(span);
+        let mut a = Punct::new(':', Spacing::Alone);
+        a.set_span(span);
+        out.push(TokenTree::Punct(j));
+        out.push(TokenTree::Punct(a));
+        out.push(TokenTree::Ident(Ident::new(p, span)));
+    }
+}
+
 pub(crate) fn push_std_path(out: &mut Vec<TokenTree>, parts: &[&str]) {
     let s = Span::call_site();
     for p in parts {
@@ -379,8 +392,9 @@ fn has_no_extras(el: &ElementNode) -> bool {
 }
 
 fn emit_element(krate: &[TokenTree], mut el: ElementNode) -> TokenStream {
-    // Compact helpers for the three most common HTML tag shapes.
-    if has_no_extras(&el) && el.children.len() == 1 {
+    // Compact helpers for the three most common HTML tag shapes. With
+    // `lens` every element takes the general path to record its origin.
+    if !cfg!(feature = "lens") && has_no_extras(&el) && el.children.len() == 1 {
         if el.attrs.is_empty() && el.class_lits.is_empty() {
             let child = el.children.pop().unwrap();
             if let Node::TextLit(lit) = child {
@@ -444,6 +458,7 @@ fn emit_element(krate: &[TokenTree], mut el: ElementNode) -> TokenStream {
     let s = Span::call_site();
     let ElementNode {
         tag,
+        tag_span,
         attrs,
         dyn_classes,
         dyn_styles,
@@ -503,6 +518,30 @@ fn emit_element(krate: &[TokenTree], mut el: ElementNode) -> TokenStream {
         vec![TokenStream::from(TokenTree::Literal(Literal::string(&tag)))],
     ));
     block.push(TokenTree::Punct(Punct::new(';', Spacing::Alone)));
+    if cfg!(feature = "lens") {
+        // el_origin(&mut el, file!(), line!(), column!()) with the macros at
+        // the tag's span, so they report the tag, not the `view!` call.
+        let at = |name: &str| -> TokenStream {
+            let mut call = Vec::new();
+            push_std_path_at(&mut call, &["core", name], tag_span);
+            call.push(TokenTree::Punct(Punct::new('!', Spacing::Alone)));
+            let mut g = Group::new(Delimiter::Parenthesis, TokenStream::new());
+            g.set_span(tag_span);
+            call.push(TokenTree::Group(g));
+            call.into_iter().collect()
+        };
+        block.extend(emit_view_convert_call(
+            krate,
+            "el_origin",
+            vec![
+                emit_mut_ref_ident(&el_local),
+                at("file"),
+                at("line"),
+                at("column"),
+            ],
+        ));
+        block.push(TokenTree::Punct(Punct::new(';', Spacing::Alone)));
+    }
 
     let has_class_expr = attrs
         .iter()

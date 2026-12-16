@@ -6,20 +6,23 @@ use lumivy::{assert_updates, batch, computed, effect, signal, testing, view};
 
 #[test]
 fn trace_names_the_signal_and_effect_sites() {
-    let count = signal(0); // line 9
-    let _e = effect(move || {
-        let _ = count.get();
-    }); // effect created on line 10
+    let (sig_line, count) = (line!(), signal(0));
+    let (eff_line, _e) = (
+        line!(),
+        effect(move || {
+            let _ = count.get();
+        }),
+    );
     let ((), trace) = lens::trace(|| count.set(1));
     let sets: Vec<_> = trace.sets().collect();
     assert_eq!(sets.len(), 1);
     let set = sets[0].expect("signal origin");
     assert!(set.file().ends_with("lens_trace.rs"), "{set}");
-    assert_eq!(set.line(), 9);
+    assert_eq!(set.line(), sig_line);
     let runs: Vec<_> = trace.runs().collect();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].0, RunKind::Effect);
-    assert_eq!(runs[0].1.line(), 10);
+    assert_eq!(runs[0].1.line(), eff_line + 1);
 }
 
 #[test]
@@ -97,6 +100,41 @@ fn mount_trace_combines_dom_ops_and_reactive_work() {
     assert_eq!(ops.text_writes, 1);
     assert_eq!(trace.sets().count(), 1);
     assert_eq!(trace.runs().count(), 1, "{trace}");
+    assert_eq!(trace.runs().next().unwrap().0, RunKind::Binding);
+}
+
+#[test]
+fn bindings_report_their_tag_line() {
+    let count = signal(0);
+    let p_line = line!() + 4;
+    let ui = testing::mount(&view! {
+        <div>
+            <button id="inc" on:click={move || count.update(|n| *n += 1)}>"+"</button>
+            <p class:odd={move || count.get() % 2 == 1}>{count}</p>
+        </div>
+    });
+    let (_, trace) = ui.trace(|| ui.click("inc").unwrap());
+    let runs: Vec<_> = trace.runs().collect();
+    assert_eq!(runs.len(), 2, "{trace}");
+    for (kind, origin) in runs {
+        assert_eq!(kind, RunKind::Binding);
+        assert!(origin.file().ends_with("lens_trace.rs"), "{origin}");
+        assert_eq!(origin.line(), p_line, "{trace}");
+    }
+}
+
+#[test]
+fn builder_elements_report_the_el_call() {
+    let count = signal(0);
+    let (el_line, ui) = (
+        line!(),
+        testing::mount(&lumivy::el("span").child(count).build()),
+    );
+    let (_, trace) = ui.trace(|| count.set(1));
+    let runs: Vec<_> = trace.runs().collect();
+    assert_eq!(runs.len(), 1, "{trace}");
+    assert_eq!(runs[0].0, RunKind::Binding);
+    assert_eq!(runs[0].1.line(), el_line + 1, "{trace}");
 }
 
 #[test]
