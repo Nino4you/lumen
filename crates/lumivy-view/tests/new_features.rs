@@ -1,7 +1,7 @@
 use lumivy_core::{computed, create_resource, signal, ResourceSetter, Scope};
 use lumivy_view::{
-    dyn_view, error_boundary, error_boundary_reactive, portal, render_into_buf, render_to_string,
-    render_to_writer, suspense, suspense_resource, try_view, view, AttrValue, NodeRef, View,
+    dyn_view, error_boundary, portal, render_into_buf, render_to_string, render_to_writer,
+    suspense, suspense_resource, try_view, view, AttrValue, NodeRef, View,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -203,12 +203,12 @@ fn suspense_resource_error_boundary_and_portal_ssr() {
     assert_eq!(render_to_string(&tv), "<b>bad input</b>");
 
     let ok_flag = signal(false);
-    let ebr = error_boundary_reactive(
+    let ebr = error_boundary(
         move || {
             if ok_flag.get() {
                 Ok(view! { <p>"good"</p> })
             } else {
-                Err("oops".into())
+                Err("oops")
             }
         },
         |e| view! { <p>{e}</p> },

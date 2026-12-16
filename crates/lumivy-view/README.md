@@ -19,7 +19,7 @@ assert_eq!(render_to_string(&v), "<p class=\"greeting\">Hallo Welt</p>");
 
 - Conditional: `show(cond, || ...)` and `show_or(cond, || ..., || ...)`
 - Keyed lists: `for_each(items, key, render)` and `keyed_list(rows, key, render)` (plus static `each`, `fragment`, `when`)
-- Dynamic subtrees: `dyn_view(|| ...)`, `suspense`, `suspense_resource`, `error_boundary`, `try_view`, `error_boundary_reactive`
+- Dynamic subtrees: `dyn_view(|| ...)`, `suspense`, `suspense_resource`, `error_boundary` (panics and `Result`s, reactive), `try_view`
 - Async SSR streaming: `suspense_future`, `render_to_async_writer` over `AsyncWrite`
 - Refs & portals: `NodeRef`, `portal(selector, child)`
 

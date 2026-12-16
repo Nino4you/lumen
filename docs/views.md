@@ -41,8 +41,9 @@ Tag shorthands live in `lumivy::html`: 110 functions, one per standard HTML elem
 - **Dynamic subtree**: `dyn_view(|| ...)` — replaces subtree and disposes old child `Scope` on signal change.
 - **Suspense**: `suspense(is_loading, fallback, content)` and `suspense_resource(resource, fallback, on_error, content)`. Async streaming: `suspense_future(future, fallback)` with `render_to_async_writer(&view, &mut async_writer).await`; see [streaming.md](streaming.md).
 - **Error boundaries**:
-  - `error_boundary(render, fallback)` — catches unwinding panics on native/SSR targets.
-  - `try_view(Result<View, E>, fallback)` and `error_boundary_reactive(|| -> Result<View, String>, fallback)` — recoverable error UI on both SSR and `wasm32` (`panic = "abort"`).
+  - `error_boundary(render, fallback)` — one boundary for both error styles. `render` returns a `View` or a `Result<View, E: Display>`; an `Err` reaches `fallback(message)` on every target, and on native/SSR a panic inside `render` is caught too. On `wasm32` (`panic = "abort"`) return a `Result`. The boundary is reactive: signals read in `render` re-run it and swap between content and fallback.
+  - `try_view(Result<View, E>, fallback)` — one-shot helper for a `Result` you already have.
+  - `error_boundary_reactive` is deprecated since 0.4; use `error_boundary`.
 - **Portals**: `portal(target_selector, child)` — mounts `child` into `target_selector` (e.g. `"#modal-root"`, fallback `body`) on WASM and cleans it up on `Scope::dispose()`; renders inline in SSR.
 
 ## Server-Side Rendering (SSR)

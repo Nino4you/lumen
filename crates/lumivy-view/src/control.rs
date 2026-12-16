@@ -323,7 +323,7 @@ pub fn keyed_list<T: 'static, K: Into<Key> + 'static>(
 }
 
 /// Reactive arbitrary view switcher created by [`dyn_view`] or used by
-/// [`router_view`](https://docs.rs/lumivy-router) / [`error_boundary_reactive`].
+/// [`router_view`](https://docs.rs/lumivy-router) / [`error_boundary`].
 #[derive(Clone)]
 pub struct DynamicView {
     owner: Option<Scope>,
@@ -398,45 +398,79 @@ pub fn try_view<E: fmt::Display>(
     }
 }
 
-/// Error boundary catching panics inside `render` on unwinding targets (native/SSR).
-/// On `wasm32` (often compiled with `panic = "abort"`), consider [`try_view`] or
-/// [`error_boundary_reactive`] for recoverable `Result`-based error handling.
-pub fn error_boundary(
-    render: impl FnOnce() -> View,
-    fallback: impl FnOnce(String) -> View,
-) -> View {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(render)) {
-            Ok(v) => v,
-            Err(payload) => {
-                let msg = if let Some(s) = payload.downcast_ref::<&str>() {
-                    (*s).to_string()
-                } else if let Some(s) = payload.downcast_ref::<String>() {
-                    s.clone()
-                } else {
-                    "unexpected error in error_boundary".to_string()
-                };
-                fallback(msg)
-            }
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = fallback;
-        render()
+/// Value an [`error_boundary`] render closure may return: a plain [`View`]
+/// or a `Result<View, E>` whose error is shown through the fallback.
+pub trait ErrorBoundaryOutput {
+    /// Convert into the view to render or the error message for the fallback.
+    fn into_boundary_result(self) -> Result<View, String>;
+}
+
+impl ErrorBoundaryOutput for View {
+    #[inline]
+    fn into_boundary_result(self) -> Result<View, String> {
+        Ok(self)
     }
 }
 
-/// Reactive error boundary over a `Result`-returning view closure (works on both SSR and WASM).
+impl<E: fmt::Display> ErrorBoundaryOutput for Result<View, E> {
+    #[inline]
+    fn into_boundary_result(self) -> Result<View, String> {
+        self.map_err(|e| e.to_string())
+    }
+}
+
+/// Error boundary: renders `render()` or, on failure, `fallback(message)`.
+///
+/// `render` may return a [`View`] or a `Result<View, E: Display>`; an `Err`
+/// is shown through `fallback` on every target. On unwinding targets
+/// (native/SSR) a panic inside `render` is caught as well. On `wasm32`, which
+/// is usually built with `panic = "abort"`, return a `Result` instead.
+///
+/// The boundary is reactive: signals read inside `render` re-run it and swap
+/// between content and fallback, like [`dyn_view`].
+pub fn error_boundary<R: ErrorBoundaryOutput>(
+    render: impl Fn() -> R + 'static,
+    fallback: impl Fn(String) -> View + 'static,
+) -> View {
+    dyn_view(move || match run_boundary(&render) {
+        Ok(v) => v,
+        Err(e) => fallback(e),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn run_boundary<R: ErrorBoundaryOutput>(render: &impl Fn() -> R) -> Result<View, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        render().into_boundary_result()
+    })) {
+        Ok(res) => res,
+        Err(payload) => Err(if let Some(s) = payload.downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "unexpected error in error_boundary".to_string()
+        }),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+fn run_boundary<R: ErrorBoundaryOutput>(render: &impl Fn() -> R) -> Result<View, String> {
+    render().into_boundary_result()
+}
+
+/// Reactive error boundary over a `Result`-returning view closure.
+#[deprecated(
+    since = "0.4.0",
+    note = "use `error_boundary`, which accepts `Result`-returning closures and is reactive"
+)]
 pub fn error_boundary_reactive(
     render: impl Fn() -> Result<View, String> + 'static,
     fallback: impl Fn(String) -> View + 'static,
 ) -> View {
-    dyn_view(move || match render() {
-        Ok(v) => v,
-        Err(e) => fallback(e),
-    })
+    error_boundary(render, fallback)
 }
 
 /// `when(cond, || view)` — readability helper for conditional UI.

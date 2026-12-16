@@ -1,6 +1,6 @@
 //! Navigation guards: allow / block / redirect, redirect loops,
 //! per-pattern guards, and commit counting via `Effect` (a rejected
-//! attempt must not re-run effects observing `Router::current`).
+//! attempt must not re-run effects observing `Router::current()`).
 
 use lumivy_core::{signal, Effect, Signal};
 use lumivy_router::{GuardDecision, NavOutcome, Router};
@@ -11,7 +11,7 @@ use std::rc::Rc;
 /// starts at 1 (the initial run). Keep the `Effect` alive.
 fn counting(router: &Router) -> (Signal<usize>, Effect) {
     let runs = signal(0usize);
-    let current = router.current;
+    let current = router.current();
     let counter = runs;
     let effect = Effect::new(move || {
         let _ = current.get();
@@ -93,7 +93,7 @@ fn redirect_commits_final_only_once() {
     let (runs, _effect) = counting(&r);
     let observed: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let slot = observed.clone();
-    let current = r.current;
+    let current = r.current();
     let _observer = Effect::new(move || slot.borrow_mut().push(current.get()));
 
     r.add_guard(|req| {
