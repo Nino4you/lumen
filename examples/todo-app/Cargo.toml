@@ -11,6 +11,10 @@ description = "Todo demo app for the Lumivy framework"
 # (not a workspace member; build with --manifest-path pointing here).
 [workspace]
 
+[package.metadata.lumivy.budget]
+wasm-gzip = 54000
+initial-gzip = 62000
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

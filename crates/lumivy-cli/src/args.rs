@@ -34,6 +34,8 @@ pub(crate) struct BuildOpts {
     pub(crate) out_dir: Option<PathBuf>,
     pub(crate) release: bool,
     pub(crate) no_opt: bool,
+    /// Print code bytes per crate and the largest functions.
+    pub(crate) breakdown: bool,
 }
 
 pub(crate) fn help() -> String {
@@ -46,7 +48,7 @@ pub(crate) fn help() -> String {
   lumivy guide --search <term>             Find recipes mentioning a symbol or phrase
   lumivy doctor [--wasm]                   Check tools and optional browser prerequisites
   lumivy check [PROJECT] [--wasm]          Run native tests, optionally check the WASM lib
-  lumivy build [PROJECT] [OPTIONS]         Build a WASM + wasm-bindgen bundle
+  lumivy build [PROJECT] [OPTIONS]         Build a WASM + wasm-bindgen bundle, report sizes
   lumivy dev [PROJECT] [OPTIONS] [DEV OPTIONS]  Watch and serve on localhost
 
 PROJECT (choose one, default ./Cargo.toml or todo-app at the repository root)
@@ -61,6 +63,7 @@ OPTIONS
   --out-dir <dir>         Bundle directory (default target/dist-<name>)
   --release               Optimize WASM using wasm-release when available
   --no-opt                Skip wasm-opt
+  --breakdown             build: show code bytes per crate and the largest functions
   --json                  One JSON result on stdout, except for dev
   -h, --help              Show help
   -V, --version           Show version
@@ -113,7 +116,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Cmd, String> {
                 .cloned()
                 .collect();
             let build = parse_build_opts(&project)?;
-            if build.release || build.no_opt || build.out_dir.is_some() {
+            if build.release || build.no_opt || build.breakdown || build.out_dir.is_some() {
                 return Err("check accepts --example or --manifest-path, --wasm and --json".into());
             }
             Ok(Cmd::Check { build, wasm })
@@ -211,6 +214,7 @@ fn parse_build_opts(args: &[String]) -> Result<BuildOpts, String> {
         out_dir: None,
         release: false,
         no_opt: false,
+        breakdown: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -238,6 +242,7 @@ fn parse_build_opts(args: &[String]) -> Result<BuildOpts, String> {
             }
             "--release" => opts.release = true,
             "--no-opt" => opts.no_opt = true,
+            "--breakdown" => opts.breakdown = true,
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 1;
@@ -276,6 +281,7 @@ mod tests {
                 out_dir: None,
                 release: true,
                 no_opt: true,
+                breakdown: false,
             })
         );
         assert_eq!(
@@ -287,6 +293,7 @@ mod tests {
                     out_dir: None,
                     release: false,
                     no_opt: false,
+                    breakdown: false,
                 },
                 dev: DevFlags {
                     port: Some(9090),
