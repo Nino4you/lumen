@@ -9,7 +9,7 @@ use crate::codegen::{
     emit_autoref_wrap, emit_mut_ref_ident, emit_node, emit_view_convert_call, push_std_path,
 };
 use crate::cursor::literal_string_exact;
-use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
+use crate::tok::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 
 const WALK_FIRST_CHILD: u8 = 0;
 const WALK_NEXT_SIBLING: u8 = 1;

@@ -61,6 +61,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `view!` front end (parser, template compiler, code generator) runs on its
+  own token model instead of `proc_macro`; the macro converts at its
+  boundary and keeps every span. Groundwork for template hot reload in
+  `lumivy dev`. Generated code is unchanged: release bundles of todo-app and
+  fullstack-app are byte-identical.
+
 - **Breaking:** all public enums are `#[non_exhaustive]`: `View`,
   `AttrValue`, `TextPart`, `TemplateHole`, `Key` (lists), `ResourceState`,
   `Locale`, `GuardDecision`, `NavOutcome` and the a11y enums `Key`,

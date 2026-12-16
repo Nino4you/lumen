@@ -5,10 +5,12 @@
 extern crate proc_macro;
 
 mod ast;
+mod bridge;
 mod codegen;
 mod cursor;
 mod parse;
 mod template;
+mod tok;
 mod validate;
 
 use cursor::Cursor;
@@ -17,6 +19,11 @@ use proc_macro::TokenStream;
 /// Internal proc-macro backing `lumivy_view::view!` and `lumivy::view!`.
 #[proc_macro]
 pub fn __view_impl(input: TokenStream) -> TokenStream {
+    bridge::reset();
+    bridge::to_pm(expand(bridge::to_tok(input)))
+}
+
+fn expand(input: tok::TokenStream) -> tok::TokenStream {
     let mut cursor = Cursor::new(input);
     let krate = match parse::parse_krate_prefix(&mut cursor) {
         Ok(k) => k,

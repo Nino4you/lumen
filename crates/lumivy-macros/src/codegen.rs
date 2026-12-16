@@ -1,5 +1,5 @@
 use crate::ast::{AttrKind, ElementNode, Node};
-use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
+use crate::tok::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 
 fn push_path(out: &mut Vec<TokenTree>, krate: &[TokenTree], item: &str) {
     out.extend(krate.iter().cloned());
