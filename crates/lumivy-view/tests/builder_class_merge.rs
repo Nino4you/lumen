@@ -26,6 +26,7 @@ fn kind(v: &View, name: &str) -> &'static str {
         Some(AttrValue::StaticBool(_)) => "StaticBool",
         Some(AttrValue::Omitted) => "Omitted",
         Some(AttrValue::DynamicOption(_)) => "DynamicOption",
+        Some(_) => "unknown",
         None => panic!("no attr {name}"),
     }
 }

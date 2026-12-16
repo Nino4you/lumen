@@ -14,9 +14,10 @@ use lumivy_core::{signal, Signal};
 use std::collections::HashMap;
 use std::fmt;
 
-/// A shipped language. Closed for v1; adding one is an additive
+/// A shipped language. `#[non_exhaustive]`: adding one is an additive
 /// variant plus its dictionary entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum Locale {
     #[default]
     En,

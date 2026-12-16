@@ -55,17 +55,22 @@ pub mod router {
 }
 
 pub use lumivy_view::{
-    bound_text, dyn_computed, dyn_text, each, error_boundary, html, interpolate, reactive,
-    render_into_buf, render_to_async_writer, render_to_async_writer_with, render_to_string,
-    render_to_writer, static_text, text, try_view, when, AsyncSuspenseView, AsyncWrite, AttrOutput,
-    AttrValue, DynamicText, DynamicView, Element, ElementBuilder, Event, EventSource, Key,
-    KeyedListView, NodeRef, ShowView, StreamOptions, TextPart, View, ViewThunk, STREAM_SWAP_JS,
+    bound_text, dyn_computed, dyn_text, each, html, interpolate, reactive, render_into_buf,
+    render_to_async_writer, render_to_async_writer_with, render_to_string, render_to_writer,
+    static_text, text, try_view, when, AsyncSuspenseView, AsyncWrite, AttrOutput, AttrValue,
+    DynamicText, DynamicView, Element, ElementBuilder, ErrorBoundaryOutput, Event, EventSource,
+    Key, KeyedListView, NodeRef, ShowView, StreamOptions, TextPart, View, ViewThunk,
+    STREAM_SWAP_JS,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use lumivy_view::{
-    current_event, dyn_view, el, error_boundary_reactive, for_each, fragment, keyed_list, portal,
-    show, show_or, suspense, suspense_future, suspense_resource, suspense_stream,
+    current_event, dyn_view, el, error_boundary, for_each, fragment, keyed_list, portal, show,
+    show_or, suspense, suspense_future, suspense_resource, suspense_stream,
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(deprecated)]
+pub use lumivy_view::error_boundary_reactive;
 
 #[doc(hidden)]
 pub use lumivy_view as __view_crate;
@@ -157,12 +162,24 @@ mod wasm_facade {
     }
 
     #[inline]
+    pub fn error_boundary<R: lumivy_view::ErrorBoundaryOutput>(
+        render: impl Fn() -> R + 'static,
+        fallback: impl Fn(String) -> View + 'static,
+    ) -> View {
+        __hooks::enable_dyn_view();
+        lumivy_view::error_boundary(render, fallback)
+    }
+
+    #[inline]
+    #[deprecated(
+        since = "0.4.0",
+        note = "use `error_boundary`, which accepts `Result`-returning closures and is reactive"
+    )]
     pub fn error_boundary_reactive(
         render: impl Fn() -> Result<View, String> + 'static,
         fallback: impl Fn(String) -> View + 'static,
     ) -> View {
-        __hooks::enable_dyn_view();
-        lumivy_view::error_boundary_reactive(render, fallback)
+        error_boundary(render, fallback)
     }
 
     #[inline]
@@ -223,9 +240,12 @@ mod wasm_facade {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[allow(deprecated)]
+pub use wasm_facade::error_boundary_reactive;
+#[cfg(target_arch = "wasm32")]
 pub use wasm_facade::{
-    current_event, dyn_view, el, error_boundary_reactive, for_each, fragment, keyed_list, portal,
-    show, show_or, suspense, suspense_future, suspense_resource, suspense_stream,
+    current_event, dyn_view, el, error_boundary, for_each, fragment, keyed_list, portal, show,
+    show_or, suspense, suspense_future, suspense_resource, suspense_stream,
 };
 
 pub mod form;

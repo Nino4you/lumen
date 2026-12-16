@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Router::current()` returns `CurrentPath`, a read-only `Copy` handle to
+  the current path (`get`, `get_untracked`, `with`, `with_untracked`).
+- `MemoryHistory::back` restores the entry before the last `push`;
+  `MemoryHistory::can_go_back` reports whether one exists.
 - `SsrData` stores any `Transfer` value: `insert_value`, `get_value` and
   `take_value`. `from_json` accepts any JSON value per key, so SSR data,
   streamed suspense and server functions share one codec.
@@ -18,9 +22,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** all public enums are `#[non_exhaustive]`: `View`,
+  `AttrValue`, `TextPart`, `TemplateHole`, `Key` (lists), `ResourceState`,
+  `Locale`, `GuardDecision`, `NavOutcome` and the a11y enums `Key`,
+  `Orientation`, `Activation`, `ComboboxAction`, `MenuAction`,
+  `DialogAction`. A `match` on them outside Lumivy needs a `_` arm. New
+  variants are no longer breaking changes.
+- `error_boundary` is now the single error boundary. `render` may return a
+  `View` or a `Result<View, E: Display>` (new trait `ErrorBoundaryOutput`);
+  an `Err` reaches the fallback on every target, and panics are still caught
+  on native/SSR. The boundary is reactive and re-runs when signals read in
+  `render` change. Breaking for this provisional API: `render` and
+  `fallback` are now `Fn + 'static` instead of `FnOnce`.
 - `SsrData::get`, `take` and the `decode` function of
   `create_hydrated_resource` return the raw JSON text for entries that are
   not JSON strings. String entries and the payload format are unchanged.
+
+### Deprecated
+
+- The public field `Router::current`. Read with `Router::current()`, write
+  with `navigate`; it is removed before 1.0.
+- `error_boundary_reactive`: use `error_boundary` with a closure that
+  returns `Result<View, String>`.
 
 ## [0.3.0] - 2026-12-15
 

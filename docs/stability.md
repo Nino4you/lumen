@@ -36,9 +36,9 @@ change, and what has to happen before 1.0 freezes the API.
 | --- | --- |
 | Stable | `view!` syntax as documented in the [syntax guide](syntax.md), `el`, `ElementBuilder`, `fragment`, `show`, `show_or`, `for_each`, `keyed_list`, `dyn_view`, `portal`, `NodeRef` |
 | Stable | `render_to_string`, `render_to_writer`, `render_app` |
-| Provisional | `suspense`, `suspense_resource`, `error_boundary`, `error_boundary_reactive`, `try_view`: two error-boundary flavors exist and should merge into one before 1.0. |
+| Provisional | `suspense`, `suspense_resource`, `error_boundary`, `ErrorBoundaryOutput`, `try_view`. `error_boundary_reactive` is deprecated and is removed before 1.0. |
 | Provisional | `suspense_future`, `suspense_stream`, `render_to_async_writer(_with)`, `StreamOptions`, `AsyncWrite`, `STREAM_SWAP_JS` |
-| Internal | `View` variants. Match on them only in renderers; `View` becomes `#[non_exhaustive]` before 1.0. |
+| Internal | `View` variants. Match on them only in renderers; `View` is `#[non_exhaustive]`. |
 
 ### `lumivy-web` (DOM and hydration)
 
@@ -54,7 +54,8 @@ change, and what has to happen before 1.0 freezes the API.
 | --- | --- |
 | Stable | `Router` (`new`, `with_path`, `navigate`, `navigate_browser`, `try_navigate`, `resolve`, guards), `link`, `nav_link`, `router_view`, `Params`, `TypedParams`, `parse_query`, `percent_decode` |
 | Provisional | `Routes`, `Outlet`, `routes_view` — new in 0.3 |
-| Provisional | `Router::current` is a public field; it becomes a read-only accessor. `MemoryHistory::back` does nothing yet. |
+| Provisional | `Router::current()` and `CurrentPath` (read-only accessor), `MemoryHistory::back` / `can_go_back` — new in 0.4 |
+| Deprecated | The public field `Router::current`; use `Router::current()` to read and `navigate` to write. It is removed before 1.0. |
 
 ### `lumivy` (facade)
 
@@ -72,12 +73,13 @@ not.
 
 ## Before 1.0
 
-1. Mark `View` and the other public enums `#[non_exhaustive]`.
-2. Replace `Router::current` with an accessor; implement or remove
-   `MemoryHistory::back`.
-3. Merge the error-boundary flavors into one `error_boundary`.
-4. Done: `SsrData` entries and `create_hydrated_transfer_resource` use
-   `Transfer`, so one codec covers SSR data, streaming and server functions.
+1. Done for 0.4: `View` and the other public enums are `#[non_exhaustive]`.
+2. Done for 0.4: `Router::current()` replaces the field (now deprecated),
+   `MemoryHistory::back` restores the previous entry.
+3. Done for 0.4: `error_boundary` covers panics and `Result`s and is
+   reactive; `error_boundary_reactive` is deprecated and removed before 1.0.
+4. Done for 0.4: `SsrData` entries and `create_hydrated_transfer_resource`
+   use `Transfer`, so one codec covers SSR data, streaming and server functions.
 5. Settle the async API after real use: `suspense_stream` keys,
    `spawn_local`, server function errors.
 6. Decide whether the lazy `mount` / `hydrate` variants stay public.

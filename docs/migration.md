@@ -4,15 +4,80 @@ Each section lists what you have to change when you upgrade. Releases not
 listed need no changes. See [API stability](stability.md) for what may still
 change before 1.0, and the [changelog](../CHANGELOG.md) for everything new.
 
-## After 0.3 (unreleased)
+## 0.3 to 0.4
 
-No changes needed. `SsrData` keeps its payload format, and `insert`,
+The old `Router::current` field only warns. Exhaustive `match`es on
+public enums need a `_` arm.
+
+### `Router::current` is a method
+
+The public field `Router::current` is deprecated. Read the path through
+the accessor and change it only by navigating:
+
+```rust,ignore
+// before
+let cur = router.current;
+let _ = cur.get();
+router.current.set("/a".into());
+
+// after
+let cur = router.current();
+let _ = cur.get();
+router.navigate("/a");
+```
+
+Writing the field skipped guards; `navigate` runs them.
+
+### `MemoryHistory::back`
+
+`back` now returns to the entry before the last `push` (it did nothing
+before). `can_go_back` tells whether there is one.
+
+### One `error_boundary`
+
+`error_boundary` and `error_boundary_reactive` are merged into
+`error_boundary`. Its `render` closure returns a `View` or a
+`Result<View, E>` with `E: Display`, and the boundary re-runs when signals
+read in `render` change.
+
+- `error_boundary_reactive(render, fallback)` still compiles with a
+  deprecation warning. Rename the call to `error_boundary`; the closures
+  stay the same.
+- `error_boundary(render, fallback)` now takes `Fn + 'static` closures
+  instead of `FnOnce`. A closure that moved a value out of its capture has
+  to clone it, or build the value inside the closure.
+- An `Err(...)` literal needs a known error type, e.g.
+  `|| -> Result<View, String> { ... }`; any `E: Display` works.
+
+### Public enums are `#[non_exhaustive]`
+
+`View`, `AttrValue`, `TextPart`, `TemplateHole`, `Key`, `ResourceState`,
+`Locale`, `GuardDecision`, `NavOutcome` and the a11y enums (`Key`,
+`Orientation`, `Activation`, `ComboboxAction`, `MenuAction`,
+`DialogAction`) can gain variants in a minor release. A `match` on them
+needs a `_` arm:
+
+```rust,ignore
+match res.state() {
+    ResourceState::Loading => fallback(),
+    ResourceState::Ready(v) => content(v),
+    ResourceState::Error(e) => on_error(e),
+    _ => fallback(),
+}
+```
+
+`matches!`, `==` and building variants work as before.
+
+### `SsrData` values use `Transfer`
+
+Nothing to change: the payload format stays the same, and `insert`,
 `get`, `take` and `create_hydrated_resource` work as before for string
 entries. To drop hand-written decoders, store values with
 `ssr.insert_value(key, &value)` and read them with
 `create_hydrated_transfer_resource(key, source, fetcher)`. For a non-string
 entry, `get` and the `decode` function of `create_hydrated_resource` receive
 the raw JSON text.
+
 
 ## 0.2 to 0.3
 

@@ -4,8 +4,8 @@
 use lumivy::i18n::{I18n, Locale};
 use lumivy::router::{nav_link, router_view, GuardDecision, Router};
 use lumivy::{
-    create_hydrated_transfer_resource, error_boundary_reactive, for_each, portal, provide_context,
-    show, show_or, signal, suspense_resource, use_context, view, NodeRef, Resource, ResourceSetter,
+    create_hydrated_transfer_resource, error_boundary, for_each, portal, provide_context, show,
+    show_or, signal, suspense_resource, use_context, view, NodeRef, Resource, ResourceSetter,
     Scope, Signal, View,
 };
 use std::cell::Cell;
@@ -111,8 +111,8 @@ fn NavBar(router: Router) -> View {
                     type="button"
                     on:click={move || {
                         let next = match i18n_lang.current_locale() {
-                            Locale::De => Locale::En,
                             Locale::En => Locale::De,
+                            _ => Locale::En,
                         };
                         i18n_lang.set_locale(next);
                     }}
@@ -217,10 +217,10 @@ fn notes_page() -> View {
                     />
                     <button type="submit" class="primary">"Speichern"</button>
                 </form>
-                {error_boundary_reactive(
+                {error_boundary(
                     move || {
                         if draft.with(|d| d.contains("panic!")) {
-                            Err("Ungültige Eingabe abgefangen".to_string())
+                            Err("Ungültige Eingabe abgefangen")
                         } else {
                             Ok(View::Empty)
                         }
