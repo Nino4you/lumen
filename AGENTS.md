@@ -18,7 +18,7 @@ cargo run -q -p lumivy-cli -- check --example demo --wasm --json
 | Bereich | Einstieg | Schneller Test |
 | --- | --- | --- |
 | Signale und Lebensdauer | `crates/lumivy-core` | `cargo test -p lumivy-core` |
-| Syntax und Fehlermeldungen | `crates/lumivy-macros` | `cargo test -p lumivy-view --test macro_diagnostics` |
+| Syntax und Fehlermeldungen | `crates/lumivy-template` (Makro-Hülle: `crates/lumivy-macros`) | `cargo test -p lumivy-template -p lumivy-view --test macro_diagnostics` |
 | View-Baum und SSR | `crates/lumivy-view` | `cargo test -p lumivy-view` |
 | DOM und Hydration | `crates/lumivy-web` | `cargo test -p lumivy-web` |
 | Routen und Übersetzungen | `crates/lumivy-router`, `crates/lumivy-i18n` | `cargo test -p lumivy-router -p lumivy-i18n` |

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/lumivy-core",
+    "crates/lumivy-template",
     "crates/lumivy-macros",
     "crates/lumivy-view",
     "crates/lumivy-router",

@@ -18,7 +18,10 @@ proc-macro = true
 [features]
 # Lumivy Lens: every element records the line of its tag. Enabled through
 # `lumivy-view/lens`; do not enable it on its own.
-lens = []
+lens = ["lumivy-template/lens"]
+
+[dependencies]
+lumivy-template = { path = "../lumivy-template", version = "0.3.0" }
 
 [lints]
 workspace = true
