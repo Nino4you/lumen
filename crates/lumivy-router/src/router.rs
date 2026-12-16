@@ -21,6 +21,12 @@ use std::rc::Rc;
 pub struct Router {
     routes: Rc<Vec<Route>>,
     trie: Rc<RouteTrie>,
+    path_sig: Signal<String>,
+    /// Same signal as [`Router::current`]. Writing it bypasses guards.
+    #[deprecated(
+        since = "0.4.0",
+        note = "use `Router::current()` for reads and `navigate` for writes"
+    )]
     pub current: Signal<String>,
     guards: Rc<RefCell<Guards>>,
     navigating: Rc<Cell<bool>>,
@@ -37,10 +43,13 @@ impl Router {
         // Most specific first; stable sort keeps registration order on ties.
         routes.sort_by(|a, b| specificity_cmp(b, a));
         let trie = Rc::new(RouteTrie::build(&routes));
+        let path_sig = signal(initial.to_string());
+        #[allow(deprecated)]
         Self {
             routes: Rc::new(routes),
             trie,
-            current: signal(initial.to_string()),
+            path_sig,
+            current: path_sig,
             guards: Rc::new(RefCell::new(Guards::default())),
             navigating: Rc::new(Cell::new(false)),
         }
@@ -154,10 +163,23 @@ impl Router {
         }
     }
 
-    /// Resolve `self.current` without cloning the path string first.
+    /// Read-only handle to the current path. Reads through it subscribe
+    /// like [`Signal::get`]; navigation is the only way to change it.
+    #[inline]
+    pub fn current(&self) -> CurrentPath {
+        CurrentPath(self.path_sig)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(crate) fn set_path(&self, path: String) {
+        self.path_sig.set(path);
+    }
+
+    /// Resolve the current path without cloning the path string first.
     /// Subscribes if called inside an `Effect` or `Computed`.
     pub fn resolve_current(&self) -> Option<(String, Params)> {
-        self.current.with(|p| self.resolve(p))
+        self.path_sig.with(|p| self.resolve(p))
     }
 
     /// Register a global guard: runs for every hop of every attempt, in
@@ -189,7 +211,7 @@ impl Router {
         }
         self.navigating.set(true);
         let _reset = NavReset(&self.navigating);
-        let from = self.current.get_untracked();
+        let from = self.path_sig.get_untracked();
         let mut chain: Vec<String> = vec![to.to_string()];
         let mut target = to.to_string();
         loop {
@@ -243,7 +265,7 @@ impl Router {
     pub fn try_navigate(&self, to: &str) -> NavOutcome {
         match self.plan_navigate(to) {
             NavOutcome::Allowed(final_path) => {
-                self.current.set(final_path.clone());
+                self.path_sig.set(final_path.clone());
                 NavOutcome::Allowed(final_path)
             }
             other => other,
@@ -281,7 +303,7 @@ impl Router {
     }
 
     pub fn path(&self) -> String {
-        self.current.get()
+        self.path_sig.get()
     }
 }
 
@@ -299,13 +321,13 @@ pub fn link(router: &Router, to: &str, label: impl Into<View>) -> View {
 }
 
 /// Like [`link`], toggling `active_class` (and `aria-current="page"`) reactively
-/// whenever `router.current` matches `to`.
+/// whenever `router.current()` matches `to`.
 pub fn nav_link(router: &Router, to: &str, active_class: &str, label: impl Into<View>) -> View {
     let r = router.clone();
     let dest = to.to_string();
     let dest_match = dest.clone();
     let dest_aria = dest.clone();
-    let cur = router.current;
+    let cur = router.path_sig;
     let is_active = lumivy_core::computed(move || {
         if cur.with(|p| p == &dest_aria) {
             "page".to_string()
@@ -324,7 +346,7 @@ pub fn nav_link(router: &Router, to: &str, active_class: &str, label: impl Into<
 }
 
 /// Reactive route outlet: re-evaluates `render(router.resolve_current())` and
-/// disposes the previous route's child [`Scope`] whenever `router.current` changes.
+/// disposes the previous route's child [`Scope`] whenever `router.current()` changes.
 pub fn router_view(
     router: &Router,
     render: impl Fn(Option<(String, Params)>) -> View + 'static,
@@ -333,24 +355,75 @@ pub fn router_view(
     dyn_view(move || render(r.resolve_current()))
 }
 
+/// Read-only view of [`Router`]'s current path. `Copy`, same cost as a
+/// [`Signal`] handle; it exposes reads only.
+#[derive(Clone, Copy)]
+pub struct CurrentPath(Signal<String>);
+
+impl CurrentPath {
+    /// Tracked clone of the path.
+    #[inline]
+    pub fn get(&self) -> String {
+        self.0.get()
+    }
+
+    /// Untracked clone of the path (event handlers).
+    #[inline]
+    pub fn get_untracked(&self) -> String {
+        self.0.get_untracked()
+    }
+
+    /// Tracked borrowed read, no clone.
+    #[inline]
+    pub fn with<R>(&self, f: impl FnOnce(&str) -> R) -> R {
+        self.0.with(|p| f(p))
+    }
+
+    /// Untracked borrowed read, no clone.
+    #[inline]
+    pub fn with_untracked<R>(&self, f: impl FnOnce(&str) -> R) -> R {
+        self.0.with_untracked(|p| f(p))
+    }
+}
+
 /// In-memory history: perfect for tests, SSR, and embeddable apps.
+/// `push` records the previous entry, `back` restores it.
 #[derive(Clone, Copy)]
 pub struct MemoryHistory {
     pub current: Signal<String>,
+    stack: Signal<Vec<String>>,
 }
 
 impl MemoryHistory {
     pub fn new(initial: &str) -> Self {
         Self {
             current: signal(initial.to_string()),
+            stack: signal(Vec::new()),
         }
     }
+
+    /// Make `path` current and keep the previous entry for [`MemoryHistory::back`].
     pub fn push(&self, path: &str) {
+        let prev = self.current.get_untracked();
+        self.stack.update(|s| s.push(prev));
         self.current.set(path.to_string());
     }
+
+    /// Return to the previous entry. No-op at the first entry.
     pub fn back(&self) {
-        // Real back stacks live in the browser; memory history keeps
-        // only the current entry in this scaffold.
+        if self.stack.with_untracked(|s| s.is_empty()) {
+            return;
+        }
+        let mut prev = None;
+        self.stack.update(|s| prev = s.pop());
+        if let Some(p) = prev {
+            self.current.set(p);
+        }
+    }
+
+    /// Whether [`MemoryHistory::back`] would change the current entry.
+    pub fn can_go_back(&self) -> bool {
+        self.stack.with(|s| !s.is_empty())
     }
 }
 

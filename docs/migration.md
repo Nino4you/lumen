@@ -4,6 +4,50 @@ Each section lists what you have to change when you upgrade. Releases not
 listed need no changes. See [API stability](stability.md) for what may still
 change before 1.0, and the [changelog](../CHANGELOG.md) for everything new.
 
+## 0.3 to 0.4
+
+Nothing breaks; the old field only warns.
+
+### `Router::current` is a method
+
+The public field `Router::current` is deprecated. Read the path through
+the accessor and change it only by navigating:
+
+```rust,ignore
+// before
+let cur = router.current;
+let _ = cur.get();
+router.current.set("/a".into());
+
+// after
+let cur = router.current();
+let _ = cur.get();
+router.navigate("/a");
+```
+
+Writing the field skipped guards; `navigate` runs them.
+
+### `MemoryHistory::back`
+
+`back` now returns to the entry before the last `push` (it did nothing
+before). `can_go_back` tells whether there is one.
+
+### One `error_boundary`
+
+`error_boundary` and `error_boundary_reactive` are merged into
+`error_boundary`. Its `render` closure returns a `View` or a
+`Result<View, E>` with `E: Display`, and the boundary re-runs when signals
+read in `render` change.
+
+- `error_boundary_reactive(render, fallback)` still compiles with a
+  deprecation warning. Rename the call to `error_boundary`; the closures
+  stay the same.
+- `error_boundary(render, fallback)` now takes `Fn + 'static` closures
+  instead of `FnOnce`. A closure that moved a value out of its capture has
+  to clone it, or build the value inside the closure.
+- An `Err(...)` literal needs a known error type, e.g.
+  `|| -> Result<View, String> { ... }`; any `E: Display` works.
+
 ## 0.2 to 0.3
 
 Most apps only bump the version. Check these points if you stream SSR or
@@ -55,24 +99,6 @@ The data type implements `Transfer`; for your own structs add
 
 `suspense_stream`, `spawn_local`, `fetch_text`, `server_fn!`, `form`,
 `hot_signal`, nested `Routes`/`Outlet`/`routes_view`, `Transfer`.
-
-## 0.3 to 0.4
-
-### One `error_boundary`
-
-`error_boundary` and `error_boundary_reactive` are merged into
-`error_boundary`. Its `render` closure returns a `View` or a
-`Result<View, E>` with `E: Display`, and the boundary re-runs when signals
-read in `render` change.
-
-- `error_boundary_reactive(render, fallback)` still compiles with a
-  deprecation warning. Rename the call to `error_boundary`; the closures
-  stay the same.
-- `error_boundary(render, fallback)` now takes `Fn + 'static` closures
-  instead of `FnOnce`. A closure that moved a value out of its capture has
-  to clone it, or build the value inside the closure.
-- An `Err(...)` literal needs a known error type, e.g.
-  `|| -> Result<View, String> { ... }`; any `E: Display` works.
 
 ## 0.1 to 0.2
 

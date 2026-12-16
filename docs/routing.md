@@ -12,7 +12,9 @@
 
 ## Reactive `Router` & Navigation Guards
 
-`Router` (`Clone`) holds `routes: Rc<Vec<Route>>`, `current: Signal<String>`, and shared guard state:
+`Router` (`Clone`) holds `routes: Rc<Vec<Route>>`, the current path, and shared guard state:
+
+- `current()` returns a read-only `CurrentPath` (`get`, `get_untracked`, `with`, `with_untracked`); reads inside an `Effect` subscribe. The public `current` field is deprecated.
 
 - `Router::new(&[...])` / `Router::with_path(&[...], "/initial")`
 - `resolve(path)` / `resolve_current()`

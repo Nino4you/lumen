@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Router::current()` returns `CurrentPath`, a read-only `Copy` handle to
+  the current path (`get`, `get_untracked`, `with`, `with_untracked`).
+- `MemoryHistory::back` restores the entry before the last `push`;
+  `MemoryHistory::can_go_back` reports whether one exists.
+
 ### Changed
 
 - `error_boundary` is now the single error boundary. `render` may return a
@@ -18,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+- The public field `Router::current`. Read with `Router::current()`, write
+  with `navigate`; it is removed before 1.0.
 - `error_boundary_reactive`: use `error_boundary` with a closure that
   returns `Result<View, String>`.
 
