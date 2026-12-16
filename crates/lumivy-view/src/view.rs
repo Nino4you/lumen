@@ -29,7 +29,11 @@ pub struct Element {
 }
 
 /// The whole view tree.
+///
+/// `#[non_exhaustive]`: new variants can arrive in a minor release. Only
+/// renderers should match on it, with a `_` arm.
 #[allow(clippy::large_enum_variant)]
+#[non_exhaustive]
 pub enum View {
     Element(Element),
     /// Fixed text.
@@ -167,4 +171,36 @@ pub fn static_text(s: &'static str) -> View {
 
 pub fn fragment(children: impl IntoIterator<Item = View>) -> View {
     View::Fragment(children.into_iter().collect())
+}
+
+#[cfg(test)]
+mod variant_guard {
+    use super::View;
+
+    // Renderers outside this crate need a `_` arm and lose the exhaustiveness
+    // check. This match fails to compile when a variant is added: then update
+    // lumivy-web (`hydrate.rs`, `web/mod.rs`, `web/template.rs`,
+    // `tests/mock_dom.rs`).
+    fn every_variant_is_handled(v: &View) -> &'static str {
+        match v {
+            View::Element(_) => "Element",
+            View::Text(_) => "Text",
+            View::StaticText(_) => "StaticText",
+            View::Dynamic(_) => "Dynamic",
+            View::DynamicText(_) => "DynamicText",
+            View::DynamicView(_) => "DynamicView",
+            View::Show(_) => "Show",
+            View::KeyedList(_) => "KeyedList",
+            View::Portal { .. } => "Portal",
+            View::Fragment(_) => "Fragment",
+            View::Template(_) => "Template",
+            View::AsyncSuspense(_) => "AsyncSuspense",
+            View::Empty => "Empty",
+        }
+    }
+
+    #[test]
+    fn guard_compiles() {
+        assert_eq!(every_variant_is_handled(&View::Empty), "Empty");
+    }
 }

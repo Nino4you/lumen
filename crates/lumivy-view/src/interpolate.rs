@@ -10,6 +10,7 @@ use lumivy_core::Signal;
 /// One piece of interpolated text: fixed, or bound to a signal.
 /// Mirrors [`AttrValue`](crate::AttrValue) (`Static`/`Bound`).
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum TextPart {
     Static(String),
     Bound(Signal<String>),

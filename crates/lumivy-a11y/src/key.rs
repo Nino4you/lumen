@@ -1,6 +1,7 @@
 //! Keyboard input shared by the headless primitives.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Key {
     Tab,
     Enter,

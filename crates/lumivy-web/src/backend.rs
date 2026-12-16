@@ -19,6 +19,12 @@ fn hash_key(k: &Key) -> u64 {
             }
             h
         }
+        _ => {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            k.hash(&mut h);
+            h.finish()
+        }
     }
 }
 

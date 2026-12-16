@@ -488,6 +488,11 @@ fn mount_into(view: &View, backend: &WebDom, parent_id: u32, scope: Scope) {
         View::Element(e) => {
             mount_element_impl(e, backend, parent_id, scope);
         }
+        other => {
+            for n in build_web(other, backend, scope) {
+                bridge::append_id(parent_id, n.id());
+            }
+        }
     }
 }
 
@@ -597,5 +602,6 @@ fn build_web(view: &View, backend: &WebDom, scope: Scope) -> Vec<ArenaRef> {
         View::Template(tpl) => static_tpl::build_detached(tpl, backend, scope),
         View::AsyncSuspense(s) => build_async(s, backend, scope),
         View::Element(e) => vec![build_web_element(e, backend, scope)],
+        _ => vec![],
     }
 }

@@ -228,6 +228,7 @@ pub(super) fn wire_rich_bindings_impl(
             | AttrValue::StaticStr(_)
             | AttrValue::StaticBool(_)
             | AttrValue::Omitted => {}
+            _ => {}
         }
     }
 

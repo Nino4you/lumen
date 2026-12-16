@@ -4,6 +4,7 @@ use crate::{dispose_comp_key, signal, spawn_computation_key, untrack, CompKey, S
 
 /// State of an async or deferred [`Resource`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ResourceState<T, E = String> {
     Loading,
     Ready(T),

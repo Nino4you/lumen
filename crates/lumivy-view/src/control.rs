@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 /// Stable identity key for [`for_each`] and [`keyed_list`].
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Key {
     U64(u64),
     Str(String),
@@ -382,6 +383,7 @@ pub fn suspense_resource<T: Clone + 'static, E: Clone + 'static>(
         ResourceState::Loading => fallback(),
         ResourceState::Error(e) => on_error(e),
         ResourceState::Ready(v) => content(v),
+        _ => fallback(),
     })
 }
 

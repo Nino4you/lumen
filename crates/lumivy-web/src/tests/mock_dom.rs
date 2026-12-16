@@ -285,6 +285,7 @@ impl MockDom {
                         Self::set_mock_attr(&mut st.borrow_mut(), id, &name, f());
                     });
                 }
+                _ => unreachable!("mock DOM: unhandled AttrValue variant"),
             }
         }
         for (cls, cond) in &e.dyn_classes {
@@ -794,6 +795,7 @@ impl DomBackend for MockDom {
                 }
                 vec![node]
             }
+            _ => unreachable!("mock DOM: unhandled View variant"),
         }
     }
 }

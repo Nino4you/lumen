@@ -111,8 +111,8 @@ fn NavBar(router: Router) -> View {
                     type="button"
                     on:click={move || {
                         let next = match i18n_lang.current_locale() {
-                            Locale::De => Locale::En,
                             Locale::En => Locale::De,
+                            _ => Locale::En,
                         };
                         i18n_lang.set_locale(next);
                     }}

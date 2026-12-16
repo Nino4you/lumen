@@ -35,6 +35,7 @@ pub mod walk_op {
 }
 
 /// One dynamic binding inside a compile-time [`TemplateView`].
+#[non_exhaustive]
 pub enum TemplateHole {
     /// Child expression slot (text, reactive text, element, fragment, show, keyed list, etc.).
     Slot(Box<View>),

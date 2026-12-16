@@ -4,6 +4,27 @@ Each section lists what you have to change when you upgrade. Releases not
 listed need no changes. See [API stability](stability.md) for what may still
 change before 1.0, and the [changelog](../CHANGELOG.md) for everything new.
 
+## Unreleased
+
+### Public enums are `#[non_exhaustive]`
+
+`View`, `AttrValue`, `TextPart`, `TemplateHole`, `Key`, `ResourceState`,
+`Locale`, `GuardDecision`, `NavOutcome` and the a11y enums (`Key`,
+`Orientation`, `Activation`, `ComboboxAction`, `MenuAction`,
+`DialogAction`) can gain variants in a minor release. A `match` on them
+needs a `_` arm:
+
+```rust,ignore
+match res.state() {
+    ResourceState::Loading => fallback(),
+    ResourceState::Ready(v) => content(v),
+    ResourceState::Error(e) => on_error(e),
+    _ => fallback(),
+}
+```
+
+`matches!`, `==` and building variants work as before.
+
 ## 0.2 to 0.3
 
 Most apps only bump the version. Check these points if you stream SSR or

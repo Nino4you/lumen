@@ -38,7 +38,7 @@ change, and what has to happen before 1.0 freezes the API.
 | Stable | `render_to_string`, `render_to_writer`, `render_app` |
 | Provisional | `suspense`, `suspense_resource`, `error_boundary`, `error_boundary_reactive`, `try_view`: two error-boundary flavors exist and should merge into one before 1.0. |
 | Provisional | `suspense_future`, `suspense_stream`, `render_to_async_writer(_with)`, `StreamOptions`, `AsyncWrite`, `STREAM_SWAP_JS` |
-| Internal | `View` variants. Match on them only in renderers; `View` becomes `#[non_exhaustive]` before 1.0. |
+| Internal | `View` variants. Match on them only in renderers; `View` is `#[non_exhaustive]`. |
 
 ### `lumivy-web` (DOM and hydration)
 
@@ -72,7 +72,8 @@ not.
 
 ## Before 1.0
 
-1. Mark `View` and the other public enums `#[non_exhaustive]`.
+1. ~~Mark `View` and the other public enums `#[non_exhaustive]`.~~ Done
+   (unreleased).
 2. Replace `Router::current` with an accessor; implement or remove
    `MemoryHistory::back`.
 3. Merge the error-boundary flavors into one `error_boundary`.

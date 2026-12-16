@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** all public enums are `#[non_exhaustive]`: `View`,
+  `AttrValue`, `TextPart`, `TemplateHole`, `Key` (lists), `ResourceState`,
+  `Locale`, `GuardDecision`, `NavOutcome` and the a11y enums `Key`,
+  `Orientation`, `Activation`, `ComboboxAction`, `MenuAction`,
+  `DialogAction`. A `match` on them outside Lumivy needs a `_` arm. New
+  variants are no longer breaking changes.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added
