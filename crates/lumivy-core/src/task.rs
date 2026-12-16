@@ -216,7 +216,8 @@ pub fn run_until_stalled() -> usize {
             if batch.is_empty() {
                 break;
             }
-            for (idx, gen) in batch {
+            for pos in 0..batch.len() {
+                let (idx, gen) = batch[pos];
                 let taken = {
                     let mut slots = ex.slots.borrow_mut();
                     match slots.get_mut(idx as usize) {
@@ -248,6 +249,11 @@ pub fn run_until_stalled() -> usize {
                         drop(slots);
                         ex.free.borrow_mut().push(idx);
                         drop(fut);
+                        if let Ok(mut ids) = ex.queue.ids.lock() {
+                            let later = std::mem::take(&mut *ids);
+                            ids.extend(batch[pos + 1..].iter().copied());
+                            ids.extend(later);
+                        }
                         std::panic::resume_unwind(payload);
                     }
                 };

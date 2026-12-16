@@ -45,3 +45,22 @@ fn nested_panic_does_not_cancel_the_outer_task() {
     handle.abort();
     run_until_stalled();
 }
+
+#[test]
+fn panic_preserves_later_ready_tasks() {
+    let completed = Rc::new(Cell::new(false));
+    let guard = OnDrop(completed.clone());
+    let first = spawn_local(async {
+        panic!("first task panic");
+    });
+    let second = spawn_local(async move {
+        let _guard = guard;
+    });
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_until_stalled));
+    assert!(caught.is_err());
+    assert!(!completed.get(), "later ready task must survive the panic");
+    run_until_stalled();
+    assert!(completed.get());
+    assert!(!first.is_pending());
+    assert!(!second.is_pending());
+}

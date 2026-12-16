@@ -257,6 +257,7 @@ def lens(page, dist):
 
 def lazy_fullstack(page, dist):
     """Split fullstack build: lazy report route preloads on visibility and hover."""
+    dist = Path(dist)
     with fullstack(dist) as url:
         with page.expect_request(lambda r: r.url.endswith("/chunks/report.wasm")) as request:
             page.goto(url)
@@ -378,6 +379,23 @@ def lazy_fullstack(page, dist):
                         }
                         throw new Error("timeout waiting for chunk failure");
                     };
+                    const originalFetch = window.fetch;
+                    let rejectFetch;
+                    window.fetch = () => new Promise((_, reject) => {
+                        rejectFetch = () => reject(new Error("cancelled"));
+                    });
+                    const pending = m.ls_load("cancel", "z", ex, table);
+                    m.ls_drop(pending);
+                    rejectFetch();
+                    await new Promise((resolve) => setTimeout(resolve, 0));
+                    if (m.ls_state(pending) !== 0) {
+                        throw new Error("cancelled failed slot was not reclaimed");
+                    }
+                    window.fetch = originalFetch;
+                    const probe = m.ls_load("probe", "q", ex, table);
+                    if (probe !== pending) throw new Error("reclaimed cancelled slot not reused");
+                    await waitFailed(probe);
+                    m.ls_drop(probe);
                     const first = m.ls_load("missing", "x", ex, table);
                     const second = m.ls_load("missing", "x", ex, table);
                     if (first !== second) throw new Error("same key should share state id");

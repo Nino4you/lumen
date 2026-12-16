@@ -32,6 +32,13 @@ function alloc_state() {
     REF[id] = 0;
     return id;
 }
+function reclaim(id) {
+    if (REF[id] === 0 && STATE[id] === -1) {
+        STATE[id] = 0;
+        ERROR[id] = '';
+        FREE.push(id);
+    }
+}
 function instantiate(chunk, exports, table) {
     let p = CHUNKS.get(chunk);
     if (!p) {
@@ -72,6 +79,7 @@ export function ls_load(chunk, entry, exports, table) {
             STATE[id] = -1;
             ERROR[id] = 'chunk `' + chunk + '`: ' + e;
             LOADS.delete(key);
+            reclaim(id);
         }
     };
     const ready = READY.get(chunk);
@@ -89,11 +97,7 @@ export function ls_load(chunk, entry, exports, table) {
 export function ls_drop(id) {
     if (!(REF[id] > 0)) return;
     REF[id]--;
-    if (REF[id] === 0 && STATE[id] === -1) {
-        STATE[id] = 0;
-        ERROR[id] = '';
-        FREE.push(id);
-    }
+    reclaim(id);
 }
 export function ls_state(id) { return STATE[id]; }
 export function ls_error(id) { return ERROR[id] || ''; }
