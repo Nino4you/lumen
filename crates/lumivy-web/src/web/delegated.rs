@@ -197,6 +197,8 @@ fn ensure_click_installed() {
     CLICK_INSTALLED.with(|c| c.set(true));
     install_dispatcher();
     bridge::ensure_click_listener();
+    #[cfg(feature = "split")]
+    super::split::watch_preload();
 }
 
 fn alloc_slot(

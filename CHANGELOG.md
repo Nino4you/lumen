@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Lazy routes: `Routes::lazy_route(path, chunk, page, fallback)` renders a
+  page future through `lazy_view(future, fallback)`, showing the fallback
+  only while pending. `link` and `nav_link` mark lazy destinations with
+  `data-lumivy-preload="<chunk>"`; split builds preload the chunk on hover,
+  focus or when the link enters the viewport (`preload_chunk` also starts
+  it manually), and a failed speculative load is retried on the next
+  trigger. `Router::lazy_chunk(path)` returns the chunk name for a path.
+  The fullstack example has a lazy `/report` route with split-bundle
+  measurement and browser tests for preload, navigation and direct SSR
+  hydration.
+
 - `lumivy build --split` moves `#[lazy]` bodies and the code only they use
   into `chunks/<name>.wasm` and writes `chunks.json`. A dependency-free
   splitter in the CLI works on cargo's output (linked with

@@ -4,8 +4,8 @@ A Lumivy app ships as one WebAssembly module. Every component, route and
 helper is in it, also those the first page never shows. Code splitting moves
 code that is not needed at start into chunks that load on demand.
 
-Status (December 2026): measuring, `#[lazy]` and `lumivy build --split`
-are on main. Lazy routes follow.
+Status (December 2026): measuring, `#[lazy]`, `lumivy build --split` and
+lazy routes are on main.
 
 ## Measure first
 
@@ -44,8 +44,48 @@ async fn show_chart() -> View {
 - Lazy functions are plain free functions: no generics, `self`, `where`
   clauses or `async`; parameters are `name: Type`.
 
-Await a lazy function where the UI can wait, such as in `spawn_local`, a
-`suspense_future` or a route that loads its page.
+Await a lazy function where the UI can wait, such as in `spawn_local` or
+a `suspense_future`.
+
+## Lazy routes
+
+A route can load its page from a chunk and show a fallback while it loads:
+
+```rust
+use lumivy::router::{link, routes_view, Routes};
+use lumivy::{lazy, render_to_string, view, View};
+
+#[lazy(report)]
+fn report_page() -> View {
+    view! { <h1>"Bericht"</h1> }
+}
+
+let routes = Routes::new().lazy_route(
+    "/report",
+    "report",
+    |_| report_page(),
+    || view! { <p>"Lade Bericht..."</p> },
+);
+let router = routes.router_at("/report");
+let page = routes_view(&router, &routes);
+assert_eq!(render_to_string(&page), "<h1>Bericht</h1>");
+assert!(render_to_string(&link(&router, "/report", "Bericht"))
+    .contains(r#"data-lumivy-preload="report""#));
+```
+
+`lazy_view(future, fallback)` renders directly when the future is ready on
+its first poll (non-split builds and loaded chunks), otherwise it shows the
+`fallback` until the future resolves. `Routes::lazy_route` uses it for the
+page loader. Links built with `link` or `nav_link` to a lazy route carry
+`data-lumivy-preload="<chunk>"`; a split build fetches the chunk on hover,
+focus or when the link enters the viewport, so the click usually finds the
+chunk ready. `preload_chunk("<chunk>")` starts the fetch manually. A failed
+speculative load is discarded and retried on the next trigger.
+
+The fullstack example has a lazy `/report` route and is built with
+`--split` in the browser test. The engine waits for its chunk before
+hydrating a direct `/report` load, so server HTML and client view match. In
+an app with SSR, do the same before hydrating a lazy route directly.
 
 ## Split builds
 
@@ -66,7 +106,13 @@ one. Serve the folder as it is: the loader fetches chunks relative to the
 app's JS.
 
 `examples/lazy-report` is a small app with a `#[lazy]` report; the browser
-smoke test checks that its chunk loads once, on the first click.
+smoke test checks that its chunk loads once, on the first click. The
+fullstack example adds a lazy `/report` route: in the release `--no-opt`
+build `chunks/report.wasm` is 3,108 bytes raw (1,686 bytes gzip), and the
+initial load is 164,936 bytes gzip within the updated budget. The smoke
+test checks preload on visibility and hover, retry after a failed preload,
+the loaded route and direct SSR hydration including trailing slashes and
+percent-encoded paths.
 
 ### How it works
 
@@ -106,7 +152,7 @@ smoke test checks that its chunk loads once, on the first click.
 3. `lumivy build --release --split` with the chunk loader and
    `chunks.json` (done).
 4. Lazy routes with preload on hover or when a link becomes visible, and a
-   measurement on the fullstack example.
+   measurement on the fullstack example (done).
 5. Move address-taken functions and data that only a chunk uses.
 
 Islands and resumability use the same loader: an island's code loads when

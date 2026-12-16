@@ -12,7 +12,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 static NEXT_BOUNDARY_ID: AtomicUsize = AtomicUsize::new(1);
 
@@ -114,6 +114,26 @@ where
     F: Future<Output = View> + 'static,
 {
     View::AsyncSuspense(AsyncSuspenseView::new(future, Rc::new(fallback)))
+}
+
+/// Render a future that becomes ready before it suspends, without a
+/// suspense boundary or fallback cost. Used by lazy routes: loaded chunks
+/// and non-split builds resolve on the first poll.
+pub fn lazy_view<F>(future: F, fallback: impl Fn() -> View + 'static) -> View
+where
+    F: Future<Output = View> + 'static,
+{
+    fn raw() -> RawWaker {
+        RawWaker::new(std::ptr::null(), &VTABLE)
+    }
+    static VTABLE: RawWakerVTable = RawWakerVTable::new(|_| raw(), |_| {}, |_| {}, |_| {});
+    // SAFETY: the vtable functions do nothing and never read the data pointer.
+    let waker = unsafe { Waker::from_raw(raw()) };
+    let mut future = Box::pin(future);
+    match future.as_mut().poll(&mut Context::from_waker(&waker)) {
+        Poll::Ready(view) => view,
+        Poll::Pending => suspense_future(future, fallback),
+    }
 }
 
 /// Keep marker and selector safe: ASCII letters, digits, `_`, `-`, `.`, `:`.

@@ -30,6 +30,7 @@ pub struct Router {
     pub current: Signal<String>,
     guards: Rc<RefCell<Guards>>,
     navigating: Rc<Cell<bool>>,
+    lazy_chunks: Rc<Vec<(String, String)>>,
 }
 
 impl Router {
@@ -52,7 +53,28 @@ impl Router {
             current: path_sig,
             guards: Rc::new(RefCell::new(Guards::default())),
             navigating: Rc::new(Cell::new(false)),
+            lazy_chunks: Rc::new(Vec::new()),
         }
+    }
+
+    pub(crate) fn set_lazy_chunks(&mut self, chunks: Vec<(String, String)>) {
+        self.lazy_chunks = Rc::new(chunks);
+    }
+
+    /// Chunk name of the lazy route matching `path`, if any.
+    pub fn lazy_chunk(&self, path: &str) -> Option<&str> {
+        if self.lazy_chunks.is_empty() {
+            return None;
+        }
+        let pattern = self.match_pattern(path)?;
+        self.lazy_chunks
+            .iter()
+            .find(|(p, _)| p == pattern)
+            .map(|(_, chunk)| chunk.as_str())
+    }
+
+    fn preload_for(&self, path: &str) -> Option<String> {
+        self.lazy_chunk(path).map(str::to_owned)
     }
 
     pub fn resolve(&self, path: &str) -> Option<(String, Params)> {
@@ -312,10 +334,11 @@ impl Router {
 pub fn link(router: &Router, to: &str, label: impl Into<View>) -> View {
     let r = router.clone();
     let dest = to.to_string();
-    el("a")
-        .attr("href", to)
-        .attr("data-lumivy-link", "")
-        .on_click(move || r.navigate_browser(&dest))
+    let mut a = el("a").attr("href", to).attr("data-lumivy-link", "");
+    if let Some(chunk) = router.preload_for(to) {
+        a = a.attr("data-lumivy-preload", chunk);
+    }
+    a.on_click(move || r.navigate_browser(&dest))
         .child(label.into())
         .build()
 }
@@ -335,10 +358,11 @@ pub fn nav_link(router: &Router, to: &str, active_class: &str, label: impl Into<
             String::new()
         }
     });
-    el("a")
-        .attr("href", to)
-        .attr("data-lumivy-link", "")
-        .attr("aria-current", is_active)
+    let mut a = el("a").attr("href", to).attr("data-lumivy-link", "");
+    if let Some(chunk) = router.preload_for(to) {
+        a = a.attr("data-lumivy-preload", chunk);
+    }
+    a.attr("aria-current", is_active)
         .class_toggle(active_class, move || cur.with(|p| p == &dest_match))
         .on_click(move || r.navigate_browser(&dest))
         .child(label.into())

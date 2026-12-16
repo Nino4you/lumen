@@ -10,7 +10,10 @@ use crate::hydrate::hydrate_view;
 use lumivy_core::Scope;
 use lumivy_view::{AsyncSuspenseView, ViewThunk};
 use std::cell::RefCell;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::task::{Context, Poll};
 
 struct Region<N> {
     scope: Option<Scope>,
@@ -43,20 +46,36 @@ fn clean_on_dispose<B: DomBackend>(backend: &B, region: &Shared<B::Node>, owner:
     owner.on_cleanup(move || take_region(&backend, &region));
 }
 
+struct ScopedFuture {
+    scope: Scope,
+    fut: Pin<Box<dyn Future<Output = ViewThunk>>>,
+}
+
+impl Future for ScopedFuture {
+    type Output = ViewThunk;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.as_mut().get_mut();
+        let fut = &mut this.fut;
+        this.scope.run(|| fut.as_mut().poll(cx))
+    }
+}
+
 fn replace<B: DomBackend>(
     backend: &B,
     region: &Shared<B::Node>,
     anchor: &B::Node,
     owner: Scope,
+    sc: Scope,
     svg: bool,
     build: ViewThunk,
 ) {
     if owner.is_disposed() || !backend.has_parent(anchor) {
+        sc.dispose();
         return;
     }
     let _ns = NsGuard::enter(backend, svg);
     take_region(backend, region);
-    let sc = owner.child();
     let view = sc.run(build);
     let nodes = sc.run(|| backend.build_view(&view, sc));
     for n in &nodes {
@@ -70,19 +89,18 @@ fn replace<B: DomBackend>(
 
 fn spawn_resolve<B: DomBackend>(
     backend: &B,
-    s: &AsyncSuspenseView,
+    fut: Pin<Box<dyn Future<Output = ViewThunk>>>,
     region: Shared<B::Node>,
     anchor: B::Node,
     owner: Scope,
+    svg: bool,
 ) {
-    let Some(fut) = s.__take_future() else {
-        return;
-    };
+    let sc = owner.child();
+    let fut = ScopedFuture { scope: sc, fut };
     let b = backend.clone();
-    let svg = backend.svg_ns();
     let task = backend.spawn(Box::pin(async move {
         let thunk = fut.await;
-        replace(&b, &region, &anchor, owner, svg, thunk);
+        replace(&b, &region, &anchor, owner, sc, svg, thunk);
     }));
     owner.on_cleanup(move || task.abort());
 }
@@ -99,7 +117,16 @@ pub(crate) fn mount_async<B: DomBackend>(
     let anchor = backend.create_text("");
     let region = new_region(Some(fb), nodes.clone());
     clean_on_dispose(backend, &region, scope);
-    spawn_resolve(backend, s, region, anchor.clone(), scope);
+    if let Some(fut) = s.__take_future() {
+        spawn_resolve(
+            backend,
+            fut,
+            region,
+            anchor.clone(),
+            scope,
+            backend.svg_ns(),
+        );
+    }
     nodes.push(anchor);
     nodes
 }
@@ -189,7 +216,16 @@ pub(crate) fn hydrate_async<B: DomBackend>(
         backend.insert_before_in_parent(parent, &anchor, cursor.as_ref());
         let region = new_region(Some(fb), nodes.clone());
         clean_on_dispose(backend, &region, scope);
-        spawn_resolve(backend, s, region, anchor.clone(), scope);
+        if let Some(fut) = s.__take_future() {
+            spawn_resolve(
+                backend,
+                fut,
+                region,
+                anchor.clone(),
+                scope,
+                backend.svg_ns(),
+            );
+        }
         nodes.push(anchor);
         return nodes;
     };
@@ -212,7 +248,16 @@ pub(crate) fn hydrate_async<B: DomBackend>(
         backend.remove_node(&end);
         let region = new_region(Some(fb), nodes.clone());
         clean_on_dispose(backend, &region, scope);
-        spawn_resolve(backend, s, region, anchor.clone(), scope);
+        if let Some(fut) = s.__take_future() {
+            spawn_resolve(
+                backend,
+                fut,
+                region,
+                anchor.clone(),
+                scope,
+                backend.svg_ns(),
+            );
+        }
         let mut out = nodes;
         out.push(anchor);
         return out;
@@ -285,12 +330,7 @@ pub(crate) fn hydrate_async<B: DomBackend>(
                     let mut cur = b.next_sibling(&st);
                     clear_until(&b, &mut cur, &en);
                     if let Some(fut) = future {
-                        let b2 = b.clone();
-                        let task = b.spawn(Box::pin(async move {
-                            let thunk = fut.await;
-                            replace(&b2, &reg, &en, scope, svg, thunk);
-                        }));
-                        scope.on_cleanup(move || task.abort());
+                        spawn_resolve(&b, fut, reg.clone(), en.clone(), scope, svg);
                     }
                 }
             }

@@ -255,6 +255,173 @@ def lens(page, dist):
     print("ok: lens overlay counts and highlights updates")
 
 
+def lazy_fullstack(page, dist):
+    """Split fullstack build: lazy report route preloads on visibility and hover."""
+    dist = Path(dist)
+    with fullstack(dist) as url:
+        with page.expect_request(lambda r: r.url.endswith("/chunks/report.wasm")) as request:
+            page.goto(url)
+        assert request.value.url.endswith("/chunks/report.wasm")
+        page.wait_for_function("document.body.innerText.includes('DOM gemounted')")
+        page.locator('a[href="/report"]').click()
+        expect(page.locator("#report-summary")).to_contain_text("Primzahlen bis 20000: 2262")
+
+        # Direct load waits for the route chunk before hydrating and keeps SSR DOM.
+        def record_report(name):
+            def record(route):
+                page.evaluate(f"window.{name} = document.querySelector('#report-summary')")
+                route.continue_()
+            return record
+
+        def check_direct(path, name):
+            page.route("**/*.wasm", record_report(name), times=1)
+            page.goto(url + path, wait_until="networkidle")
+            expect(page.locator("#report-summary")).to_contain_text("Letzte 19997")
+            page.get_by_role("button", name="DE").click()
+            expect(page.get_by_role("button", name="EN")).to_be_visible()
+            assert page.evaluate(
+                f"window.{name} && window.{name} === document.querySelector('#report-summary')"
+            )
+
+        check_direct("/report", "reportRoot")
+        # Trailing slashes and percent-encoded segments match the same route.
+        check_direct("/report///", "reportSlashRoot")
+        check_direct("/%72eport", "reportEncodedRoot")
+
+        # With no IntersectionObserver only hover preloads the chunk.
+        hover = page.context.browser.new_page()
+        hover_errors = []
+        hover.on("pageerror", lambda error: hover_errors.append(str(error)))
+        hover.add_init_script("Object.defineProperty(window, 'IntersectionObserver', {value: undefined});")
+        try:
+            hover.goto(url)
+            hover.wait_for_function("document.body.innerText.includes('DOM gemounted')")
+            with hover.expect_request(lambda r: r.url.endswith("/chunks/report.wasm"), timeout=5000):
+                hover.evaluate("document.querySelector('a[href=\"/report\"]').dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
+            assert not hover_errors, hover_errors
+        finally:
+            hover.close()
+
+        # A failed speculative preload must not poison later navigation.
+        retry = page.context.browser.new_page()
+        retry_errors = []
+        attempts = []
+        failures = []
+
+        def fail_first(route):
+            attempts.append(route.request.url)
+            if len(attempts) == 1:
+                route.abort()
+            else:
+                route.continue_()
+
+        retry.on("pageerror", lambda error: retry_errors.append(str(error)))
+        retry.on(
+            "requestfailed",
+            lambda request: failures.append(request.url)
+            if request.url.endswith("/chunks/report.wasm")
+            else None,
+        )
+        retry.route("**/chunks/report.wasm", fail_first)
+        try:
+            retry.goto(url)
+            retry.wait_for_function("document.body.innerText.includes('DOM gemounted')")
+            for _ in range(100):
+                if failures:
+                    break
+                retry.wait_for_timeout(50)
+            assert failures, "visible link should preload and fail once"
+            retry.evaluate("new Promise((resolve) => setTimeout(resolve, 0))")
+            retry.locator('a[href="/report"]').click()
+            expect(retry.locator("#report-summary")).to_contain_text("Primzahlen bis 20000: 2262")
+            assert len(attempts) >= 2, attempts
+            assert not retry_errors, retry_errors
+        finally:
+            retry.close()
+
+        # A failed load names its chunk asynchronously and leaves the app usable.
+        broken = page.context.browser.new_page()
+        broken_errors = []
+        broken.on("pageerror", lambda error: broken_errors.append(str(error)))
+        broken.route("**/chunks/report.wasm", lambda route: route.abort())
+        try:
+            broken.goto(url)
+            broken.wait_for_function("document.body.innerText.includes('DOM gemounted')")
+            broken.locator('a[href="/report"]').click()
+            for _ in range(100):
+                if broken_errors:
+                    break
+                broken.wait_for_timeout(50)
+            assert any("chunk `report`" in error for error in broken_errors), broken_errors
+            broken.locator('a[href="/"]').click()
+            broken.get_by_role("button", name="+1", exact=True).click()
+            expect(broken.get_by_text("Klicks: 1", exact=True)).to_be_visible()
+        finally:
+            broken.close()
+
+        # A failed state slot stays reserved until its last waiter is dropped.
+        loader = page.context.browser.new_page()
+        try:
+            snippet = next(
+                path for path in (dist / "snippets").rglob("*.js")
+                if "export function ls_load" in path.read_text(encoding="utf-8")
+            )
+            loader.goto(url + "/chunks.json")
+            ids = loader.evaluate(
+                """async (src) => {
+                    const m = await import(src);
+                    const ex = { __lumivy_chunk_ready() {} };
+                    const table = { grow() { return 7; } };
+                    const waitFailed = async (id) => {
+                        for (let i = 0; i < 500; i++) {
+                            if (m.ls_state(id) === -1) return;
+                            await new Promise((resolve) => setTimeout(resolve, 10));
+                        }
+                        throw new Error("timeout waiting for chunk failure");
+                    };
+                    const originalFetch = window.fetch;
+                    let rejectFetch;
+                    window.fetch = () => new Promise((_, reject) => {
+                        rejectFetch = () => reject(new Error("cancelled"));
+                    });
+                    const pending = m.ls_load("cancel", "z", ex, table);
+                    m.ls_drop(pending);
+                    rejectFetch();
+                    await new Promise((resolve) => setTimeout(resolve, 0));
+                    if (m.ls_state(pending) !== 0) {
+                        throw new Error("cancelled failed slot was not reclaimed");
+                    }
+                    window.fetch = originalFetch;
+                    const probe = m.ls_load("probe", "q", ex, table);
+                    if (probe !== pending) throw new Error("reclaimed cancelled slot not reused");
+                    await waitFailed(probe);
+                    m.ls_drop(probe);
+                    const first = m.ls_load("missing", "x", ex, table);
+                    const second = m.ls_load("missing", "x", ex, table);
+                    if (first !== second) throw new Error("same key should share state id");
+                    await waitFailed(first);
+                    m.ls_drop(first);
+                    if (m.ls_state(first) !== -1) throw new Error("failed slot freed with waiter left");
+                    const other = m.ls_load("other", "y", ex, table);
+                    if (other === first) throw new Error("failed slot reused with waiter left");
+                    m.ls_drop(second);
+                    const again = m.ls_load("missing", "x", ex, table);
+                    if (again !== first || m.ls_state(again) !== 0) {
+                        throw new Error("expected released slot reuse");
+                    }
+                    await waitFailed(again);
+                    m.ls_drop(again);
+                    m.ls_drop(other);
+                    return [first, other, again];
+                }""",
+                url + "/" + snippet.relative_to(dist).as_posix(),
+            )
+            assert ids[0] == ids[2] and ids[0] != ids[1], ids
+        finally:
+            loader.close()
+    print("ok: lazy route chunk preloads on visibility and hover, retries, SSR hydrates after chunk load")
+
+
 def hydrate(page, dist):
     with fullstack(dist) as url:
         # Hold the WASM request until the server-rendered node is recorded.
@@ -396,9 +563,10 @@ def main():
         try:
             starter(page, binary, Path(tmp))
             todo(page, cli(binary, "build", "--example", "todo-app")["out_dir"])
-            fullstack_dist = cli(binary, "build", "--example", "fullstack-app")["out_dir"]
+            fullstack_dist = cli(binary, "build", "--example", "fullstack-app", "--split")["out_dir"]
             hydrate(page, fullstack_dist)
             islands(page, fullstack_dist)
+            lazy_fullstack(page, fullstack_dist)
             lazy_split(page, binary)
             website(page, Path(tmp))
             lens_dir = Path(tmp) / "lens"

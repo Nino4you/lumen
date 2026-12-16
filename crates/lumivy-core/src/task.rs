@@ -7,7 +7,7 @@
 //! Wakers may be called from any thread; the tasks still run on the thread
 //! that spawned them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -83,6 +83,44 @@ thread_local! {
             scheduled: AtomicBool::new(false),
         }),
     };
+    static CURRENT_TASK: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
+    static ABORT_CURRENT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Abort the task currently being polled once its poll returns. Used when a
+/// task has failed and only needs to unwind before the error is reported.
+#[doc(hidden)]
+pub fn abort_current() {
+    if CURRENT_TASK.with(Cell::get).is_some() {
+        ABORT_CURRENT.with(|c| c.set(true));
+    }
+}
+
+struct TaskStateGuard {
+    prev_task: Option<(u32, u32)>,
+    prev_abort: bool,
+}
+
+impl TaskStateGuard {
+    fn enter(task: (u32, u32)) -> Self {
+        let prev_task = CURRENT_TASK.with(|c| c.replace(Some(task)));
+        let prev_abort = ABORT_CURRENT.with(|c| c.replace(false));
+        Self {
+            prev_task,
+            prev_abort,
+        }
+    }
+
+    fn abort_requested(&self) -> bool {
+        ABORT_CURRENT.with(Cell::get)
+    }
+}
+
+impl Drop for TaskStateGuard {
+    fn drop(&mut self) {
+        CURRENT_TASK.with(|c| c.set(self.prev_task));
+        ABORT_CURRENT.with(|c| c.set(self.prev_abort));
+    }
 }
 
 /// Handle to a spawned task. Dropping it does not cancel the task.
@@ -178,7 +216,8 @@ pub fn run_until_stalled() -> usize {
             if batch.is_empty() {
                 break;
             }
-            for (idx, gen) in batch {
+            for pos in 0..batch.len() {
+                let (idx, gen) = batch[pos];
                 let taken = {
                     let mut slots = ex.slots.borrow_mut();
                     match slots.get_mut(idx as usize) {
@@ -195,14 +234,40 @@ pub fn run_until_stalled() -> usize {
                     continue;
                 };
                 polls += 1;
-                let done = fut
-                    .as_mut()
-                    .poll(&mut Context::from_waker(&waker))
-                    .is_ready();
+                let guard = TaskStateGuard::enter((idx, gen));
+                let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    fut.as_mut().poll(&mut Context::from_waker(&waker))
+                }));
+                let done = match polled {
+                    Ok(poll) => poll.is_ready(),
+                    Err(payload) => {
+                        drop(guard);
+                        let mut slots = ex.slots.borrow_mut();
+                        if let Some(slot) = slots.get_mut(idx as usize) {
+                            *slot = Slot::Free(gen.wrapping_add(1));
+                        }
+                        drop(slots);
+                        ex.free.borrow_mut().push(idx);
+                        drop(fut);
+                        let mut restored = false;
+                        if let Ok(mut ids) = ex.queue.ids.lock() {
+                            let later = std::mem::take(&mut *ids);
+                            ids.extend(batch[pos + 1..].iter().copied());
+                            ids.extend(later);
+                            restored = !ids.is_empty();
+                        }
+                        if restored {
+                            schedule(&ex.queue);
+                        }
+                        std::panic::resume_unwind(payload);
+                    }
+                };
+                let abort = guard.abort_requested();
+                drop(guard);
                 let mut slots = ex.slots.borrow_mut();
                 let slot = &mut slots[idx as usize];
                 let aborted = matches!(slot, Slot::Aborted(_));
-                if done || aborted {
+                if done || aborted || abort {
                     *slot = Slot::Free(gen.wrapping_add(1));
                     drop(slots);
                     ex.free.borrow_mut().push(idx);

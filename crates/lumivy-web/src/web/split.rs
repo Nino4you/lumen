@@ -15,11 +15,29 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = "
 const CHUNKS = new Map();
+const READY = new Map();
+const LOADS = new Map();
 const STATE = [];
 const ERROR = [];
+const REF = [];
+const FREE = [];
 const BASE = new URL('../../', import.meta.url);
 function imports(exports, table) {
     return { main: Object.assign({ __lumivy_table: table }, exports) };
+}
+function alloc_state() {
+    const id = FREE.length ? FREE.pop() : STATE.length;
+    STATE[id] = 0;
+    ERROR[id] = '';
+    REF[id] = 0;
+    return id;
+}
+function reclaim(id) {
+    if (REF[id] === 0 && STATE[id] === -1) {
+        STATE[id] = 0;
+        ERROR[id] = '';
+        FREE.push(id);
+    }
 }
 function instantiate(chunk, exports, table) {
     let p = CHUNKS.get(chunk);
@@ -29,19 +47,30 @@ function instantiate(chunk, exports, table) {
             return r;
         });
         const imp = imports(exports, table);
-        p = (WebAssembly.instantiateStreaming
+        const promise = (WebAssembly.instantiateStreaming
             ? WebAssembly.instantiateStreaming(res, imp)
             : res.then((r) => r.arrayBuffer()).then((b) => WebAssembly.instantiate(b, imp))
-        ).then((r) => r.instance.exports, (e) => ({ error: String(e) }));
+        ).then((r) => r.instance.exports, (e) => {
+            if (CHUNKS.get(chunk) === promise) CHUNKS.delete(chunk);
+            return { error: String(e) };
+        });
+        p = promise;
         CHUNKS.set(chunk, p);
+        p.then((ex) => { if (!ex.error) READY.set(chunk, ex); });
     }
     return p;
 }
 export function ls_load(chunk, entry, exports, table) {
-    const id = STATE.length;
-    STATE.push(0);
-    const own = exports[entry];
-    (own ? Promise.resolve({ [entry]: own }) : instantiate(chunk, exports, table)).then((ex) => {
+    const key = chunk + '\\0' + entry;
+    const known = LOADS.get(key);
+    if (known !== undefined) {
+        REF[known]++;
+        return known;
+    }
+    const id = alloc_state();
+    REF[id] = 1;
+    LOADS.set(key, id);
+    const settle = (ex) => {
         const f = ex[entry];
         try {
             if (!f) throw new Error(ex.error || 'no export ' + entry);
@@ -49,20 +78,93 @@ export function ls_load(chunk, entry, exports, table) {
         } catch (e) {
             STATE[id] = -1;
             ERROR[id] = 'chunk `' + chunk + '`: ' + e;
+            LOADS.delete(key);
+            reclaim(id);
         }
+    };
+    const ready = READY.get(chunk);
+    if (ready && ready[entry]) {
+        settle(ready);
+        return id;
+    }
+    const own = exports[entry];
+    (own ? Promise.resolve({ [entry]: own }) : instantiate(chunk, exports, table)).then((ex) => {
+        settle(ex);
         exports.__lumivy_chunk_ready();
     });
     return id;
 }
+export function ls_drop(id) {
+    if (!(REF[id] > 0)) return;
+    REF[id]--;
+    reclaim(id);
+}
 export function ls_state(id) { return STATE[id]; }
 export function ls_error(id) { return ERROR[id] || ''; }
 export function ls_preload(chunk, exports, table) { instantiate(chunk, exports, table); }
+let WATCHING = false;
+export function ls_watch_preload(exports, table) {
+    if (WATCHING) return;
+    WATCHING = true;
+    const seen = new WeakSet();
+    const preload = (el) => {
+        if (!el || el.isConnected === false) return;
+        const chunk = el.getAttribute && el.getAttribute('data-lumivy-preload');
+        if (!chunk) return;
+        if (io) io.unobserve(el);
+        ls_preload(chunk, exports, table);
+    };
+    const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
+        for (const e of entries) if (e.isIntersecting) preload(e.target);
+    }) : null;
+    const watch = (el) => {
+        if (seen.has(el)) return;
+        seen.add(el);
+        if (io) io.observe(el);
+    };
+    const scan = (root) => {
+        if (!root || root.nodeType !== 1) return;
+        if (root.matches && root.matches('[data-lumivy-preload]')) watch(root);
+        if (root.querySelectorAll) for (const el of root.querySelectorAll('[data-lumivy-preload]')) watch(el);
+    };
+    const unwatch = (root) => {
+        if (!root || root.nodeType !== 1) return;
+        const drop = (el) => {
+            seen.delete(el);
+            if (io) io.unobserve(el);
+        };
+        if (root.matches && root.matches('[data-lumivy-preload]')) drop(root);
+        if (root.querySelectorAll) for (const el of root.querySelectorAll('[data-lumivy-preload]')) drop(el);
+    };
+    const onHover = (ev) => {
+        const t = ev.target;
+        const el = t && t.closest ? t.closest('[data-lumivy-preload]') : null;
+        if (el) preload(el);
+    };
+    document.addEventListener('mouseover', onHover, { passive: true });
+    document.addEventListener('focusin', onHover, true);
+    scan(document.documentElement);
+    if (typeof MutationObserver === 'function') {
+        new MutationObserver((mutations) => {
+            for (const m of mutations) {
+                for (const n of m.removedNodes) unwatch(n);
+                for (const n of m.addedNodes) scan(n);
+            }
+        }).observe(document.documentElement, { childList: true, subtree: true });
+    }
+}
+export function ls_throw_later(msg) {
+    queueMicrotask(() => { throw new Error(msg); });
+}
 ")]
 extern "C" {
     fn ls_load(chunk: &str, entry: &str, exports: JsValue, table: JsValue) -> u32;
     fn ls_state(id: u32) -> i32;
+    fn ls_drop(id: u32);
     fn ls_error(id: u32) -> String;
     fn ls_preload(chunk: &str, exports: JsValue, table: JsValue);
+    fn ls_watch_preload(exports: JsValue, table: JsValue);
+    fn ls_throw_later(msg: &str);
 }
 
 lumivy_core::__local_storage! {
@@ -93,11 +195,16 @@ pub fn load_entry(chunk: &str, entry: &str) -> impl Future<Output = Result<u32, 
 }
 
 /// [`load_entry`] for `#[lazy]`: a failed load throws a JS error naming the
-/// chunk, since the lazy function has no error in its signature.
+/// chunk, since the lazy function has no error in its signature. The throw
+/// runs after the poll returns so scope guards on the stack still restore.
 pub async fn load_or_throw(chunk: &'static str, entry: &'static str) -> u32 {
     match load_entry(chunk, entry).await {
         Ok(index) => index,
-        Err(e) => wasm_bindgen::throw_str(&e),
+        Err(e) => {
+            ls_throw_later(&e);
+            lumivy_core::task::abort_current();
+            std::future::pending().await
+        }
     }
 }
 
@@ -109,6 +216,12 @@ pub fn preload_chunk(chunk: &str) {
         wasm_bindgen::exports(),
         wasm_bindgen::function_table(),
     );
+}
+
+/// Watch `data-lumivy-preload` links in the document: load their chunk on
+/// hover/focus or when the link enters the viewport.
+pub fn watch_preload() {
+    ls_watch_preload(wasm_bindgen::exports(), wasm_bindgen::function_table());
 }
 
 struct EntryLoad {
@@ -127,5 +240,11 @@ impl Future for EntryLoad {
             -1 => Poll::Ready(Err(ls_error(self.id))),
             index => Poll::Ready(Ok(index as u32)),
         }
+    }
+}
+
+impl Drop for EntryLoad {
+    fn drop(&mut self) {
+        ls_drop(self.id);
     }
 }

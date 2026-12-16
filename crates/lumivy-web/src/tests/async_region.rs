@@ -211,6 +211,44 @@ fn unkeyed_boundary_drops_streamed_html_and_markers() {
 }
 
 #[test]
+fn pending_lazy_view_keeps_context_when_it_resolves() {
+    use lumivy_core::{provide_context, use_context};
+    use lumivy_view::lazy_view;
+
+    #[derive(Clone)]
+    struct Tag(&'static str);
+
+    let (dom, root) = MockDom::new();
+    let open = Rc::new(Cell::new(false));
+    let (gate, waker) = Gate::new(&open, &Rc::new(Cell::new(0)));
+    let scope = Scope::new();
+    let v = scope.run(|| {
+        provide_context(Tag("ctx"));
+        lazy_view(
+            async move {
+                gate.await;
+                let tag = use_context::<Tag>().expect("context stays active");
+                view! { <p>{tag.0}</p> }
+            },
+            || view! { <p>"Laden"</p> },
+        )
+    });
+    let nodes = scope.run(|| dom.build_view(&v, scope));
+    dom.append_to_root(&root, nodes);
+    assert_eq!(dom.render_native(&root), "<p>Laden</p>");
+    run_until_stalled();
+    open.set(true);
+    waker
+        .borrow_mut()
+        .take()
+        .expect("poll registered waker")
+        .wake();
+    run_until_stalled();
+    assert_eq!(dom.render_native(&root), "<p>ctx</p>");
+    scope.dispose();
+}
+
+#[test]
 fn disposing_the_owner_cancels_loading() {
     let (dom, root) = MockDom::new();
     let polls = Rc::new(Cell::new(0));

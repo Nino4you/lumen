@@ -31,6 +31,8 @@ use crate::router::Router;
 use crate::Params;
 use lumivy_core::{untrack, Computed};
 use lumivy_view::{dyn_view, View};
+use std::collections::BTreeSet;
+use std::future::Future;
 use std::rc::Rc;
 
 type LeafFn = Rc<dyn Fn(Params) -> View>;
@@ -38,6 +40,7 @@ type LayoutFn = Rc<dyn Fn(Outlet) -> View>;
 
 enum Entry {
     Leaf(LeafFn),
+    Lazy { chunk: String, render: LeafFn },
     Layout(LayoutFn, Routes),
 }
 
@@ -58,6 +61,36 @@ impl Routes {
     pub fn route(mut self, path: &str, page: impl Fn(Params) -> View + 'static) -> Self {
         self.entries
             .push((path.to_string(), Rc::new(Entry::Leaf(Rc::new(page)))));
+        self
+    }
+
+    /// A page loaded from the `chunk` named in `lumivy build --split`.
+    /// Renders directly when the future is ready on its first poll, otherwise
+    /// shows `fallback` until it resolves. Links to the route carry
+    /// `data-lumivy-preload="<chunk>"` and load the chunk on hover or when
+    /// visible.
+    pub fn lazy_route<F>(
+        mut self,
+        path: &str,
+        chunk: &str,
+        page: impl Fn(Params) -> F + 'static,
+        fallback: impl Fn() -> View + 'static,
+    ) -> Self
+    where
+        F: Future<Output = View> + 'static,
+    {
+        let fallback = Rc::new(fallback);
+        let render: LeafFn = Rc::new(move |params| {
+            let fallback = fallback.clone();
+            lumivy_view::lazy_view(page(params), move || fallback())
+        });
+        self.entries.push((
+            path.to_string(),
+            Rc::new(Entry::Lazy {
+                chunk: chunk.to_string(),
+                render,
+            }),
+        ));
         self
     }
 
@@ -94,7 +127,9 @@ impl Routes {
     pub fn router(&self) -> Router {
         let p = self.patterns();
         let refs: Vec<&str> = p.iter().map(String::as_str).collect();
-        Router::new(&refs)
+        let mut router = Router::new(&refs);
+        router.set_lazy_chunks(self.lazy_chunks());
+        router
     }
 
     /// A [`Router`] over [`patterns`](Self::patterns) starting at `path`
@@ -102,7 +137,33 @@ impl Routes {
     pub fn router_at(&self, path: &str) -> Router {
         let p = self.patterns();
         let refs: Vec<&str> = p.iter().map(String::as_str).collect();
-        Router::with_path(&refs, path)
+        let mut router = Router::with_path(&refs, path);
+        router.set_lazy_chunks(self.lazy_chunks());
+        router
+    }
+
+    /// Whether any route loads a lazy chunk.
+    pub fn has_lazy(&self) -> bool {
+        self.entries.iter().any(|(_, entry)| match &**entry {
+            Entry::Lazy { .. } => true,
+            Entry::Layout(_, children) => children.has_lazy(),
+            Entry::Leaf(_) => false,
+        })
+    }
+
+    fn lazy_chunks(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        self.flatten("", &mut Vec::new(), &mut |pattern, chain| {
+            if seen.contains(&pattern) {
+                return;
+            }
+            if let Some(Entry::Lazy { chunk, .. }) = chain.last().map(|e| &**e) {
+                out.push((pattern.clone(), chunk.clone()));
+            }
+            seen.insert(pattern);
+        });
+        out
     }
 
     fn flatten(
@@ -115,7 +176,7 @@ impl Routes {
             let full = join(base, path);
             chain.push(entry.clone());
             match &**entry {
-                Entry::Leaf(_) => out(full, chain.clone()),
+                Entry::Leaf(_) | Entry::Lazy { .. } => out(full, chain.clone()),
                 Entry::Layout(_, children) => children.flatten(&full, chain, out),
             }
             chain.pop();
@@ -192,7 +253,7 @@ fn level(table: Rc<Table>, active: Active, depth: usize) -> View {
             let chain = &t.pages[page].1;
             match chain.get(depth).map(|e| &**e) {
                 None => LevelKey::None,
-                Some(Entry::Leaf(_)) => LevelKey::Page(page, params),
+                Some(Entry::Leaf(_) | Entry::Lazy { .. }) => LevelKey::Page(page, params),
                 Some(Entry::Layout(..)) => {
                     LevelKey::Layout(Rc::as_ptr(&chain[depth]) as *const () as usize)
                 }
@@ -205,7 +266,7 @@ fn level(table: Rc<Table>, active: Active, depth: usize) -> View {
             LevelKey::None if depth == 0 => table.fallback.as_ref().map_or(View::Empty, |f| f()),
             LevelKey::None => View::Empty,
             LevelKey::Page(page, params) => match table.pages[page].1.get(depth).map(|e| &**e) {
-                Some(Entry::Leaf(render)) => render(params),
+                Some(Entry::Leaf(render) | Entry::Lazy { render, .. }) => render(params),
                 _ => View::Empty,
             },
             LevelKey::Layout(_) => {

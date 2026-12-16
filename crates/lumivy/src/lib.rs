@@ -50,6 +50,9 @@ pub mod router {
 
     pub fn routes_view(router: &Router, routes: &Routes) -> lumivy_view::View {
         lumivy_web::__hooks::enable_dyn_view();
+        if routes.has_lazy() {
+            lumivy_web::__hooks::enable_async();
+        }
         lumivy_router::routes_view(router, routes)
     }
 }
@@ -330,8 +333,10 @@ pub use wasm_facade::{
 
 pub mod form;
 mod hot;
+mod lazy;
 pub mod server;
 pub use hot::hot_signal;
+pub use lazy::{lazy_view, preload_chunk};
 #[cfg(not(target_arch = "wasm32"))]
 pub mod testing;
 
