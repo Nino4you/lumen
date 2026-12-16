@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the current path (`get`, `get_untracked`, `with`, `with_untracked`).
 - `MemoryHistory::back` restores the entry before the last `push`;
   `MemoryHistory::can_go_back` reports whether one exists.
+- `SsrData` stores any `Transfer` value: `insert_value`, `get_value` and
+  `take_value`. `from_json` accepts any JSON value per key, so SSR data,
+  streamed suspense and server functions share one codec.
+- `create_hydrated_transfer_resource(key, source, fetcher)`: a hydrated
+  resource that decodes its SSR value with `Transfer`, no `decode` function
+  needed.
 
 ### Changed
 
@@ -28,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on native/SSR. The boundary is reactive and re-runs when signals read in
   `render` change. Breaking for this provisional API: `render` and
   `fallback` are now `Fn + 'static` instead of `FnOnce`.
+- `SsrData::get`, `take` and the `decode` function of
+  `create_hydrated_resource` return the raw JSON text for entries that are
+  not JSON strings. String entries and the payload format are unchanged.
 
 ### Deprecated
 

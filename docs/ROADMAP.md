@@ -37,5 +37,5 @@
 
 ## Next (toward 1.0)
 
-- Work through [Before 1.0](stability.md#before-10): `#[non_exhaustive]` public enums, a `Router::current` accessor, one error boundary, `SsrData` on `Transfer`, and the remaining provisional APIs.
+- Work through [Before 1.0](stability.md#before-10): `#[non_exhaustive]` public enums, a `Router::current` accessor, one error boundary, and the remaining provisional APIs.
 - Collect feedback on the 0.3 async APIs (`suspense_stream`, server functions, forms) in real apps before promoting them to stable.

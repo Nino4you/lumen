@@ -4,7 +4,7 @@
 use lumivy::i18n::{I18n, Locale};
 use lumivy::router::{nav_link, router_view, GuardDecision, Router};
 use lumivy::{
-    create_hydrated_resource, error_boundary, for_each, portal, provide_context, show,
+    create_hydrated_transfer_resource, error_boundary, for_each, portal, provide_context, show,
     show_or, signal, suspense_resource, use_context, view, NodeRef, Resource, ResourceSetter,
     Scope, Signal, View,
 };
@@ -317,10 +317,9 @@ pub fn build_app(initial_path: &str, auto_resolve_resource: bool) -> (View, Rout
     let setter_cell = Rc::new(Cell::new(None));
     let setter_cell_c = setter_cell.clone();
 
-    let api_status = create_hydrated_resource(
+    let api_status = create_hydrated_transfer_resource(
         "api_status",
         || (),
-        |raw| Some(raw.to_string()),
         move |_, setter| {
             fetch_count.update(|n| *n += 1);
             let n = fetch_count.get_untracked();
