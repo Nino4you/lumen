@@ -132,6 +132,11 @@ impl<'a> JsonReader<'a> {
         }
     }
 
+    /// Byte offset of the next unread input.
+    pub(crate) fn position(&self) -> usize {
+        self.pos
+    }
+
     /// Only whitespace remains.
     pub fn finish(&mut self) -> Option<()> {
         self.ws();

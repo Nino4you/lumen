@@ -308,7 +308,8 @@ assert!(render_to_string(&panel).contains("Missing"));
 
 For deferred work, complete the same setter later on the UI thread.
 Late completions from a superseded request are ignored. Use
-`create_hydrated_resource` to reuse an initial SSR value.
+`create_hydrated_transfer_resource` to reuse an initial SSR value that the
+server stored with `SsrData::insert_value`.
 
 ## i18n
 

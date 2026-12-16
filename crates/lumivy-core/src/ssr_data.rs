@@ -4,10 +4,17 @@
 //! [`SsrData::to_script_tag`] into the HTML document, and browser hydration
 //! reads it back via `lumivy_web::read_ssr_data` so hydrated resources skip
 //! duplicate initial fetches.
+//!
+//! Every entry holds one JSON value in the [`Transfer`] encoding, so SSR data,
+//! streamed suspense and server functions share one codec. Plain strings from
+//! [`SsrData::insert`] are stored as JSON strings, which keeps the payload
+//! format of earlier versions.
 
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
+
+use crate::transfer::{JsonReader, Transfer};
 
 /// DOM `id` used by [`SsrData::to_script_tag`] and client-side hydration lookup.
 pub const SSR_DATA_SCRIPT_ID: &str = "__lumivy_ssr_data__";
@@ -55,6 +62,9 @@ struct Entry {
 /// Flat single-buffer slab + open-addressing hash index.
 /// Avoids per-entry `String` heap allocations during `from_json` and keeps
 /// `to_json` / `to_script_tag` sequential in cache.
+///
+/// Keys are stored decoded. Values are stored as raw JSON text that contains
+/// no `<`, `>` or `&`, so serializing copies them verbatim.
 struct SsrStore {
     buf: String,
     entries: Vec<Entry>,
@@ -95,7 +105,7 @@ impl SsrStore {
     }
 
     #[inline(always)]
-    fn val_str(&self, e: &Entry) -> &str {
+    fn val_raw(&self, e: &Entry) -> &str {
         let s = e.v_start as usize;
         &self.buf[s..s + e.v_len as usize]
     }
@@ -182,14 +192,14 @@ impl SsrStore {
         }
     }
 
-    fn insert(&mut self, key: &str, value: &str) {
+    /// Append `key`, let `write` append the raw JSON value, then index both.
+    fn insert_with(&mut self, key: &str, write: impl FnOnce(&mut String)) {
         let k_start = self.buf.len() as u32;
         self.buf.push_str(key);
-        let k_len = key.len() as u32;
-        let v_start = self.buf.len() as u32;
-        self.buf.push_str(value);
-        let v_len = value.len() as u32;
-        self.insert_spans(k_start, k_len, v_start, v_len);
+        let v_start = self.buf.len();
+        write(&mut self.buf);
+        let v_len = (self.buf.len() - v_start) as u32;
+        self.insert_spans(k_start, key.len() as u32, v_start as u32, v_len);
     }
 
     #[inline]
@@ -208,14 +218,14 @@ impl SsrStore {
             if idx != SLOT_TOMBSTONE {
                 let e = &self.entries[idx as usize];
                 if e.hash == hash && self.key_str(e) == key {
-                    return Some(self.val_str(e));
+                    return Some(self.val_raw(e));
                 }
             }
             slot = (slot + 1) & mask;
         }
     }
 
-    fn take(&mut self, key: &str) -> Option<String> {
+    fn take_with<R>(&mut self, key: &str, f: impl FnOnce(&str) -> R) -> Option<R> {
         if self.live == 0 {
             return None;
         }
@@ -230,7 +240,7 @@ impl SsrStore {
             if idx != SLOT_TOMBSTONE {
                 let e = &self.entries[idx as usize];
                 if e.hash == hash && self.key_str(e) == key {
-                    let val = self.val_str(e).to_owned();
+                    let val = f(self.val_raw(e));
                     self.entries[idx as usize].v_len = ENTRY_DEAD;
                     self.table[slot] = SLOT_TOMBSTONE;
                     self.live -= 1;
@@ -251,7 +261,7 @@ impl PartialEq for SsrStore {
             if e.v_len == ENTRY_DEAD {
                 continue;
             }
-            if other.get_ref(self.key_str(e)) != Some(self.val_str(e)) {
+            if other.get_ref(self.key_str(e)) != Some(self.val_raw(e)) {
                 return false;
             }
         }
@@ -264,7 +274,7 @@ impl fmt::Debug for SsrStore {
         let mut m = f.debug_map();
         for e in &self.entries {
             if e.v_len != ENTRY_DEAD {
-                m.entry(&self.key_str(e), &self.val_str(e));
+                m.entry(&self.key_str(e), &self.val_raw(e));
             }
         }
         m.finish()
@@ -302,21 +312,59 @@ impl SsrData {
         }
     }
 
-    /// Insert or overwrite a serialized entry.
+    /// Insert or overwrite a string entry. It is stored as a JSON string,
+    /// the same as `insert_value(key, &value)` with a `String`.
     pub fn insert(&self, key: impl Into<String>, value: impl Into<String>) {
         let k = key.into();
         let v = value.into();
-        self.inner.borrow_mut().insert(&k, &v);
+        self.inner.borrow_mut().insert_with(&k, |buf| {
+            // SAFETY: `push_json_str` appends valid UTF-8 (input slices and ASCII escapes).
+            push_json_str(unsafe { buf.as_mut_vec() }, v.as_bytes());
+        });
     }
 
-    /// Non-destructive lookup.
+    /// Insert or overwrite an entry with any [`Transfer`] value.
+    ///
+    /// ```rust
+    /// use lumivy_core::SsrData;
+    ///
+    /// let data = SsrData::new();
+    /// data.insert_value("ids", &vec![1u32, 2, 3]);
+    /// assert_eq!(data.to_json(), r#"{"ids":[1,2,3]}"#);
+    /// assert_eq!(data.get_value::<Vec<u32>>("ids"), Some(vec![1, 2, 3]));
+    /// ```
+    pub fn insert_value<T: Transfer>(&self, key: impl AsRef<str>, value: &T) {
+        self.inner.borrow_mut().insert_with(key.as_ref(), |buf| {
+            let start = buf.len();
+            value.write_json(buf);
+            escape_html_tail(buf, start);
+        });
+    }
+
+    /// Non-destructive lookup. Returns the decoded text of a string entry,
+    /// or the raw JSON text of any other entry.
     pub fn get(&self, key: &str) -> Option<String> {
-        self.inner.borrow().get_ref(key).map(str::to_owned)
+        self.inner.borrow().get_ref(key).map(decode_str_entry)
     }
 
-    /// Read and remove an entry.
+    /// Read and remove an entry. Decodes like [`SsrData::get`].
     pub fn take(&self, key: &str) -> Option<String> {
-        self.inner.borrow_mut().take(key)
+        self.inner.borrow_mut().take_with(key, decode_str_entry)
+    }
+
+    /// Non-destructive typed lookup. `None` when the key is missing or the
+    /// entry does not decode as `T`.
+    pub fn get_value<T: Transfer>(&self, key: &str) -> Option<T> {
+        self.inner.borrow().get_ref(key).and_then(T::from_transfer)
+    }
+
+    /// Typed read that removes the entry. The entry is removed even when it
+    /// does not decode as `T`.
+    pub fn take_value<T: Transfer>(&self, key: &str) -> Option<T> {
+        self.inner
+            .borrow_mut()
+            .take_with(key, T::from_transfer)
+            .flatten()
     }
 
     pub(crate) fn read_for_hydration(&self, key: &str) -> Option<String> {
@@ -324,6 +372,14 @@ impl SsrData {
             self.take(key)
         } else {
             self.get(key)
+        }
+    }
+
+    pub(crate) fn read_value_for_hydration<T: Transfer>(&self, key: &str) -> Option<T> {
+        if self.consume_on_read {
+            self.take_value(key)
+        } else {
+            self.get_value(key)
         }
     }
 
@@ -347,8 +403,8 @@ impl SsrData {
         unsafe { String::from_utf8_unchecked(out) }
     }
 
-    /// Parse a flat JSON object (`{"key":"value",...}`) into a client-side store
-    /// (`consume_on_read = true`).
+    /// Parse a JSON object (`{"key":<value>,...}`) into a client-side store
+    /// (`consume_on_read = true`). Values may be any JSON value.
     pub fn from_json(input: &str) -> Result<Self, String> {
         let mut parser = JsonParser {
             input,
@@ -576,7 +632,7 @@ fn write_json_to(store: &SsrStore, out: &mut Vec<u8>) {
         first = false;
         push_json_str(out, store.key_str(e).as_bytes());
         out.push(b':');
-        push_json_str(out, store.val_str(e).as_bytes());
+        out.extend_from_slice(store.val_raw(e).as_bytes());
     }
     out.push(b'}');
 }
@@ -629,6 +685,46 @@ fn push_json_str(out: &mut Vec<u8>, bytes: &[u8]) {
         }
     }
     out.push(b'"');
+}
+
+/// Decode a stored entry for the string API: a JSON string yields its text,
+/// anything else its raw JSON.
+#[inline]
+fn decode_str_entry(raw: &str) -> String {
+    if raw.len() >= 2 && raw.as_bytes()[0] == b'"' {
+        let inner = &raw[1..raw.len() - 1];
+        if find_json_str_delim(inner.as_bytes()) == inner.len() {
+            return inner.to_owned();
+        }
+        if let Some(s) = String::from_transfer(raw) {
+            return s;
+        }
+    }
+    raw.to_owned()
+}
+
+/// Escape `<`, `>` and `&` in `buf[start..]`. In valid JSON they occur only
+/// inside strings, where `\u00XX` is equivalent.
+fn escape_html_tail(buf: &mut String, start: usize) {
+    let bytes = &buf.as_bytes()[start..];
+    let mut i = 0;
+    let first = loop {
+        i += find_json_escape(&bytes[i..]);
+        match bytes.get(i) {
+            None => return,
+            Some(b'<' | b'>' | b'&') => break i,
+            Some(_) => i += 1,
+        }
+    };
+    let tail = buf.split_off(start + first);
+    for ch in tail.chars() {
+        match ch {
+            '<' => buf.push_str("\\u003c"),
+            '>' => buf.push_str("\\u003e"),
+            '&' => buf.push_str("\\u0026"),
+            c => buf.push(c),
+        }
+    }
 }
 
 struct JsonParser<'a> {
@@ -700,7 +796,7 @@ impl<'a> JsonParser<'a> {
         loop {
             let (ks, kl) = self.parse_string_into(&mut store.buf)?;
             self.expect_byte(b':')?;
-            let (vs, vl) = self.parse_string_into(&mut store.buf)?;
+            let (vs, vl) = self.parse_raw_value_into(&mut store.buf)?;
             store.insert_spans(ks, kl, vs, vl);
             if self.pos < self.bytes.len() {
                 let b = unsafe { *self.bytes.get_unchecked(self.pos) };
@@ -736,6 +832,78 @@ impl<'a> JsonParser<'a> {
             return Err(format!("trailing bytes after JSON object at {}", self.pos));
         }
         Ok(store)
+    }
+
+    /// Copy one JSON value verbatim into `out` and return its span. String
+    /// values are validated in one pass; other values go through [`JsonReader`].
+    fn parse_raw_value_into(&mut self, out: &mut String) -> Result<(u32, u32), String> {
+        self.skip_ws();
+        let start = self.pos;
+        let needs_escape = if self.peek() == Some(b'"') {
+            self.scan_raw_string()?
+        } else {
+            let mut r = JsonReader::new(&self.input[start..]);
+            if r.skip_value().is_none() {
+                return Err(format!("invalid JSON value at byte {start}"));
+            }
+            self.pos = start + r.position();
+            true
+        };
+        let out_start = out.len();
+        out.push_str(&self.input[start..self.pos]);
+        if needs_escape {
+            escape_html_tail(out, out_start);
+        }
+        Ok((out_start as u32, (out.len() - out_start) as u32))
+    }
+
+    /// Skip a JSON string starting at `"`, validating escapes. Returns `true`
+    /// when it contains a raw `<`, `>` or `&`.
+    #[inline]
+    fn scan_raw_string(&mut self) -> Result<bool, String> {
+        self.pos += 1;
+        let mut html = false;
+        loop {
+            self.pos += find_json_escape(&self.bytes[self.pos..]);
+            let Some(&b) = self.bytes.get(self.pos) else {
+                return Err("unterminated JSON string".to_string());
+            };
+            self.pos += 1;
+            match b {
+                b'"' => return Ok(html),
+                b'<' | b'>' | b'&' => html = true,
+                b'\\' => self.skip_escape()?,
+                _ => return Err(format!("unescaped control byte 0x{b:02x} in JSON string")),
+            }
+        }
+    }
+
+    #[cold]
+    fn skip_escape(&mut self) -> Result<(), String> {
+        let Some(&esc) = self.bytes.get(self.pos) else {
+            return Err("unterminated escape sequence".to_string());
+        };
+        self.pos += 1;
+        match esc {
+            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => Ok(()),
+            b'u' => {
+                let code = self.parse_hex4()?;
+                if (0xD800..=0xDBFF).contains(&code) {
+                    if !self.bytes[self.pos..].starts_with(b"\\u") {
+                        return Err("unpaired high surrogate".to_string());
+                    }
+                    self.pos += 2;
+                    let low = self.parse_hex4()?;
+                    if !(0xDC00..=0xDFFF).contains(&low) {
+                        return Err("invalid low surrogate".to_string());
+                    }
+                } else if (0xDC00..=0xDFFF).contains(&code) {
+                    return Err("unexpected low surrogate".to_string());
+                }
+                Ok(())
+            }
+            other => Err(format!("invalid JSON escape '\\{}'", other as char)),
+        }
     }
 
     #[inline(always)]

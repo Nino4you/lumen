@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `SsrData` stores any `Transfer` value: `insert_value`, `get_value` and
+  `take_value`. `from_json` accepts any JSON value per key, so SSR data,
+  streamed suspense and server functions share one codec.
+- `create_hydrated_transfer_resource(key, source, fetcher)`: a hydrated
+  resource that decodes its SSR value with `Transfer`, no `decode` function
+  needed.
+
+### Changed
+
+- `SsrData::get`, `take` and the `decode` function of
+  `create_hydrated_resource` return the raw JSON text for entries that are
+  not JSON strings. String entries and the payload format are unchanged.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

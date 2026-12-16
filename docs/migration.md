@@ -4,6 +4,16 @@ Each section lists what you have to change when you upgrade. Releases not
 listed need no changes. See [API stability](stability.md) for what may still
 change before 1.0, and the [changelog](../CHANGELOG.md) for everything new.
 
+## After 0.3 (unreleased)
+
+No changes needed. `SsrData` keeps its payload format, and `insert`,
+`get`, `take` and `create_hydrated_resource` work as before for string
+entries. To drop hand-written decoders, store values with
+`ssr.insert_value(key, &value)` and read them with
+`create_hydrated_transfer_resource(key, source, fetcher)`. For a non-string
+entry, `get` and the `decode` function of `create_hydrated_resource` receive
+the raw JSON text.
+
 ## 0.2 to 0.3
 
 Most apps only bump the version. Check these points if you stream SSR or
