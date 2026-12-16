@@ -68,6 +68,17 @@ match res.state() {
 
 `matches!`, `==` and building variants work as before.
 
+### `SsrData` values use `Transfer`
+
+Nothing to change: the payload format stays the same, and `insert`,
+`get`, `take` and `create_hydrated_resource` work as before for string
+entries. To drop hand-written decoders, store values with
+`ssr.insert_value(key, &value)` and read them with
+`create_hydrated_transfer_resource(key, source, fetcher)`. For a non-string
+entry, `get` and the `decode` function of `create_hydrated_resource` receive
+the raw JSON text.
+
+
 ## 0.2 to 0.3
 
 Most apps only bump the version. Check these points if you stream SSR or

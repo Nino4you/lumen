@@ -31,8 +31,8 @@ removable widgets keep the handle and drop it on teardown.
 
 Skip duplicate initial client fetches after SSR by serializing preloaded payloads into HTML (`examples/fullstack-app` demonstrates the full flow):
 
-- **Server**: populate `SsrData::new()` (`insert(key, value)`), provide it inside `with_ssr_scope(|| { provide_ssr_data(ssr.clone()); ... })`, and embed `ssr.to_script_tag()` (`<script id="__lumivy_ssr_data__" type="application/json">...</script>` with `<`/`>`/`&` JSON-escaped against `</script>` breakout).
-- **Client**: read with `lumivy::read_ssr_data()`, call `provide_ssr_data(ssr)` in the hydration `Scope`, and create resources via `create_hydrated_resource(key, source, decode, fetcher)` (or `create_resource_with_initial`). The first read consumes the entry and skips `fetcher`, while subsequent `source` changes or `.refetch()` fetch normally.
+- **Server**: populate `SsrData::new()` with `insert_value(key, &value)` for any `Transfer` type (or `insert(key, text)` for plain strings), provide it inside `with_ssr_scope(|| { provide_ssr_data(ssr.clone()); ... })`, and embed `ssr.to_script_tag()` (`<script id="__lumivy_ssr_data__" type="application/json">...</script>` with `<`/`>`/`&` JSON-escaped against `</script>` breakout).
+- **Client**: read with `lumivy::read_ssr_data()`, call `provide_ssr_data(ssr)` in the hydration `Scope`, and create resources via `create_hydrated_transfer_resource(key, source, fetcher)`. It decodes the entry with `Transfer`, the codec that `suspense_stream` and server functions use. `create_hydrated_resource(key, source, decode, fetcher)` remains for custom decoders: `decode` gets the text of a string entry or the raw JSON of any other entry. The first read consumes the entry and skips `fetcher`, while subsequent `source` changes or `.refetch()` fetch normally.
 
 ## Async Work in the Browser
 

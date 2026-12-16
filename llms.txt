@@ -17,6 +17,7 @@
 - [WASM and hydration](docs/wasm-and-hydration.md)
 - [Internationalization](docs/i18n.md)
 - [Accessibility primitives](docs/a11y.md)
+- [Lumivy Lens: update contracts and traces](docs/lens.md)
 - [Performance budgets and benchmarks](docs/perf-budget.md)
 
 ## Local commands

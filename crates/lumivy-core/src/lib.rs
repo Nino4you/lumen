@@ -24,6 +24,8 @@
 
 mod computed;
 mod effect;
+#[cfg(feature = "lens")]
+pub mod lens;
 pub mod resource;
 mod runtime;
 mod scope;
@@ -48,8 +50,8 @@ pub use thin_vec::{__ThinConsume, concat_string as __concat_string};
 pub use computed::{computed, Computed};
 pub use effect::{effect, Effect};
 pub use resource::{
-    create_hydrated_resource, create_resource, create_resource_with_initial, Resource,
-    ResourceSetter, ResourceState,
+    create_hydrated_resource, create_hydrated_transfer_resource, create_resource,
+    create_resource_with_initial, Resource, ResourceSetter, ResourceState,
 };
 pub use scope::{
     batch, current_scope, provide_context, untrack, use_context, with_ssr_scope, Scope,

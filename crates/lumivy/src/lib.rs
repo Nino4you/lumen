@@ -18,10 +18,10 @@ pub use lumivy_a11y as a11y;
 pub use lumivy_core::task;
 pub use lumivy_core::transfer;
 pub use lumivy_core::{
-    batch, computed, create_hydrated_resource, create_resource, create_resource_with_initial,
-    current_scope, effect, provide_context, provide_ssr_data, signal, untrack, use_context,
-    use_ssr_data, with_ssr_scope, Computed, Effect, Resource, ResourceSetter, ResourceState, Scope,
-    Signal, SsrData, TaskHandle, Transfer, SSR_DATA_SCRIPT_ID,
+    batch, computed, create_hydrated_resource, create_hydrated_transfer_resource, create_resource,
+    create_resource_with_initial, current_scope, effect, provide_context, provide_ssr_data, signal,
+    untrack, use_context, use_ssr_data, with_ssr_scope, Computed, Effect, Resource, ResourceSetter,
+    ResourceState, Scope, Signal, SsrData, TaskHandle, Transfer, SSR_DATA_SCRIPT_ID,
 };
 pub use lumivy_i18n as i18n;
 #[cfg(not(target_arch = "wasm32"))]
@@ -254,6 +254,37 @@ pub mod server;
 pub use hot::hot_signal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod testing;
+
+/// Lumivy Lens: origins and traces of reactive work. Needs the `lens`
+/// feature; see [`lens::trace`].
+#[cfg(feature = "lens")]
+pub use lumivy_core::lens;
+
+/// Assert the DOM operations one interaction causes on a
+/// [`testing::mount`] handle. Name the expected counters of
+/// [`testing::DomOps`]; every counter not named must be 0.
+///
+/// ```rust
+/// use lumivy::{assert_updates, signal, testing, view};
+///
+/// let on = signal(false);
+/// let ui = testing::mount(&view! {
+///     <button id="t" class:active={on} on:click={move || on.update(|v| *v = !*v)}>"T"</button>
+/// });
+/// assert_updates!(ui, ui.click("t").unwrap(), class_writes = 1);
+/// ```
+#[cfg(not(target_arch = "wasm32"))]
+#[macro_export]
+macro_rules! assert_updates {
+    ($mount:expr, $action:expr $(, $field:ident = $n:expr)* $(,)?) => {{
+        #[allow(unused_mut)]
+        let mut __expected = $crate::testing::DomOps::default();
+        $(__expected.$field = $n;)*
+        $crate::testing::__assert_updates(&$mount, stringify!($action), __expected, || {
+            $action;
+        });
+    }};
+}
 
 #[cfg(target_arch = "wasm32")]
 pub use lumivy_web::{

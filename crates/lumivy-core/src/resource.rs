@@ -204,6 +204,11 @@ where
 
 /// Create a reactive resource that checks [`crate::use_ssr_data`] for a preloaded
 /// value under `key` before falling back to `fetcher`.
+///
+/// `decode` receives what [`SsrData::get`](crate::SsrData::get) returns: the
+/// text of a string entry, or the raw JSON of any other entry. For types that
+/// implement [`Transfer`](crate::Transfer), prefer
+/// [`create_hydrated_transfer_resource`], which needs no decoder.
 pub fn create_hydrated_resource<S, T, E>(
     key: &str,
     source: impl Fn() -> S + 'static,
@@ -218,6 +223,45 @@ where
     let initial = crate::use_ssr_data()
         .and_then(|data| data.read_for_hydration(key))
         .and_then(|raw| decode(&raw))
+        .map(Ok);
+    create_resource_with_initial(initial, source, fetcher)
+}
+
+/// Like [`create_hydrated_resource`], but the preloaded value under `key` is
+/// decoded with [`Transfer`](crate::Transfer), the codec that streamed
+/// suspense and server functions use. Store it on the server with
+/// [`SsrData::insert_value`](crate::SsrData::insert_value).
+///
+/// ```rust
+/// use lumivy_core::{create_hydrated_transfer_resource, provide_ssr_data, ResourceState, Scope, SsrData};
+///
+/// let server = SsrData::new();
+/// server.insert_value("ids", &vec![1u32, 2]);
+/// let client = SsrData::from_json(&server.to_json()).unwrap();
+///
+/// Scope::new().run(|| {
+///     provide_ssr_data(client.clone());
+///     let ids = create_hydrated_transfer_resource::<_, Vec<u32>, String>(
+///         "ids",
+///         || (),
+///         |_, setter| setter.resolve(Vec::new()),
+///     );
+///     assert_eq!(ids.state(), ResourceState::Ready(vec![1, 2]));
+/// });
+/// assert!(client.is_empty());
+/// ```
+pub fn create_hydrated_transfer_resource<S, T, E>(
+    key: &str,
+    source: impl Fn() -> S + 'static,
+    fetcher: impl Fn(S, ResourceSetter<T, E>) + 'static,
+) -> Resource<T, E>
+where
+    S: 'static,
+    T: crate::Transfer + 'static,
+    E: 'static,
+{
+    let initial = crate::use_ssr_data()
+        .and_then(|data| data.read_value_for_hydration::<T>(key))
         .map(Ok);
     create_resource_with_initial(initial, source, fetcher)
 }

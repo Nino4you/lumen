@@ -27,7 +27,7 @@ change, and what has to happen before 1.0 freezes the API.
 | --- | --- |
 | Stable | `signal`, `Signal`, `Computed`, `Effect`, `batch`, `untrack`, `Scope`, `with_ssr_scope`, `provide_context`, `use_context`, `on_cleanup` |
 | Stable | `Resource`, `create_resource`, `create_resource_with_initial` |
-| Provisional | `SsrData` (string values only), `create_hydrated_resource` (separate `decode` function). Both may move to `Transfer`. |
+| Provisional | `SsrData` (entries are `Transfer` JSON: `insert_value`, `get_value`, `take_value`), `create_hydrated_transfer_resource`. `create_hydrated_resource` stays for custom decoders. |
 | Provisional | `task` (`spawn_local`, `TaskHandle`, `run_until_stalled`, `block_on`), `transfer` (`Transfer`, `transfer!`, `JsonReader`) — new in 0.3. |
 
 ### `lumivy-view` and `lumivy-macros` (views and SSR)
@@ -63,6 +63,8 @@ change, and what has to happen before 1.0 freezes the API.
 | --- | --- |
 | Stable | Re-exports of the stable items above, `testing` |
 | Provisional | `form`, `server`, `server_fn!`, `hot_signal` — new in 0.3 |
+| Provisional | `testing::mount`, `TestMount`, `DomOps`, `assert_updates!` — new in 0.4 |
+| Provisional | `lens` (feature `lens`): `trace`, `Trace`, `TraceEvent`, `Origin`, `RunKind`, `TestMount::trace` — new in 0.4 |
 
 ### `lumivy-i18n`, `lumivy-a11y`, `lumivy-cli`
 
@@ -78,8 +80,8 @@ not.
    `MemoryHistory::back` restores the previous entry.
 3. Done for 0.4: `error_boundary` covers panics and `Result`s and is
    reactive; `error_boundary_reactive` is deprecated and removed before 1.0.
-4. Move `SsrData` and `create_hydrated_resource` to `Transfer`, so one codec
-   covers SSR data, streaming and server functions.
+4. Done for 0.4: `SsrData` entries and `create_hydrated_transfer_resource`
+   use `Transfer`, so one codec covers SSR data, streaming and server functions.
 5. Settle the async API after real use: `suspense_stream` keys,
    `spawn_local`, server function errors.
 6. Decide whether the lazy `mount` / `hydrate` variants stay public.

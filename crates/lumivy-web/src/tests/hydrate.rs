@@ -30,7 +30,7 @@ fn hydrate_reuses_existing_ssr_dom_without_recreating_elements() {
     );
     dom.append_to_root(&root, vec![ssr_div.clone()]);
 
-    let elements_before = dom.state.borrow().elements_created;
+    let elements_before = dom.state.borrow().ops.elements;
 
     let tree = view! {
         <div ref={nr.clone()} class:active={active} style:opacity="1">
@@ -48,10 +48,10 @@ fn hydrate_reuses_existing_ssr_dom_without_recreating_elements() {
     dom.flush_mounts();
 
     // Zero new element nodes created during hydration!
-    assert_eq!(dom.state.borrow().elements_created, elements_before);
+    assert_eq!(dom.state.borrow().ops.elements, elements_before);
     assert!(nr.is_loaded());
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         r#"<div style="opacity:1">prefix: 5<button>Go</button><p>visible</p></div>"#
     );
 
@@ -61,14 +61,14 @@ fn hydrate_reuses_existing_ssr_dom_without_recreating_elements() {
     dom.click(&ssr_btn);
     assert_eq!(clicks.get_untracked(), 1);
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         r#"<div class="active" style="opacity:1">prefix: 99<button>Go</button><p>visible</p></div>"#
     );
 
     // Existing <p> inside Show is removed when toggled false.
     shown.set(false);
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         r#"<div class="active" style="opacity:1">prefix: 99<button>Go</button></div>"#
     );
 
@@ -94,7 +94,7 @@ fn hydrate_textarea_value_text_node_not_duplicated() {
     dom.append_to_root(&root, vec![ssr_area.clone(), ssr_p.clone()]);
 
     let nodes_before = dom.state.borrow().nodes.len();
-    let elements_before = dom.state.borrow().elements_created;
+    let elements_before = dom.state.borrow().ops.elements;
 
     let tree = View::Fragment(vec![
         el("textarea").bind_value(draft).build(),
@@ -108,9 +108,9 @@ fn hydrate_textarea_value_text_node_not_duplicated() {
     dom.flush_mounts();
 
     assert_eq!(dom.state.borrow().nodes.len(), nodes_before);
-    assert_eq!(dom.state.borrow().elements_created, elements_before);
+    assert_eq!(dom.state.borrow().ops.elements, elements_before);
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<textarea>Ada</textarea><p>after</p>"
     );
     scope.dispose();
@@ -134,7 +134,7 @@ fn hydrate_textarea_value_text_node_not_duplicated() {
 
     // One extra node: the split-off remainder adopted by the child.
     assert_eq!(dom.state.borrow().nodes.len(), nodes_before + 1);
-    assert_eq!(dom.render_mock(&root), "<textarea>ab</textarea>");
+    assert_eq!(dom.render_native(&root), "<textarea>ab</textarea>");
     scope.dispose();
 
     // Value plus two static children: SSR "<textarea>\nabc</textarea>"
@@ -161,7 +161,7 @@ fn hydrate_textarea_value_text_node_not_duplicated() {
 
     // Two extra nodes: value-prefix split + child text split.
     assert_eq!(dom.state.borrow().nodes.len(), nodes_before + 2);
-    assert_eq!(dom.render_mock(&root), "<textarea>abc</textarea>");
+    assert_eq!(dom.render_native(&root), "<textarea>abc</textarea>");
     scope.dispose();
 
     // Value followed by a non-text child: SSR
@@ -177,7 +177,7 @@ fn hydrate_textarea_value_text_node_not_duplicated() {
     dom.append_to_root(&ssr_area, vec![ssr_text, ssr_em.clone()]);
     dom.append_to_root(&root, vec![ssr_area.clone()]);
     let nodes_before = dom.state.borrow().nodes.len();
-    let elements_before = dom.state.borrow().elements_created;
+    let elements_before = dom.state.borrow().ops.elements;
 
     let tree = el("textarea")
         .attr("value", "a")
@@ -191,8 +191,8 @@ fn hydrate_textarea_value_text_node_not_duplicated() {
     dom.flush_mounts();
 
     assert_eq!(dom.state.borrow().nodes.len(), nodes_before);
-    assert_eq!(dom.state.borrow().elements_created, elements_before);
-    assert_eq!(dom.render_mock(&root), "<textarea>a<em>x</em></textarea>");
+    assert_eq!(dom.state.borrow().ops.elements, elements_before);
+    assert_eq!(dom.render_native(&root), "<textarea>a<em>x</em></textarea>");
     scope.dispose();
 }
 

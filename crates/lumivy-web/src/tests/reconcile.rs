@@ -44,17 +44,17 @@ fn show_reconciler_disposes_old_branch_and_memoizes() {
     let mounted = scope.run(|| dom.build_view(&view, scope));
     dom.append_to_root(&root, mounted);
 
-    assert_eq!(dom.render_mock(&root), "<p>B0</p>");
+    assert_eq!(dom.render_native(&root), "<p>B0</p>");
     assert_eq!(b_builds.get(), 1);
     b_sig.set("B1".into());
-    assert_eq!(dom.render_mock(&root), "<p>B1</p>");
+    assert_eq!(dom.render_native(&root), "<p>B1</p>");
     assert_eq!(b_builds.get(), 1);
 
     flag.set(true);
-    assert_eq!(dom.render_mock(&root), "<span>A0</span>");
+    assert_eq!(dom.render_native(&root), "<span>A0</span>");
     assert_eq!(a_builds.get(), 1);
     b_sig.set("B2".into());
-    assert_eq!(dom.render_mock(&root), "<span>A0</span>");
+    assert_eq!(dom.render_native(&root), "<span>A0</span>");
     assert_eq!(b_builds.get(), 1);
 
     let vis = signal(true);
@@ -62,9 +62,9 @@ fn show_reconciler_disposes_old_branch_and_memoizes() {
     let (dom2, root2) = MockDom::new();
     let m2 = scope.run(|| dom2.build_view(&v2, scope));
     dom2.append_to_root(&root2, m2);
-    assert_eq!(dom2.render_mock(&root2), "<b>hi</b>");
+    assert_eq!(dom2.render_native(&root2), "<b>hi</b>");
     vis.set(false);
-    assert_eq!(dom2.render_mock(&root2), "");
+    assert_eq!(dom2.render_native(&root2), "");
 
     scope.dispose();
 }
@@ -107,32 +107,32 @@ fn keyed_list_preserves_node_identity_on_insert_remove_reorder_and_rename() {
     dom.append_to_root(&root, mounted);
 
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<li>Alpha</li><li>Beta</li><li>Gamma</li>"
     );
     assert_eq!(list_builds.get(), 3);
     let ids_initial = dom.child_ids(&root);
     assert_eq!(ids_initial.len(), 3);
 
-    let moves_before = dom.state.borrow().insert_moves;
+    let moves_before = dom.state.borrow().ops.inserts;
     r2.with_untracked(|r| r.title.set("Beta v2".into()));
     assert_eq!(list_builds.get(), 3);
-    assert_eq!(dom.state.borrow().insert_moves, moves_before);
+    assert_eq!(dom.state.borrow().ops.inserts, moves_before);
     assert_eq!(dom.child_ids(&root), ids_initial);
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<li>Alpha</li><li>Beta v2</li><li>Gamma</li>"
     );
 
     rows.update(|vec| vec.reverse());
     assert_eq!(list_builds.get(), 3);
-    assert_eq!(dom.state.borrow().removals, 0);
+    assert_eq!(dom.state.borrow().ops.removes, 0);
     assert_eq!(
         dom.child_ids(&root),
         vec![ids_initial[2], ids_initial[1], ids_initial[0]]
     );
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<li>Gamma</li><li>Beta v2</li><li>Alpha</li>"
     );
 
@@ -143,7 +143,7 @@ fn keyed_list_preserves_node_identity_on_insert_remove_reorder_and_rename() {
     rows.update(|vec| vec.insert(0, r4));
     assert_eq!(list_builds.get(), 4);
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<li>Zero</li><li>Gamma</li><li>Beta v2</li><li>Alpha</li>"
     );
 
@@ -151,7 +151,7 @@ fn keyed_list_preserves_node_identity_on_insert_remove_reorder_and_rename() {
         vec.remove(2);
     });
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<li>Zero</li><li>Gamma</li><li>Alpha</li>"
     );
     let r2_node_id = ids_initial[1];
@@ -176,15 +176,15 @@ fn for_each_supports_multi_root_and_empty() {
     let mounted = scope.run(|| dom.build_view(&v, scope));
     dom.append_to_root(&root, mounted);
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<span>1</span><b>!</b><span>2</span><b>!</b>"
     );
 
     items.update(|vec| vec.clear());
-    assert_eq!(dom.render_mock(&root), "");
+    assert_eq!(dom.render_native(&root), "");
 
     items.update(|vec| vec.push(9));
-    assert_eq!(dom.render_mock(&root), "<span>9</span><b>!</b>");
+    assert_eq!(dom.render_native(&root), "<span>9</span><b>!</b>");
 
     scope.dispose();
 }
@@ -218,9 +218,9 @@ fn dynamic_view_portal_node_ref_and_on_mount_work() {
     let nodes = scope.run(|| dom.build_view(&tree, scope));
     dom.append_to_root(&root, nodes);
 
-    assert_eq!(dom.render_mock(&root), "<div>Page 1</div>");
+    assert_eq!(dom.render_native(&root), "<div>Page 1</div>");
     assert_eq!(
-        dom.render_mock(&modal_target),
+        dom.render_native(&modal_target),
         "<div><span>Dialog</span></div>"
     );
     assert!(nr.is_loaded());
@@ -228,8 +228,8 @@ fn dynamic_view_portal_node_ref_and_on_mount_work() {
 
     // Switching DynamicView disposes old child scope: portal removed, NodeRef cleared!
     page.set(2);
-    assert_eq!(dom.render_mock(&root), "<p>Page 2</p>");
-    assert_eq!(dom.render_mock(&modal_target), "<div></div>");
+    assert_eq!(dom.render_native(&root), "<p>Page 2</p>");
+    assert_eq!(dom.render_native(&modal_target), "<div></div>");
     assert!(!nr.is_loaded());
 
     scope.dispose();
@@ -248,18 +248,18 @@ fn keyed_list_swap_uses_minimal_dom_moves() {
     let before_ids = dom.child_ids(&root);
     assert_eq!(before_ids.len(), 1000);
 
-    dom.state.borrow_mut().insert_moves = 0;
+    dom.state.borrow_mut().ops.inserts = 0;
     items.update(|vec| vec.swap(1, 998));
 
-    assert_eq!(dom.state.borrow().insert_moves, 2);
+    assert_eq!(dom.state.borrow().ops.inserts, 2);
     let mut expected_ids = before_ids;
     expected_ids.swap(1, 998);
     assert_eq!(dom.child_ids(&root), expected_ids);
 
     // Adjacent 2-element swap uses 1 move.
-    dom.state.borrow_mut().insert_moves = 0;
+    dom.state.borrow_mut().ops.inserts = 0;
     items.update(|vec| vec.swap(10, 11));
-    assert_eq!(dom.state.borrow().insert_moves, 1);
+    assert_eq!(dom.state.borrow().ops.inserts, 1);
     expected_ids.swap(10, 11);
     assert_eq!(dom.child_ids(&root), expected_ids);
 
@@ -283,14 +283,14 @@ fn keyed_list_lis_handles_reverse_interleaved_insert_delete() {
     // Interleave reorder + insert + delete
     items.set(vec![6, 10, 2, 4, 1, 20, 5]);
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<span>6</span><span>10</span><span>2</span><span>4</span><span>1</span><span>20</span><span>5</span>"
     );
 
     // Full reverse
     items.set(vec![5, 20, 1, 4, 2, 10, 6]);
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<span>5</span><span>20</span><span>1</span><span>4</span><span>2</span><span>10</span><span>6</span>"
     );
 
@@ -315,20 +315,20 @@ fn keyed_list_prefix_suffix_append_delete_clear_noop_and_dupes() {
     let scope = Scope::new();
     let mounted = scope.run(|| dom.build_view(&v, scope));
     dom.append_to_root(&root, mounted);
-    assert_eq!(dom.render_mock(&root), "<li>1</li><li>2</li><li>3</li>");
+    assert_eq!(dom.render_native(&root), "<li>1</li><li>2</li><li>3</li>");
     assert_eq!(builds.get(), 3);
 
     // Identical list: zero rebuilds, zero moves.
-    let moves0 = dom.state.borrow().insert_moves;
+    let moves0 = dom.state.borrow().ops.inserts;
     items.set_always(vec![1, 2, 3]);
     assert_eq!(builds.get(), 3);
-    assert_eq!(dom.state.borrow().insert_moves, moves0);
+    assert_eq!(dom.state.borrow().ops.inserts, moves0);
 
     // Pure append: only new items built.
     items.set(vec![1, 2, 3, 4, 5]);
     assert_eq!(builds.get(), 5);
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<li>1</li><li>2</li><li>3</li><li>4</li><li>5</li>"
     );
 
@@ -336,7 +336,7 @@ fn keyed_list_prefix_suffix_append_delete_clear_noop_and_dupes() {
     items.set(vec![1, 2, 99, 3, 4, 5]);
     assert_eq!(builds.get(), 6);
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<li>1</li><li>2</li><li>99</li><li>3</li><li>4</li><li>5</li>"
     );
 
@@ -344,13 +344,13 @@ fn keyed_list_prefix_suffix_append_delete_clear_noop_and_dupes() {
     items.set(vec![1, 2, 4, 5]);
     assert_eq!(builds.get(), 6);
     assert_eq!(
-        dom.render_mock(&root),
+        dom.render_native(&root),
         "<li>1</li><li>2</li><li>4</li><li>5</li>"
     );
 
     // Clear all.
     items.set(Vec::new());
-    assert_eq!(dom.render_mock(&root), "");
+    assert_eq!(dom.render_native(&root), "");
 
     scope.dispose();
 }

@@ -7,13 +7,17 @@
 //! On native targets `mount` and `hydrate` fall back to
 //! [`lumivy_view::render_to_string`] so the same code path is testable without a browser.
 
-#[cfg(any(target_arch = "wasm32", test))]
+// Native builds use the renderer only through `__native` (no hydration),
+// so the hydration half and the test helpers are unused there.
+#[cfg_attr(all(not(target_arch = "wasm32"), not(test)), allow(dead_code))]
 mod async_region;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(all(not(target_arch = "wasm32"), not(test)), allow(dead_code))]
 mod backend;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(all(not(target_arch = "wasm32"), not(test)), allow(dead_code))]
 mod hydrate;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(test), allow(dead_code))]
+mod native_dom;
 mod reconcile;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -110,6 +114,13 @@ pub fn node_ref_focus(nr: &lumivy_view::NodeRef) -> bool {
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
 pub use web::hooks as __hooks;
+
+/// Native DOM for `lumivy::testing::mount`. Not part of the stable API.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub mod __native {
+    pub use crate::native_dom::{DomOps, NativeMount};
+}
 
 /// Mount an existing view into a browser element. Keep the returned handle alive.
 #[cfg(all(target_arch = "wasm32", feature = "web-sys"))]

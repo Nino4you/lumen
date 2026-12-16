@@ -27,6 +27,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the current path (`get`, `get_untracked`, `with`, `with_untracked`).
 - `MemoryHistory::back` restores the entry before the last `push`;
   `MemoryHistory::can_go_back` reports whether one exists.
+- `SsrData` stores any `Transfer` value: `insert_value`, `get_value` and
+  `take_value`. `from_json` accepts any JSON value per key, so SSR data,
+  streamed suspense and server functions share one codec.
+- `create_hydrated_transfer_resource(key, source, fetcher)`: a hydrated
+  resource that decodes its SSR value with `Transfer`, no `decode` function
+  needed.
+- Update contracts, the first part of Lumivy Lens: `testing::mount` renders
+  a view into a native DOM with the browser's reconciler and counts every
+  DOM operation as `testing::DomOps`. `assert_updates!(ui, action, ...)`
+  checks the operations one interaction causes; every counter not named
+  must stay 0. `TestMount` dispatches `click`, `input`, `change`,
+  `set_checked`, `keydown`, `submit` and custom events to the mounted
+  elements. Native only: `wasm32` builds are byte-identical.
+- Lumivy Lens traces behind the new `lens` feature (off by default):
+  `signal`, `effect`, `Effect::new`/`new_in`, `computed` and
+  `Computed::new`/`new_in` remember their source location, and
+  `lens::trace` records which signals changed and which effects and
+  computeds ran, with `Trace::to_json` for tools and agents.
+  `TestMount::trace` combines DOM operations and the trace, and a broken
+  update contract prints the trace. Without the feature nothing changes;
+  CI checks that default builds do not enable it.
 
 ### Changed
 
@@ -42,6 +63,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on native/SSR. The boundary is reactive and re-runs when signals read in
   `render` change. Breaking for this provisional API: `render` and
   `fallback` are now `Fn + 'static` instead of `FnOnce`.
+- `SsrData::get`, `take` and the `decode` function of
+  `create_hydrated_resource` return the raw JSON text for entries that are
+  not JSON strings. String entries and the payload format are unchanged.
 
 ### Deprecated
 

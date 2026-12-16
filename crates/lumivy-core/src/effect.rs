@@ -9,7 +9,14 @@ pub struct Effect {
 }
 
 impl Effect {
+    #[cfg_attr(feature = "lens", track_caller)]
     pub fn new(f: impl FnMut() + 'static) -> Self {
+        #[cfg(feature = "lens")]
+        let f = crate::lens::wrap_run(
+            crate::lens::RunKind::Effect,
+            std::panic::Location::caller(),
+            f,
+        );
         #[cfg(target_arch = "wasm32")]
         {
             crate::runtime::enable_run_scope_dispose_hook();
@@ -20,7 +27,14 @@ impl Effect {
     }
 
     /// Create an effect explicitly owned by `scope`.
+    #[cfg_attr(feature = "lens", track_caller)]
     pub fn new_in(scope: Scope, f: impl FnMut() + 'static) -> Self {
+        #[cfg(feature = "lens")]
+        let f = crate::lens::wrap_run(
+            crate::lens::RunKind::Effect,
+            std::panic::Location::caller(),
+            f,
+        );
         let key = RT.with(|rt| rt.create_effect_in_scope(scope.key, f));
         Self { key }
     }
@@ -30,7 +44,14 @@ impl Effect {
     /// that never manually dispose effects.
     #[doc(hidden)]
     #[inline]
+    #[cfg_attr(feature = "lens", track_caller)]
     pub fn __spawn_in(scope: Scope, f: impl FnMut() + 'static) {
+        #[cfg(feature = "lens")]
+        let f = crate::lens::wrap_run(
+            crate::lens::RunKind::Effect,
+            std::panic::Location::caller(),
+            f,
+        );
         RT.with(|rt| {
             let _ = rt.create_effect_in_scope(scope.key, f);
         });
@@ -75,6 +96,7 @@ impl Drop for Effect {
 
 /// Create and run an effect: `let _e = effect(move || ...);`
 #[inline]
+#[cfg_attr(feature = "lens", track_caller)]
 pub fn effect(f: impl FnMut() + 'static) -> Effect {
     Effect::new(f)
 }
