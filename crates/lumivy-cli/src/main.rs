@@ -4,6 +4,7 @@ mod args;
 mod bundle;
 mod check;
 mod dev;
+mod devconfig;
 mod guide;
 mod report;
 mod scaffold;
@@ -80,11 +81,11 @@ fn run(args: &[String], json: bool) -> Result<Report, String> {
                 .bytes("wasm_bytes", bytes(&bundle.wasm)?)
                 .bytes("js_bytes", bytes(&bundle.js)?))
         }
-        Cmd::Dev { build, port } => {
+        Cmd::Dev { build, dev } => {
             if json {
                 return Err("dev is interactive. Use build --json for one bundle".into());
             }
-            cmd_dev(build, port)?;
+            cmd_dev(build, dev)?;
             Ok(report)
         }
     }

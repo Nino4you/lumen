@@ -86,6 +86,23 @@ it also runs `wasm-opt -Oz` unless you pass `--no-opt`. See the
 
 When a build fails, the browser shows the compiler error in an overlay (Esc hides it); the next good build removes it. `dev` keeps serving even if the first build fails. Saving again while a build runs stops that build and starts over, and saves that land within about 50 ms count as one change. Each rebuild prints its time, split into cargo and wasm-bindgen.
 
+Dev server settings live in the app's `Cargo.toml`; flags override them:
+
+```toml
+[package.metadata.lumivy.dev]
+port = 8080                 # --port
+host = "127.0.0.1"          # --host, "0.0.0.0" to test from a phone on the LAN
+open = true                 # --open
+proxy = { "/api" = "http://127.0.0.1:3000" }                  # --proxy /api=http://127.0.0.1:3000
+headers = { "Cross-Origin-Opener-Policy" = "same-origin" }   # --header 'Name: value'
+```
+
+A proxy forwards every request whose path is the prefix or below it, with
+the path unchanged (a target path such as `http://host:3000/v1` is put in
+front), `Host` set to the target, and WebSocket upgrades passed through.
+Only `http://` targets are supported. The longest matching prefix wins.
+Headers apply to everything `dev` serves itself, not to proxied responses.
+
 State that should survive the reload after a rebuild goes into
 `lumivy::hot_signal("key", init)`. Under `lumivy dev` its value is kept in
 `sessionStorage`; a manual reload, production builds and native code start

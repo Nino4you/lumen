@@ -28,10 +28,11 @@ cargo install wasm-bindgen-cli --version 0.2.130
 lumivy doctor --wasm
 lumivy check --wasm
 lumivy build --release --json
-lumivy dev --port 8080
+lumivy dev --port 8080 --open --proxy /api=http://127.0.0.1:3000
 ```
 
-`dev` watches for changes and keeps running. All other commands accept
+`dev` watches for changes and keeps running. Its settings can also live in
+`[package.metadata.lumivy.dev]`; see `lumivy --help`. All other commands accept
 `--json`. Use the exit code and the top-level `ok` field to check success.
 See the [JSON contract](../../docs/agents.md#json-contract) and
 [offline guide](guide.md) for examples.

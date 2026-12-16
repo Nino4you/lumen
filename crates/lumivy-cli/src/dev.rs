@@ -2,11 +2,13 @@ use crate::args::BuildOpts;
 use crate::bundle::{
     build_watched, copy_static_assets, dist_dir_for, is_asset, resolve_manifest, BuildFailure,
 };
+use crate::devconfig::{DevConfig, DevFlags, Proxy};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -324,15 +326,130 @@ fn write_http_response(
     mut stream: TcpStream,
     status: &str,
     content_type: &str,
+    extra: &[(String, String)],
     body: &[u8],
 ) -> std::io::Result<()> {
-    let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+    let mut header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n",
         body.len()
     );
+    for (name, value) in extra {
+        header.push_str(name);
+        header.push_str(": ");
+        header.push_str(value);
+        header.push_str("\r\n");
+    }
+    header.push_str("\r\n");
     stream.write_all(header.as_bytes())?;
     stream.write_all(body)?;
     stream.flush()
+}
+
+/// Largest request head read before routing.
+const HEAD_MAX: usize = 64 * 1024;
+
+/// Reads until the end of the request head (or `HEAD_MAX`). Returns every
+/// byte read, which may include the start of the body.
+fn read_head(stream: &TcpStream) -> Option<Vec<u8>> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = (&*stream).read(&mut chunk).ok()?;
+        if n == 0 {
+            return (!buf.is_empty()).then_some(buf);
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= HEAD_MAX {
+            return Some(buf);
+        }
+    }
+}
+
+/// Rewrites the request head for `proxy`: target path, `Host`, and
+/// `Connection: close` unless the client asks for an upgrade (WebSocket).
+fn proxy_head(head: &str, path: &str, proxy: &Proxy) -> String {
+    let mut lines = head.split("\r\n");
+    let first = lines.next().unwrap_or_default();
+    let mut parts = first.splitn(3, ' ');
+    let method = parts.next().unwrap_or("GET");
+    let _ = parts.next();
+    let version = parts.next().unwrap_or("HTTP/1.1");
+    let mut out = format!("{method} {}{path} {version}\r\n", proxy.base);
+    let mut upgrade = false;
+    let mut rest = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        let name = line.split(':').next().unwrap_or_default().trim();
+        if name.eq_ignore_ascii_case("upgrade") {
+            upgrade = true;
+        }
+        if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("connection") {
+            if name.eq_ignore_ascii_case("connection")
+                && line.to_ascii_lowercase().contains("upgrade")
+            {
+                rest.push(line);
+            }
+            continue;
+        }
+        rest.push(line);
+    }
+    out.push_str(&format!("Host: {}\r\n", proxy.authority));
+    for line in rest {
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    if !upgrade {
+        out.push_str("Connection: close\r\n");
+    }
+    out.push_str("\r\n");
+    out
+}
+
+/// Forwards the request to `proxy` and pipes bytes both ways until one side
+/// closes. `buf` is everything read from the client so far.
+fn forward(client: TcpStream, buf: &[u8], path: &str, proxy: &Proxy, headers: &[(String, String)]) {
+    let split = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map_or(buf.len(), |p| p + 4);
+    let head = String::from_utf8_lossy(&buf[..split]);
+    let mut upstream = match TcpStream::connect(&proxy.authority) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!(
+                "[lumivy] proxy {} -> {}: {e}",
+                proxy.prefix, proxy.authority
+            );
+            let msg = format!(
+                "lumivy dev: proxy target {} unreachable: {e}",
+                proxy.authority
+            );
+            let _ = write_http_response(
+                client,
+                "502 Bad Gateway",
+                "text/plain; charset=utf-8",
+                headers,
+                msg.as_bytes(),
+            );
+            return;
+        }
+    };
+    let out = proxy_head(&head, path, proxy);
+    if upstream.write_all(out.as_bytes()).is_err() || upstream.write_all(&buf[split..]).is_err() {
+        return;
+    }
+    let (Ok(mut up_read), Ok(mut client_read)) = (upstream.try_clone(), client.try_clone()) else {
+        return;
+    };
+    let mut client_write = client;
+    thread::spawn(move || {
+        let _ = std::io::copy(&mut client_read, &mut upstream);
+        let _ = upstream.shutdown(std::net::Shutdown::Write);
+    });
+    let _ = std::io::copy(&mut up_read, &mut client_write);
+    let _ = client_write.shutdown(std::net::Shutdown::Both);
 }
 
 fn serve_sse_events(mut stream: TcpStream, bus: &ReloadBus) {
@@ -373,35 +490,61 @@ fn serve_sse_events(mut stream: TcpStream, bus: &ReloadBus) {
     }
 }
 
-fn handle_client(stream: TcpStream, dist_dir: &Path, bus: &ReloadBus) {
-    let mut buf = [0u8; 4096];
-    let Ok(n) = (&stream).read(&mut buf) else {
+/// What every request handler needs.
+struct Server {
+    dist_dir: PathBuf,
+    bus: Arc<ReloadBus>,
+    cfg: DevConfig,
+}
+
+fn handle_client(stream: TcpStream, srv: &Server) {
+    let Some(buf) = read_head(&stream) else {
         return;
     };
-    let req = String::from_utf8_lossy(&buf[..n]);
+    let req = String::from_utf8_lossy(&buf);
     let raw_path = req
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
-        .unwrap_or("/");
+        .unwrap_or("/")
+        .to_string();
     let clean = raw_path.split('?').next().unwrap_or("/");
+    let headers = &srv.cfg.headers;
 
     if clean == "/__lumivy_events" {
-        serve_sse_events(stream, bus);
+        serve_sse_events(stream, &srv.bus);
         return;
     }
 
     if clean == "/__lumivy_version" {
-        let v = bus.current_ok().to_string();
-        let _ = write_http_response(stream, "200 OK", "text/plain; charset=ascii", v.as_bytes());
+        let v = srv.bus.current_ok().to_string();
+        let _ = write_http_response(
+            stream,
+            "200 OK",
+            "text/plain; charset=ascii",
+            headers,
+            v.as_bytes(),
+        );
+        return;
+    }
+
+    if let Some(proxy) = srv.cfg.proxy_for(&raw_path) {
+        forward(stream, &buf, &raw_path, proxy, headers);
         return;
     }
 
     let Some(rel) = safe_rel_path(clean) else {
-        let _ = write_http_response(stream, "400 Bad Request", "text/plain", b"bad path");
+        let _ = write_http_response(
+            stream,
+            "400 Bad Request",
+            "text/plain",
+            headers,
+            b"bad path",
+        );
         return;
     };
 
+    let dist_dir = &srv.dist_dir;
     let mut target = if clean == "/" || rel.as_os_str().is_empty() {
         dist_dir.join("index.html")
     } else {
@@ -414,11 +557,33 @@ fn handle_client(stream: TcpStream, dist_dir: &Path, bus: &ReloadBus) {
 
     match fs::read(&target) {
         Ok(bytes) => {
-            let _ = write_http_response(stream, "200 OK", mime_type(&target), &bytes);
+            let _ = write_http_response(stream, "200 OK", mime_type(&target), headers, &bytes);
         }
         Err(_) => {
-            let _ = write_http_response(stream, "404 Not Found", "text/plain", b"not found");
+            let _ =
+                write_http_response(stream, "404 Not Found", "text/plain", headers, b"not found");
         }
+    }
+}
+
+/// Opens `url` in the default browser; failures only log.
+fn open_browser(url: &str) {
+    let mut cmd = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
+    } else {
+        Command::new("xdg-open")
+    };
+    let res = cmd
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Err(e) = res {
+        eprintln!("[lumivy] could not open a browser: {e}");
     }
 }
 
@@ -446,8 +611,9 @@ type Mtimes = BTreeMap<PathBuf, SystemTime>;
 /// Shell page served until the first build succeeds, so the overlay can show.
 const FALLBACK_INDEX: &str = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>lumivy dev</title></head><body></body></html>";
 
-pub(crate) fn cmd_dev(opts: BuildOpts, port: u16) -> Result<(), String> {
+pub(crate) fn cmd_dev(opts: BuildOpts, flags: DevFlags) -> Result<(), String> {
     let manifest = resolve_manifest(&opts)?;
+    let cfg = DevConfig::load(&manifest, &flags)?;
     let bus = Arc::new(ReloadBus::new(1));
     let first = build_watched(&opts, &manifest, true, Some(&mut || false));
     let dist_dir = match first {
@@ -500,17 +666,38 @@ pub(crate) fn cmd_dev(opts: BuildOpts, port: u16) -> Result<(), String> {
         )
     });
 
-    let addr = format!("127.0.0.1:{port}");
+    let addr = if cfg.host.contains(':') && !cfg.host.starts_with('[') {
+        format!("[{}]:{}", cfg.host, cfg.port)
+    } else {
+        format!("{}:{}", cfg.host, cfg.port)
+    };
     let listener = TcpListener::bind(&addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
     let bound = listener
         .local_addr()
         .map_err(|e| format!("read server address: {e}"))?;
-    println!("[lumivy] serving http://{bound}");
+    let local = if bound.ip().is_unspecified() {
+        format!("http://localhost:{}", bound.port())
+    } else {
+        format!("http://{bound}")
+    };
+    println!("[lumivy] serving {local}");
+    if bound.ip().is_unspecified() {
+        println!("[lumivy] listening on all interfaces ({bound}); reachable from your network");
+    }
+    for p in &cfg.proxies {
+        println!(
+            "[lumivy] proxy {} -> http://{}{}",
+            p.prefix, p.authority, p.base
+        );
+    }
+    if cfg.open {
+        open_browser(&local);
+    }
 
+    let srv = Arc::new(Server { dist_dir, bus, cfg });
     for stream in listener.incoming().flatten() {
-        let dist = dist_dir.clone();
-        let bus_c = Arc::clone(&bus);
-        thread::spawn(move || handle_client(stream, &dist, &bus_c));
+        let srv = Arc::clone(&srv);
+        thread::spawn(move || handle_client(stream, &srv));
     }
     Ok(())
 }
