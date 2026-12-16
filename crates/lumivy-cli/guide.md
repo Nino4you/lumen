@@ -479,6 +479,28 @@ Under `lumivy dev` the value survives the automatic reload after a rebuild.
 A manual reload and production builds start from the initial value. Keys
 must be unique. CSS changes are applied without a reload.
 
+## lazy
+
+Load code on first use and keep the start bundle small.
+
+```rust
+use lumivy::{lazy, view, View};
+
+#[lazy]
+fn report(rows: Vec<u32>) -> View {
+    let total: u32 = rows.iter().sum();
+    view! { <p>"Total " {total}</p> }
+}
+
+let v = lumivy::task::block_on(report(vec![1, 2, 3]));
+assert_eq!(lumivy::render_to_string(&v), "<p>Total 6</p>");
+```
+
+`#[lazy]` makes the function `async`. Split builds put its body in a chunk
+fetched on the first `.await`; other builds call it directly. Check sizes
+with `lumivy build --release --breakdown` and set limits in
+`[package.metadata.lumivy.budget]`.
+
 ## errors
 
 Diagnose common compile errors and stale UI.

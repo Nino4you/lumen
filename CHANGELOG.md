@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `#[lumivy::lazy]` turns `fn f(args) -> T` into `async fn f(args) -> T`
+  whose body can load from a WebAssembly chunk on first call. Without a
+  split build the body runs directly and the future is ready on its first
+  poll. `#[lazy(name)]` groups functions into one chunk. See
+  `docs/code-splitting.md`.
+
 - `lumivy build` reports the size of every `.wasm`, `.js` and `.css` file in
   the bundle, raw and gzip, plus the initial load (everything except
   `chunks/`). Gzip sizes come from a built-in encoder equal to zlib level 9,
