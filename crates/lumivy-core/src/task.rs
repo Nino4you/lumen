@@ -96,6 +96,33 @@ pub fn abort_current() {
     }
 }
 
+struct TaskStateGuard {
+    prev_task: Option<(u32, u32)>,
+    prev_abort: bool,
+}
+
+impl TaskStateGuard {
+    fn enter(task: (u32, u32)) -> Self {
+        let prev_task = CURRENT_TASK.with(|c| c.replace(Some(task)));
+        let prev_abort = ABORT_CURRENT.with(|c| c.replace(false));
+        Self {
+            prev_task,
+            prev_abort,
+        }
+    }
+
+    fn abort_requested(&self) -> bool {
+        ABORT_CURRENT.with(Cell::get)
+    }
+}
+
+impl Drop for TaskStateGuard {
+    fn drop(&mut self) {
+        CURRENT_TASK.with(|c| c.set(self.prev_task));
+        ABORT_CURRENT.with(|c| c.set(self.prev_abort));
+    }
+}
+
 /// Handle to a spawned task. Dropping it does not cancel the task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskHandle {
@@ -206,14 +233,13 @@ pub fn run_until_stalled() -> usize {
                     continue;
                 };
                 polls += 1;
-                let prev_task = CURRENT_TASK.with(|c| c.replace(Some((idx, gen))));
-                let prev_abort = ABORT_CURRENT.with(|c| c.replace(false));
+                let guard = TaskStateGuard::enter((idx, gen));
                 let done = fut
                     .as_mut()
                     .poll(&mut Context::from_waker(&waker))
                     .is_ready();
-                let abort = ABORT_CURRENT.with(|c| c.replace(prev_abort));
-                CURRENT_TASK.with(|c| c.set(prev_task));
+                let abort = guard.abort_requested();
+                drop(guard);
                 let mut slots = ex.slots.borrow_mut();
                 let slot = &mut slots[idx as usize];
                 let aborted = matches!(slot, Slot::Aborted(_));

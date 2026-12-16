@@ -24,3 +24,23 @@ fn abort_current_frees_a_pending_task_and_drops_its_future() {
     assert!(!handle.is_pending());
     assert!(dropped.get());
 }
+
+#[test]
+fn nested_panic_does_not_cancel_the_outer_task() {
+    let handle = spawn_local(async {
+        spawn_local(async {
+            abort_current();
+            panic!("inner task panic");
+        });
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_until_stalled));
+        assert!(caught.is_err());
+        pending::<()>().await;
+    });
+    run_until_stalled();
+    assert!(
+        handle.is_pending(),
+        "outer task must not inherit inner abort"
+    );
+    handle.abort();
+    run_until_stalled();
+}

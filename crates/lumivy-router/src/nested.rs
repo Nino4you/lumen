@@ -31,6 +31,7 @@ use crate::router::Router;
 use crate::Params;
 use lumivy_core::{untrack, Computed};
 use lumivy_view::{dyn_view, View};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::rc::Rc;
 
@@ -152,15 +153,14 @@ impl Routes {
 
     fn lazy_chunks(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
-        let mut seen = Vec::new();
+        let mut seen = BTreeSet::new();
         self.flatten("", &mut Vec::new(), &mut |pattern, chain| {
-            if seen.contains(&pattern) {
+            if !seen.insert(pattern.clone()) {
                 return;
             }
             if let Some(Entry::Lazy { chunk, .. }) = chain.last().map(|e| &**e) {
-                out.push((pattern.clone(), chunk.clone()));
+                out.push((pattern, chunk.clone()));
             }
-            seen.push(pattern);
         });
         out
     }

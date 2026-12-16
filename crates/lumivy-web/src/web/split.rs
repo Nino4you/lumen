@@ -19,9 +19,16 @@ const READY = new Map();
 const LOADS = new Map();
 const STATE = [];
 const ERROR = [];
+const FREE = [];
 const BASE = new URL('../../', import.meta.url);
 function imports(exports, table) {
     return { main: Object.assign({ __lumivy_table: table }, exports) };
+}
+function alloc_state() {
+    const id = FREE.length ? FREE.pop() : STATE.length;
+    STATE[id] = 0;
+    ERROR[id] = '';
+    return id;
 }
 function instantiate(chunk, exports, table) {
     let p = CHUNKS.get(chunk);
@@ -48,29 +55,38 @@ export function ls_load(chunk, entry, exports, table) {
     const key = chunk + '\\0' + entry;
     const known = LOADS.get(key);
     if (known !== undefined) return known;
-    const id = STATE.length;
+    const id = alloc_state();
     LOADS.set(key, id);
-    STATE.push(0);
+    const release = () => queueMicrotask(() => {
+        if (STATE[id] === -1) {
+            STATE[id] = 0;
+            ERROR[id] = '';
+            FREE.push(id);
+        }
+    });
     const settle = (ex) => {
         const f = ex[entry];
         try {
             if (!f) throw new Error(ex.error || 'no export ' + entry);
             STATE[id] = table.grow(1, f);
+            return false;
         } catch (e) {
             STATE[id] = -1;
             ERROR[id] = 'chunk `' + chunk + '`: ' + e;
             LOADS.delete(key);
+            return true;
         }
     };
     const ready = READY.get(chunk);
     if (ready && ready[entry]) {
-        settle(ready);
+        if (settle(ready)) release();
         return id;
     }
     const own = exports[entry];
     (own ? Promise.resolve({ [entry]: own }) : instantiate(chunk, exports, table)).then((ex) => {
-        settle(ex);
+        const failed = settle(ex);
         exports.__lumivy_chunk_ready();
+        if (failed) release();
     });
     return id;
 }
