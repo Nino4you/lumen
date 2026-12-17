@@ -12,6 +12,30 @@
 - **Miri and semver checks**: a separate CI job runs the `lumivy-core` tests under Miri with nightly Rust (fixing a scheduler pointer-provenance UB), and an informational CI job runs `cargo-semver-checks` for the public `lumivy` API against `v0.3.0`.
 - **Before 1.0, items 1 to 4**: `#[non_exhaustive]` public enums, `Router::current()`, one reactive `error_boundary`, `SsrData` on `Transfer`. See [stability.md](stability.md#before-10).
 
+## Selected additions for 0.4
+
+Pulled forward from the resumability review and the 0.5/1.1 ideas. Experimental items stay opt-in and feature-gated until measurements justify them.
+
+### Resumability and islands
+
+- **Independently loadable event handlers** (experimental handler-level resumability): name handlers, capture only explicitly serializable state, and load handler code in its own chunk without reconstructing the island component. Compare HTML overhead, chunk requests and interaction latency against ordinary lazy islands, and promote only with a measurable win.
+- **Harden lazy-island event replay and lifecycle**: preserve input values per queued event instead of re-reading the target after loading, define overflow behavior, browser-test typing, checkboxes, submit and retry, and make removing or replacing an island release its effects and listeners (`root.forget()` currently keeps islands alive until page unload).
+- **Deployment-safe split chunks**: give chunks build-specific paths or a compatibility check between main and chunk, so an old tab cannot instantiate a chunk from a newer deployment against stale memory or table offsets.
+
+### Fast pages and tooling
+
+- **Automatic lazy-route hydration**: resolve required route chunks before hydration without an app-level call that builds the page twice.
+- **Scoped, cancellable resources**: abort in-flight `fetch` requests when the owning scope or route is disposed, not just ignore stale results.
+- **Headless virtualized lists**: fixed-height rows first; expose visible range and spacer calculations, keep all styling in applications, and mount effects and DOM only for visible rows.
+- **Lens hydration diagnostics**: show reused, replaced and unexpectedly created DOM nodes plus restored signal mismatches with source locations, feature-gated like Lens.
+- **Interaction performance budgets**: extend Lens/testing contracts and browser checks with chunk requests, hydration work and first-interaction latency, with CI-safe tolerances.
+
+### Release readiness
+
+- **Manually approved release workflow**: release dry run, fixed crate publish order (`lumivy-template` before `lumivy-macros` and `lumivy-cli`), uniform version sync, manual approval and publishing CI.
+- **Community files**: Code of Conduct, Security Policy, issue and PR templates.
+- **Rebase roadmap dates**: align the 0.4 and 0.5 targets (the current 0.4 spring 2027 target sits after the end-of-February 2027 0.5 target).
+
 ## Completed (0.3.0)
 
 - **Hydration of streamed content**: `suspense_stream(key, future, fallback, view)` streams `Transfer` data with its chunk; the browser hydrates swapped regions in place, waits for chunks still in flight, and loads on the client when nothing was streamed. `suspense_future` now runs in the browser too.
@@ -56,7 +80,7 @@
 
 Dates are targets, not promises. Each milestone needs the one before it. Releases happen only after the maintainer's go-ahead. The dates after 0.4 move with it; they get updated once the first resumability steps show how big the work is.
 
-- **0.4 "Lens, dev and fast pages"** (target spring 2027, moved from mid-January because the maintainer pulled code splitting, islands and full resumability into 0.4 on 16 December 2026): template hot reload (done on main), code splitting (bundle budgets, `#[lazy]`, the splitter in `lumivy build --split` and lazy routes done on main), islands (done on main), resumability (experimental: lazy islands with event replay and serialized signal state resumed from `data-state` are done on main; next, event handlers bound from their own code chunks), a release workflow that publishes the crates in a fixed order (`lumivy-template` before `lumivy-macros`) after a manual approval, Miri for `lumivy-core` and `cargo-semver-checks` as an informational CI job (both done on main), community files (code of conduct, security policy, issue and PR templates).
+- **0.4 "Lens, dev and fast pages"** (target spring 2027, moved from mid-January because the maintainer pulled code splitting, islands and full resumability into 0.4 on 16 December 2026): template hot reload (done on main), code splitting (bundle budgets, `#[lazy]`, the splitter in `lumivy build --split` and lazy routes done on main), islands (done on main), resumability (experimental: lazy islands with event replay and serialized signal state resumed from `data-state` are done on main; next, event handlers bound from their own code chunks), a release workflow that publishes the crates in a fixed order (`lumivy-template` before `lumivy-macros`) after a manual approval, Miri for `lumivy-core` and `cargo-semver-checks` as an informational CI job (both done on main), community files (code of conduct, security policy, issue and PR templates), and the [selected additions for 0.4](#selected-additions-for-04).
 - **0.5 "Ready to freeze"** (target end of February 2027): named component props with defaults and optional props (positional props get a deprecation path), an optional axum adapter crate (SSR with streaming, server functions, static files), head and meta tags from views, an `unsafe` audit with `// SAFETY:` comments, Miri across all crates and fuzzing for the `Transfer` JSON, the router and the stream parser, Before 1.0 items 5 and 6, removal of `error_boundary_reactive` and the `Router::current` field, `missing_docs` in every crate.
 - **0.6 "Prove it"** (target end of March 2027): an entry in the js-framework-benchmark and a comparison page against Leptos, Dioxus, Sycamore, Solid and Svelte, reproducible bundle size and SSR throughput numbers on Linux CI, RealWorld (Conduit) and Hacker News reference apps, the website as a book with "coming from Leptos, Dioxus or React" pages, then a public launch.
 - **1.0 release candidate** (target mid-April 2027): Before 1.0 item 7, `cargo-semver-checks` blocking, six weeks of fixes only.
