@@ -21,6 +21,9 @@ pub(crate) enum Cmd {
         wasm: bool,
     },
     Build(BuildOpts),
+    Release {
+        dry_run: bool,
+    },
     Dev {
         build: BuildOpts,
         dev: DevFlags,
@@ -51,6 +54,7 @@ pub(crate) fn help() -> String {
   lumivy doctor [--wasm]                   Check tools and optional browser prerequisites
   lumivy check [PROJECT] [--wasm]          Run native tests, optionally check the WASM lib
   lumivy build [PROJECT] [OPTIONS]         Build a WASM + wasm-bindgen bundle, report sizes
+  lumivy release [--dry-run]               Publish crates in dependency order after approval
   lumivy dev [PROJECT] [OPTIONS] [DEV OPTIONS]  Watch and serve on localhost
 
 PROJECT (choose one, default ./Cargo.toml or todo-app at the repository root)
@@ -96,6 +100,11 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Cmd, String> {
         "-h" | "--help" | "help" => Ok(Cmd::Help),
         "-V" | "--version" | "version" => Ok(Cmd::Version),
         "templates" if args.len() == 1 => Ok(Cmd::Templates),
+        "release" => match &args[1..] {
+            [] => Ok(Cmd::Release { dry_run: false }),
+            [flag] if flag == "--dry-run" => Ok(Cmd::Release { dry_run: true }),
+            _ => Err("usage: lumivy release [--dry-run]".into()),
+        },
         "guide" => match &args[1..] {
             [] => Ok(Cmd::Guide(guide::Query::Index)),
             [topic] if !topic.starts_with('-') => {
@@ -330,6 +339,12 @@ mod tests {
         assert!(dev.open);
         assert_eq!(dev.proxies, ["/api=http://127.0.0.1:3000"]);
         assert_eq!(dev.headers, ["X-A: 1"]);
+        assert!(parse_args(&s(&["release"])).is_ok());
+        assert_eq!(
+            parse_args(&s(&["release", "--dry-run"])).unwrap(),
+            Cmd::Release { dry_run: true }
+        );
+        assert!(parse_args(&s(&["release", "--unknown"])).is_err());
         assert!(parse_args(&s(&["build", "--port", "1"])).is_err());
         assert!(parse_args(&s(&["unknown"])).is_err());
     }

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://nino4you.github.io/lumivy/
+    about: Guides, API recipes and examples
+  - name: Security policy
+    url: https://github.com/Nino4you/lumivy/security/policy
+    about: Report security problems privately

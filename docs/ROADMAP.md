@@ -32,9 +32,9 @@ Pulled forward from the resumability review and the 0.5/1.1 ideas. Experimental 
 
 ### Release readiness
 
-- **Manually approved release workflow**: release dry run, fixed crate publish order (`lumivy-template` before `lumivy-macros` and `lumivy-cli`), uniform version sync, manual approval and publishing CI.
-- **Community files**: Code of Conduct, Security Policy, issue and PR templates.
-- **Rebase roadmap dates**: align the 0.4 and 0.5 targets (the current 0.4 spring 2027 target sits after the end-of-February 2027 0.5 target).
+- **Manually approved release workflow**: release dry run, fixed crate publish order (`lumivy-template` before `lumivy-macros` and `lumivy-cli`), uniform version sync, manual approval and publishing CI (done on main).
+- **Community files**: Code of Conduct, Security Policy, issue and PR templates (done on main).
+- **Rebase roadmap dates**: align the 0.4 and 0.5 targets (done on main).
 
 ## Completed (0.3.0)
 
@@ -78,13 +78,13 @@ Pulled forward from the resumability review and the 0.5/1.1 ideas. Experimental 
 
 ## Milestones to 1.0 (plan, December 2026)
 
-Dates are targets, not promises. Each milestone needs the one before it. Releases happen only after the maintainer's go-ahead. The dates after 0.4 move with it; they get updated once the first resumability steps show how big the work is.
+Dates are targets, not promises. Each milestone needs the one before it. Releases happen only after the maintainer's go-ahead. Dates are adjusted when a milestone grows; the maintainer can move them.
 
-- **0.4 "Lens, dev and fast pages"** (target spring 2027, moved from mid-January because the maintainer pulled code splitting, islands and full resumability into 0.4 on 16 December 2026): template hot reload (done on main), code splitting (bundle budgets, `#[lazy]`, the splitter in `lumivy build --split` and lazy routes done on main), islands (done on main), resumability (experimental: lazy islands with event replay and serialized signal state resumed from `data-state` are done on main; next, event handlers bound from their own code chunks), a release workflow that publishes the crates in a fixed order (`lumivy-template` before `lumivy-macros`) after a manual approval, Miri for `lumivy-core` and `cargo-semver-checks` as an informational CI job (both done on main), community files (code of conduct, security policy, issue and PR templates), and the [selected additions for 0.4](#selected-additions-for-04).
-- **0.5 "Ready to freeze"** (target end of February 2027): named component props with defaults and optional props (positional props get a deprecation path), an optional axum adapter crate (SSR with streaming, server functions, static files), head and meta tags from views, an `unsafe` audit with `// SAFETY:` comments, Miri across all crates and fuzzing for the `Transfer` JSON, the router and the stream parser, Before 1.0 items 5 and 6, removal of `error_boundary_reactive` and the `Router::current` field, `missing_docs` in every crate.
-- **0.6 "Prove it"** (target end of March 2027): an entry in the js-framework-benchmark and a comparison page against Leptos, Dioxus, Sycamore, Solid and Svelte, reproducible bundle size and SSR throughput numbers on Linux CI, RealWorld (Conduit) and Hacker News reference apps, the website as a book with "coming from Leptos, Dioxus or React" pages, then a public launch.
-- **1.0 release candidate** (target mid-April 2027): Before 1.0 item 7, `cargo-semver-checks` blocking, six weeks of fixes only.
-- **1.0** (target June 2027): no API changes from the last release candidate, migration guide from 0.3, stated MSRV policy.
+- **0.4 "Lens, dev and fast pages"** (target end of February 2027; code splitting, islands and full resumability were pulled into 0.4 on 16 December 2026): template hot reload (done on main), code splitting (bundle budgets, `#[lazy]`, the splitter in `lumivy build --split` and lazy routes done on main), islands (done on main), resumability (experimental: lazy islands with event replay and serialized signal state resumed from `data-state` are done on main; next, event handlers bound from their own code chunks), a release workflow that publishes the crates in a fixed order (`lumivy-template` before `lumivy-macros`) after a manual approval (done on main), Miri for `lumivy-core` and `cargo-semver-checks` as an informational CI job (both done on main), community files (code of conduct, security policy, issue and PR templates) (done on main), and the [selected additions for 0.4](#selected-additions-for-04).
+- **0.5 "Ready to freeze"** (target end of April 2027): named component props with defaults and optional props (positional props get a deprecation path), an optional axum adapter crate (SSR with streaming, server functions, static files), head and meta tags from views, an `unsafe` audit with `// SAFETY:` comments, Miri across all crates and fuzzing for the `Transfer` JSON, the router and the stream parser, Before 1.0 items 5 and 6, removal of `error_boundary_reactive` and the `Router::current` field, `missing_docs` in every crate.
+- **0.6 "Prove it"** (target end of June 2027): an entry in the js-framework-benchmark and a comparison page against Leptos, Dioxus, Sycamore, Solid and Svelte, reproducible bundle size and SSR throughput numbers on Linux CI, RealWorld (Conduit) and Hacker News reference apps, the website as a book with "coming from Leptos, Dioxus or React" pages, then a public launch.
+- **1.0 release candidate** (target end of August 2027): Before 1.0 item 7, `cargo-semver-checks` blocking, six weeks of fixes only.
+- **1.0** (target end of October 2027): no API changes from the last release candidate, migration guide from 0.3, stated MSRV policy.
 
 ## Later (1.1 candidate)
 

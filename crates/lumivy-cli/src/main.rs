@@ -10,6 +10,7 @@ mod devserver;
 mod guide;
 mod gzip;
 mod hot;
+mod release;
 mod report;
 mod scaffold;
 mod size;
@@ -121,6 +122,7 @@ fn run(args: &[String], json: bool) -> Result<Report, String> {
             }
             Ok(report)
         }
+        Cmd::Release { dry_run } => release::run(dry_run, json),
         Cmd::Dev { build, dev } => {
             if json {
                 return Err("dev is interactive. Use build --json for one bundle".into());
