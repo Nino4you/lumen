@@ -88,7 +88,7 @@ toward the initial load.
 |---|---:|---:|---:|
 | demo | 13,373 B | 19,999 B | 24,000 B |
 | todo-app | 46,646 B | 54,086 B | 62,000 B |
-| fullstack-app (`--split`) | 161,041 B | 173,838 B | 176,000 B |
+| fullstack-app (`--split`) | 164,645 B | 178,434 B | 180,000 B |
 
 ## Live Browser DOM Benchmark (`examples/dom-bench`)
 
@@ -130,3 +130,19 @@ Counters not named must stay 0. The native DOM is not compiled for
 
 1. Hard invariants (`ssr_alloc_count <= 1`, `zero_alloc_miss == 0`, diamond/batch run counts) are enforced deterministically by `cargo test --workspace`.
 2. Latency or allocation regressions exceeding **+20%** against the current `main` baseline on the same machine (`--release`, median of 5 runs) block changes until explained or optimized.
+
+## Interaction budgets
+
+Browser smoke tests also bound runtime behavior with CI-safe tolerances:
+
+- **Chunk requests:** each lazy island or route chunk is requested at most once
+  per page (the fullstack smoke checks `lazy_form.wasm` and
+  `lazy_counter.wasm` individually).
+- **Hydration work:** with the `lens` feature enabled,
+  `lumivy::lens::hydration_report()` reports reused, replaced and unexpected
+  DOM nodes plus restored-signal mismatches with their source locations. The
+  Lens overlay shows the same summary after hydration.
+- **First-interaction latency:** the islands smoke test requires the eager
+  counter click to update within 1500 ms and the slow form's hydration after
+  its chunk arrives to finish within 3000 ms. These are regression bounds for
+  CI, not benchmark targets; tighten them only after measuring on the runner.

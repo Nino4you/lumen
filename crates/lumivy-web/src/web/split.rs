@@ -42,18 +42,26 @@ function reclaim(id) {
 function instantiate(chunk, exports, table) {
     let p = CHUNKS.get(chunk);
     if (!p) {
-        const res = fetch(new URL('chunks/' + chunk + '.wasm', BASE)).then((r) => {
-            if (!r.ok) throw new Error('HTTP ' + r.status);
-            return r;
-        });
         const imp = imports(exports, table);
-        const promise = (WebAssembly.instantiateStreaming
-            ? WebAssembly.instantiateStreaming(res, imp)
-            : res.then((r) => r.arrayBuffer()).then((b) => WebAssembly.instantiate(b, imp))
-        ).then((r) => r.instance.exports, (e) => {
-            if (CHUNKS.get(chunk) === promise) CHUNKS.delete(chunk);
-            return { error: String(e) };
-        });
+        const expected = (typeof globalThis !== 'undefined' && globalThis.__lumivyBuild) || '';
+        const promise = fetch(new URL('chunks/' + chunk + '.wasm', BASE))
+            .then((r) => {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.arrayBuffer();
+            })
+            .then((buf) => {
+                if (expected) {
+                    const text = new TextDecoder().decode(new Uint8Array(buf));
+                    if (!text.includes('lumivy-build' + expected)) {
+                        throw new Error('chunk `' + chunk + '` is from a different build');
+                    }
+                }
+                return WebAssembly.instantiate(buf, imp);
+            })
+            .then((r) => r.instance.exports, (e) => {
+                if (CHUNKS.get(chunk) === promise) CHUNKS.delete(chunk);
+                return { error: String(e) };
+            });
         p = promise;
         CHUNKS.set(chunk, p);
         p.then((ex) => { if (!ex.error) READY.set(chunk, ex); });

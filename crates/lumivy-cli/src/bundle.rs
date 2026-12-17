@@ -223,6 +223,39 @@ fn wasm_opt(path: &Path) {
 struct SplitFiles {
     main: PathBuf,
     chunks: Vec<crate::split::Chunk>,
+    build_id: String,
+}
+
+fn build_hash(bytes: &[u8]) -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    for &byte in bytes {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn append_custom_section(bytes: &mut Vec<u8>, name: &str, data: &[u8]) {
+    fn leb(mut value: usize, out: &mut Vec<u8>) {
+        loop {
+            let mut byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if value == 0 {
+                break;
+            }
+        }
+    }
+    let mut payload = Vec::with_capacity(name.len() + data.len() + 5);
+    leb(name.len(), &mut payload);
+    payload.extend_from_slice(name.as_bytes());
+    payload.extend_from_slice(data);
+    bytes.push(0);
+    leb(payload.len(), bytes);
+    bytes.extend_from_slice(&payload);
 }
 
 fn split_module(wasm_in: &Path, pkg_name: &str) -> Result<SplitFiles, String> {
@@ -250,8 +283,13 @@ fn split_module(wasm_in: &Path, pkg_name: &str) -> Result<SplitFiles, String> {
         bytes.len(),
         started.elapsed().as_millis()
     );
+    let build_id = build_hash(&bytes);
     fs::write(&main, bytes).map_err(|e| format!("write {}: {e}", main.display()))?;
-    Ok(SplitFiles { main, chunks })
+    Ok(SplitFiles {
+        main,
+        chunks,
+        build_id,
+    })
 }
 
 /// Why a watched build produced no bundle.
@@ -449,6 +487,22 @@ pub(crate) fn build_watched(
         }
     }
 
+    if let Some(split) = &split {
+        for path in &chunk_files {
+            let mut bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+            append_custom_section(&mut bytes, "lumivy-build", split.build_id.as_bytes());
+            fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
+        }
+        let js_path = dist_dir.join(format!("{pkg_name}.js"));
+        if js_path.exists() {
+            let mut js = fs::read_to_string(&js_path).map_err(|e| format!("read js: {e}"))?;
+            js.push_str(&format!(
+                "\nglobalThis.__lumivyBuild = \"{}\";\n",
+                split.build_id
+            ));
+            fs::write(&js_path, js).map_err(|e| format!("write js: {e}"))?;
+        }
+    }
     if let Ok(meta) = fs::metadata(&bg_wasm) {
         eprintln!(
             "[lumivy] bundle: {} ({} bytes)",

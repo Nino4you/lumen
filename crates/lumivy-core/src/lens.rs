@@ -199,6 +199,92 @@ fn push_origin(out: &mut String, origin: Option<Origin>) {
     out.push_str(&format!(":{}:{}\"", o.line(), o.column()));
 }
 
+/// Diagnostics collected while hydrating a page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HydrationReport {
+    /// Nodes reused from the server-rendered DOM.
+    pub reused: usize,
+    /// Matching slots with a different node that had to be replaced.
+    pub replaced: usize,
+    /// Nodes created where the server DOM had nothing.
+    pub unexpected: usize,
+    /// Restored signals that were missing or did not decode, as `file:line:col`.
+    pub signal_mismatches: Vec<String>,
+}
+
+impl HydrationReport {
+    /// Number of restored signal mismatches.
+    pub fn mismatched_signals(&self) -> usize {
+        self.signal_mismatches.len()
+    }
+
+    /// One-line summary for the Lens overlay and test assertions.
+    pub fn summary(&self) -> String {
+        let total = self.reused + self.replaced + self.unexpected + self.mismatched_signals();
+        if total == 0 {
+            return String::new();
+        }
+        let mut out = format!(
+            "{} reused, {} replaced, {} unexpected, {} signal mismatch{}",
+            self.reused,
+            self.replaced,
+            self.unexpected,
+            self.signal_mismatches.len(),
+            if self.signal_mismatches.len() == 1 {
+                ""
+            } else {
+                "es"
+            }
+        );
+        if let Some(first) = self.signal_mismatches.first() {
+            out.push_str(" (");
+            out.push_str(first);
+            out.push(')');
+        }
+        out
+    }
+}
+
+thread_local! {
+    static HYDRATION: RefCell<HydrationReport> = RefCell::new(HydrationReport::default());
+}
+
+/// Snapshot of the hydration diagnostics collected since the last reset.
+pub fn hydration_report() -> HydrationReport {
+    HYDRATION.with(|report| report.borrow().clone())
+}
+
+/// Clear the hydration diagnostics before a new hydration pass.
+pub fn reset_hydration_report() {
+    HYDRATION.with(|report| *report.borrow_mut() = HydrationReport::default());
+}
+
+#[doc(hidden)]
+pub fn record_hydration_reused() {
+    HYDRATION.with(|report| report.borrow_mut().reused += 1);
+}
+
+#[doc(hidden)]
+pub fn record_hydration_replaced() {
+    HYDRATION.with(|report| report.borrow_mut().replaced += 1);
+}
+
+#[doc(hidden)]
+pub fn record_hydration_unexpected() {
+    HYDRATION.with(|report| report.borrow_mut().unexpected += 1);
+}
+
+#[doc(hidden)]
+pub fn record_hydration_signal_mismatch(origin: Origin) {
+    let text = origin.to_string();
+    HYDRATION.with(|report| {
+        let mut report = report.borrow_mut();
+        if report.signal_mismatches.last() != Some(&text) {
+            report.signal_mismatches.push(text);
+        }
+    });
+}
+
 thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
     static EVENTS: RefCell<Vec<TraceEvent>> = const { RefCell::new(Vec::new()) };

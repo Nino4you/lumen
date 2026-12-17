@@ -22,6 +22,7 @@ mod control;
 mod convert;
 pub mod each;
 pub mod event;
+mod handler;
 pub mod html;
 pub mod interpolate;
 mod island;
@@ -113,3 +114,4 @@ mod tests {
         assert_eq!(render_to_string(&v), r#"<input type="text">"#);
     }
 }
+pub use handler::{handler, handler_on, HANDLER_TAG};

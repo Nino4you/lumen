@@ -10,6 +10,24 @@ use lumivy_view::{
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[inline]
+fn lens_reused() {
+    #[cfg(feature = "lens")]
+    lumivy_core::lens::record_hydration_reused();
+}
+
+#[inline]
+fn lens_replaced() {
+    #[cfg(feature = "lens")]
+    lumivy_core::lens::record_hydration_replaced();
+}
+
+#[inline]
+fn lens_unexpected() {
+    #[cfg(feature = "lens")]
+    lumivy_core::lens::record_hydration_unexpected();
+}
+
 fn hydrate_static_text<B: DomBackend>(
     backend: &B,
     s: &str,
@@ -22,8 +40,10 @@ fn hydrate_static_text<B: DomBackend>(
     if let Some(cur) = cursor.as_ref().filter(|n| backend.is_text_node(n)).cloned() {
         let _ = backend.split_text_if_prefix(&cur, s);
         *cursor = backend.next_sibling(&cur);
+        lens_reused();
         vec![cur]
     } else {
+        lens_unexpected();
         let t = backend.create_text(s);
         backend.insert_before_in_parent(parent, &t, cursor.as_ref());
         vec![t]
@@ -413,9 +433,15 @@ pub(crate) fn hydrate_view<B: DomBackend>(
         View::Dynamic(sig) => {
             if let Some(cur) = cursor.as_ref().filter(|n| backend.is_text_node(n)).cloned() {
                 *cursor = backend.next_sibling(&cur);
+                lens_reused();
                 backend.bind_existing_text_dyn(&cur, *sig, scope);
                 vec![cur]
             } else {
+                if cursor.is_some() {
+                    lens_replaced();
+                } else {
+                    lens_unexpected();
+                }
                 let nodes = backend.build_view(view, scope);
                 for n in &nodes {
                     backend.insert_before_in_parent(parent, n, cursor.as_ref());
@@ -429,6 +455,11 @@ pub(crate) fn hydrate_view<B: DomBackend>(
                 backend.bind_existing_text_dt(&cur, dt, scope);
                 vec![cur]
             } else {
+                if cursor.is_some() {
+                    lens_replaced();
+                } else {
+                    lens_unexpected();
+                }
                 let nodes = backend.build_view(view, scope);
                 for n in &nodes {
                     backend.insert_before_in_parent(parent, n, cursor.as_ref());
@@ -456,6 +487,7 @@ pub(crate) fn hydrate_view<B: DomBackend>(
                 .cloned()
             {
                 *cursor = backend.next_sibling(&cur);
+                lens_reused();
                 backend.hydrate_existing_element(&cur, e, scope);
                 if !e.children.is_empty() {
                     let (_, child_svg) = svg_ns_for(&e.tag, backend.svg_ns());
@@ -484,6 +516,11 @@ pub(crate) fn hydrate_view<B: DomBackend>(
                 }
                 vec![cur]
             } else {
+                if cursor.is_some() {
+                    lens_replaced();
+                } else {
+                    lens_unexpected();
+                }
                 let nodes = backend.build_view(view, scope);
                 for n in &nodes {
                     backend.insert_before_in_parent(parent, n, cursor.as_ref());
@@ -496,6 +533,11 @@ pub(crate) fn hydrate_view<B: DomBackend>(
         View::KeyedList(kl) => hydrate_keyed_list(backend, kl, parent, cursor, scope),
         // Unknown variant: render fresh instead of adopting SSR nodes.
         _ => {
+            if cursor.is_some() {
+                lens_replaced();
+            } else {
+                lens_unexpected();
+            }
             let nodes = backend.build_view(view, scope);
             for n in &nodes {
                 backend.insert_before_in_parent(parent, n, cursor.as_ref());

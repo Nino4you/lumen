@@ -222,6 +222,8 @@ pub fn spawn_local(
 #[cfg(target_arch = "wasm32")]
 pub use web::fetch::{fetch_text, FetchResponse};
 #[cfg(target_arch = "wasm32")]
+pub use web::handlers::{rescan_handlers, Handlers};
+#[cfg(target_arch = "wasm32")]
 pub use web::islands::{rescan_islands, Islands};
 #[cfg(all(target_arch = "wasm32", feature = "split"))]
 #[doc(hidden)]
@@ -270,6 +272,44 @@ impl Islands {
     pub fn start(self) -> usize {
         0
     }
+}
+
+/// Native stand-in for the experimental browser handler registry.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use = "call .start() to bind handlers"]
+#[derive(Default)]
+pub struct Handlers {
+    _private: (),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Handlers {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[doc(hidden)]
+    pub fn __lazy() -> Self {
+        Self::default()
+    }
+
+    pub fn add_lazy<P, F, Fut>(self, _name: &'static str, _factory: F) -> Self
+    where
+        P: lumivy_core::Transfer + 'static,
+        F: Fn(P) -> Fut + 'static,
+        Fut: std::future::Future<Output = View> + 'static,
+    {
+        self
+    }
+
+    pub fn start(self) -> usize {
+        0
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn rescan_handlers() -> usize {
+    0
 }
 
 /// Native fallback for `rescan_islands`: always 0.

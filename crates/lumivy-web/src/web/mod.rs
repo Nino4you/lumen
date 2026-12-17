@@ -3,6 +3,7 @@ pub(crate) mod bridge;
 mod delegated;
 mod event;
 pub(crate) mod fetch;
+pub(crate) mod handlers;
 pub mod hooks;
 pub mod hot;
 #[cfg(debug_assertions)]
@@ -369,6 +370,8 @@ fn attach_arena<const REUSE: bool>(view: &View, container: &ArenaRef, scope: Sco
     let backend = WebDom;
     let prev_svg = backend.set_svg_ns(bridge::is_svg_parent(container.id()));
     if REUSE {
+        #[cfg(feature = "lens")]
+        lumivy_core::lens::reset_hydration_report();
         let mut cursor = bridge::first_child(container.id());
         scope.run(|| {
             let _ = hydrate_view(&backend, view, container, &mut cursor, scope);

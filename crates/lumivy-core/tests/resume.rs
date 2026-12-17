@@ -227,3 +227,16 @@ fn capture_keeps_signal_alive_when_scope_disposes_early() {
     });
     assert_eq!(state.as_deref(), Some(r#"["11"]"#));
 }
+
+#[cfg(feature = "lens")]
+#[test]
+fn missing_state_records_signal_mismatch() {
+    lumivy_core::lens::reset_hydration_report();
+    let (a, b) = __with_resume_state(r#"["7"]"#, || {
+        (resumable_signal(0i64).get(), resumable_signal(5i64).get())
+    });
+    assert_eq!((a, b), (7, 5));
+    let report = lumivy_core::lens::hydration_report();
+    assert_eq!(report.mismatched_signals(), 1);
+    assert!(report.signal_mismatches[0].contains("resume.rs"));
+}

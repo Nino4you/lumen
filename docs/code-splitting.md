@@ -145,6 +145,8 @@ including trailing slashes and percent-encoded paths.
 
 ### Limits
 
+Every chunk carries a build identifier checked before instantiation; an old page rejects chunks from a newer deployment instead of running them against stale memory and table offsets.
+
 - Address-taken functions and data move when only one chunk uses them.
   Functions or data that main also uses, data shared by two chunks, and
   passive segments stay in the main module. Memory addresses do not move:

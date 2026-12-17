@@ -64,12 +64,12 @@ pub use lumivy_view::{
     static_text, text, try_view, virtual_range, when, AsyncSuspenseView, AsyncWrite, AttrOutput,
     AttrValue, DynamicText, DynamicView, Element, ElementBuilder, ErrorBoundaryOutput, Event,
     EventSource, HydrateOn, Key, KeyedListView, NodeRef, ShowView, StreamOptions, TextPart, View,
-    ViewThunk, VirtualRange, ISLAND_TAG, STREAM_SWAP_JS,
+    ViewThunk, VirtualRange, HANDLER_TAG, ISLAND_TAG, STREAM_SWAP_JS,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use lumivy_view::{
-    current_event, dyn_view, el, error_boundary, for_each, fragment, island, island_with,
-    keyed_list, portal, show, show_or, suspense, suspense_future, suspense_resource,
+    current_event, dyn_view, el, error_boundary, for_each, fragment, handler, handler_on, island,
+    island_with, keyed_list, portal, show, show_or, suspense, suspense_future, suspense_resource,
     suspense_stream, virtual_list,
 };
 
@@ -170,6 +170,23 @@ mod wasm_facade {
     pub fn current_event() -> Option<Event> {
         __hooks::enable_current_event();
         lumivy_view::current_event()
+    }
+
+    #[inline]
+    pub fn handler<P: lumivy_core::Transfer>(name: &'static str, state: P, child: View) -> View {
+        __hooks::enable_element();
+        lumivy_view::handler(name, state, child)
+    }
+
+    #[inline]
+    pub fn handler_on<P: lumivy_core::Transfer>(
+        name: &'static str,
+        event: &'static str,
+        state: P,
+        child: View,
+    ) -> View {
+        __hooks::enable_element();
+        lumivy_view::handler_on(name, event, state, child)
     }
 
     #[inline]
@@ -348,8 +365,8 @@ mod wasm_facade {
 pub use wasm_facade::error_boundary_reactive;
 #[cfg(target_arch = "wasm32")]
 pub use wasm_facade::{
-    current_event, dyn_view, el, error_boundary, for_each, fragment, island, island_with,
-    keyed_list, portal, show, show_or, suspense, suspense_future, suspense_resource,
+    current_event, dyn_view, el, error_boundary, for_each, fragment, handler, handler_on, island,
+    island_with, keyed_list, portal, show, show_or, suspense, suspense_future, suspense_resource,
     suspense_stream, virtual_list,
 };
 
@@ -401,7 +418,8 @@ pub use lumivy_web::{
 #[cfg(all(target_arch = "wasm32", feature = "web-sys"))]
 pub use lumivy_web::{__hydrate_lazy as hydrate, __mount_lazy as mount, node_ref_element};
 pub use lumivy_web::{
-    fetch_text, read_ssr_data, rescan_islands, spawn_local, FetchResponse, Islands, Mount,
+    fetch_text, read_ssr_data, rescan_handlers, rescan_islands, spawn_local, FetchResponse,
+    Handlers, Islands, Mount,
 };
 
 /// The island registry for a page rendered with [`island`]: register each
@@ -425,6 +443,12 @@ pub use lumivy_web::{
 /// ```
 pub fn islands() -> Islands {
     Islands::__lazy()
+}
+
+/// The experimental handler registry for regions rendered with [`handler`]:
+/// register each name with [`Handlers::add_lazy`], then call `start()`.
+pub fn handlers() -> Handlers {
+    Handlers::__lazy()
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub use lumivy_web::{hydrate, mount};

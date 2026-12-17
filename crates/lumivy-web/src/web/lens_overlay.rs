@@ -13,13 +13,14 @@ let on = true;
 let burst = 0;
 let total = 0;
 let fresh = false;
+let hydration = '';
 
 function plural(n) {
     return n + (n === 1 ? ' DOM update' : ' DOM updates');
 }
 
 function label() {
-    panel.textContent = 'Lumivy Lens: ' + plural(burst) + ' since the last input, ' + total + ' total. Alt+Shift+L hides';
+    panel.textContent = 'Lumivy Lens: ' + plural(burst) + ' since the last input, ' + total + ' total.' + (hydration ? ' Hydration: ' + hydration + '.' : '') + ' Alt+Shift+L hides';
 }
 
 function flash(el) {
@@ -33,6 +34,10 @@ function flash(el) {
     setTimeout(() => b.remove(), 700);
 }
 
+export function lumivy_lens_hydration(text) {
+    hydration = text || '';
+    if (panel) label();
+}
 export function lumivy_lens_overlay() {
     if (layer || typeof MutationObserver === 'undefined') return;
     layer = document.createElement('div');
@@ -82,10 +87,15 @@ export function lumivy_lens_overlay() {
 ")]
 extern "C" {
     fn lumivy_lens_overlay();
+    fn lumivy_lens_hydration(text: &str);
 }
 
 /// Install the overlay once. Called after the first mount or hydration,
 /// so the initial render is not counted.
 pub(crate) fn install() {
     lumivy_lens_overlay();
+    let summary = lumivy_core::lens::hydration_report().summary();
+    if !summary.is_empty() {
+        lumivy_lens_hydration(&summary);
+    }
 }

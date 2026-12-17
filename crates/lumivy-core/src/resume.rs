@@ -41,7 +41,18 @@ crate::__local_storage! {
 /// during server rendering and restored when the island hydrates.
 #[cfg_attr(feature = "lens", track_caller)]
 pub fn resumable_signal<T: Transfer + 'static>(initial: T) -> Signal<T> {
-    let value = take_resumed::<T>().unwrap_or(initial);
+    #[cfg(feature = "lens")]
+    let location = std::panic::Location::caller();
+    let value = match take_resumed::<T>() {
+        Some(value) => value,
+        None => {
+            #[cfg(feature = "lens")]
+            if RESTORE.with(|slot| slot.borrow().is_some()) {
+                crate::lens::record_hydration_signal_mismatch(crate::lens::Origin::from(location));
+            }
+            initial
+        }
+    };
     let sig = signal(value);
     let capturing = CAPTURE.with(|frames| !frames.borrow().is_empty());
     if capturing {

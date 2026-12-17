@@ -199,8 +199,11 @@ def islands(page, dist):
         # Other strategies wait for their trigger.
         assert echo.get_attribute("data-hydrated") is None
         assert later.get_attribute("data-hydrated") is None
+        started = page.evaluate("performance.now()")
         first.get_by_role("button").click()
         expect(first.get_by_role("button")).to_have_text("Zähler: 6")
+        interaction_ms = page.evaluate("performance.now()") - started
+        assert interaction_ms < 1500, interaction_ms
         # The focus that hydrates the island lets the typed text through.
         echo.get_by_role("textbox").fill("Hallo")
         expect(echo).to_have_attribute("data-hydrated", "")
@@ -220,6 +223,12 @@ def islands(page, dist):
             if "/chunks/" in request.url and request.url.endswith(".wasm")
             else None,
         )
+        # Experimental handler-level resumability loads its view from a chunk.
+        greet = page.locator('lumivy-handler[data-lumivy-handler="greet"]')
+        greet.locator("button.handler-button").click()
+        expect(greet.locator(".handler-result")).to_have_text("Hallo Welt!")
+        assert any(url.endswith("/chunks/greet_handler.wasm") for url in chunks), chunks
+        chunks.clear()
         # A lazy form island holds typing, checkbox changes and submits while loading.
         form_held = []
         page.route("**/api/notes", lambda route: form_held.append(route))
@@ -248,6 +257,7 @@ def islands(page, dist):
         expect(form_check).to_be_checked()
         assert page.evaluate("window.__formReplays") == []
         expect(slow_form.locator("output.island-form-state")).to_have_text("|false|0")
+        form_start = page.evaluate("performance.now()")
         form_held[0].continue_()
         expect(slow_form).to_have_attribute("data-hydrated", "")
         expect(form_text).to_have_value("Ada")
@@ -259,6 +269,8 @@ def islands(page, dist):
         assert form_file.evaluate("el => el.files.length") == 1
         expect(slow_form.locator("output.island-form-state")).to_have_text("Ada|true|1")
         assert any(url.endswith("/chunks/lazy_form.wasm") for url in chunks), chunks
+        assert sum(1 for url in chunks if url.endswith("/chunks/lazy_form.wasm")) == 1, chunks
+        assert page.evaluate("performance.now()") - form_start < 3000
         page.unroute("**/api/notes")
         # A lazy island holds clicks while its code loads and replays them.
         # Its component body comes from its own split chunk.
@@ -276,6 +288,7 @@ def islands(page, dist):
         expect(slow).to_have_attribute("data-hydrated", "")
         expect(slow.get_by_role("button")).to_have_text("Zähler: 24")
         assert any(url.endswith("/chunks/lazy_counter.wasm") for url in chunks), chunks
+        assert sum(1 for url in chunks if url.endswith("/chunks/lazy_counter.wasm")) == 1, chunks
         page.unroute("**/api/notes")
         # Removing an island drops its mount and disposes cleanups.
         page.route("**/api/cleaned", lambda route: route.fulfill(status=200, body="ok"))
@@ -750,6 +763,12 @@ def lazy_split(page, binary):
     dist = Path(report["out_dir"])
     manifest = json.loads((dist / "chunks.json").read_text(encoding="utf-8"))
     assert manifest["chunks"]["report"]["file"] == "chunks/report.wasm", manifest
+    js_text = Path(report["js"]).read_text(encoding="utf-8")
+    match = re.search(r'__lumivyBuild = "([0-9a-f]+)"', js_text)
+    assert match, "missing build id in main JS"
+    build_id = match.group(1).encode()
+    chunk_bytes = (Path(report["out_dir"]) / manifest["chunks"]["report"]["file"]).read_bytes()
+    assert b"lumivy-build" + build_id in chunk_bytes
     files = {f["file"]: f for f in report["sizes"]["files"]}
     assert files["chunks/report.wasm"]["initial"] is False, files
     chunk_requests = []

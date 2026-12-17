@@ -1,7 +1,10 @@
-//! `/islands`: a static page with three interactive islands. The browser
+//! `/islands`: a static page with interactive islands and a handler region. The browser
 //! hydrates only the islands; the article around them stays plain HTML.
 
-use lumivy::{island, island_with, lazy, resumable_signal, signal, view, HydrateOn, Islands, View};
+use lumivy::{
+    handler, island, island_with, lazy, resumable_signal, signal, view, Handlers, HydrateOn, Islands,
+    View,
+};
 
 /// Counter island. Props: the start value. The server computes the start;
 /// the browser resumes it from `data-state` instead of using its fallback 0.
@@ -123,6 +126,19 @@ pub async fn slow_form(label: String) -> View {
     lazy_form(label).await
 }
 
+
+/// Experimental handler-level resumability: the body loads from its own chunk
+/// and receives only the explicitly serialized `String` state.
+#[lazy]
+pub fn greet_handler(state: String) -> View {
+    view! { <p class="handler-result">"Hallo "{state}"!"</p> }
+}
+
+/// Browser registry for handler regions on the islands page.
+pub fn handler_registry() -> Handlers {
+    lumivy::handlers().add_lazy("greet", greet_handler)
+}
+
 /// Every island the page uses, for the browser entry.
 pub fn registry() -> Islands {
     lumivy::islands()
@@ -146,6 +162,7 @@ pub fn islands_page() -> View {
                 {island_with("slow-form", "Formular".to_string(), HydrateOn::Interaction, form_island)}
             </div>
             <div class="cleanup">{island("cleanup", (), cleanup_probe)}</div>
+            {handler("greet", "Welt".to_string(), view! { <span class="handler-content"><button class="handler-button">"Begrüßen"</button></span> })}
             <div style="height:2000px"></div>
             {island_with("counter", 100i64, HydrateOn::Visible, counter)}
         </main>

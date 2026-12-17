@@ -16,6 +16,7 @@ pub fn start() {
     // The islands page hydrates its islands only, not the whole app.
     if path == "/islands" {
         islands::registry().start();
+        islands::handler_registry().start();
         return;
     }
     mount(path, lumivy::read_ssr_data());
