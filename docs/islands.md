@@ -67,6 +67,29 @@ handlers: hydration runs synchronously in a capturing listener, before the
 event arrives at its target. After hydration the marker gets a
 `data-hydrated` attribute, which tests and CSS can use.
 
+## Lazy islands
+
+`add_lazy(name, factory)` takes an async factory instead of a component:
+`Fn(Props) -> impl Future<Output = View>`. Use it for a component whose
+code loads on first use, such as a `#[lumivy::lazy]` function from code
+splitting, or one that needs data before it can hydrate.
+
+```rust,ignore
+async fn chart(points: Vec<f64>) -> View { /* ... */ }
+
+lumivy::islands().add_lazy("chart", chart).start();
+```
+
+While the future runs, the island holds `click`, `dblclick`, `input`,
+`change`, `keydown`, `keyup` and `submit` events that happen inside it.
+Once the island is hydrated they are replayed in order, so a click during
+loading is not lost. Held clicks and submits have their default action
+prevented and run it once on replay. Signals and effects the future
+creates belong to the island.
+
+Combine it with `HydrateOn::Interaction` or `HydrateOn::Visible` so the
+code loads only when someone needs it.
+
 ## Rules
 
 - Each island has its own root scope. Islands do not share context; pass
@@ -80,6 +103,5 @@ event arrives at its target. After hydration the marker gets a
 ## Next
 
 Islands are the base for resumability (see the [roadmap](ROADMAP.md)):
-loading an island's code only on interaction through the code-splitting
-loader, replaying the events that arrived before it, and resuming
-serialized signal state instead of re-running components.
+the next steps resume serialized signal state instead of re-running
+components and bind event handlers from their own code chunks.

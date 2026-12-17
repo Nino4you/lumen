@@ -204,12 +204,25 @@ def islands(page, dist):
         echo.get_by_role("textbox").fill("Hallo")
         expect(echo).to_have_attribute("data-hydrated", "")
         expect(echo.locator("output")).to_have_text("Hallo")
+        # A lazy island holds clicks while its code loads and replays them.
+        held = []
+        page.route("**/api/notes", lambda route: held.append(route))
+        slow = page.locator('lumivy-island[data-island="slow-counter"]')
+        slow.get_by_role("button").click()
+        slow.get_by_role("button").click()
+        page.wait_for_function("1", polling=100)
+        assert len(held) == 1 and slow.get_attribute("data-hydrated") is None
+        expect(slow.get_by_role("button")).to_have_text("Zähler: 20")
+        held[0].continue_()
+        expect(slow).to_have_attribute("data-hydrated", "")
+        expect(slow.get_by_role("button")).to_have_text("Zähler: 22")
+        page.unroute("**/api/notes")
         later.get_by_role("button").scroll_into_view_if_needed()
         expect(later).to_have_attribute("data-hydrated", "")
         later.get_by_role("button").click()
         expect(later.get_by_role("button")).to_have_text("Zähler: 101")
         expect(page.locator("p.static")).to_have_text("Dieser Text ist reines HTML ohne WASM-Code.")
-    print("ok: islands hydrate on load, interaction and visibility")
+    print("ok: islands hydrate on load, interaction and visibility; lazy islands replay events")
 
 
 def todo(page, dist):

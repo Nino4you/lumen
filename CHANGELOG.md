@@ -54,6 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   event reaches the new handlers). `rescan_islands()` picks up markers
   added later. See `docs/islands.md`; the fullstack example has an
   `/islands` page with a browser smoke test.
+- Lazy islands: `Islands::add_lazy(name, factory)` takes an async factory
+  (`Fn(Props) -> impl Future<Output = View>`, for example a
+  `#[lumivy::lazy]` component). Events inside the island while it loads
+  (`click`, `input`, `change`, `keydown`, `keyup`, `submit`, `dblclick`)
+  are held and replayed in order after hydration.
 - `lumivy build` reports the size of every `.wasm`, `.js` and `.css` file in
   the bundle, raw and gzip, plus the initial load (everything except
   `chunks/`). Gzip sizes come from a built-in encoder equal to zlib level 9,
