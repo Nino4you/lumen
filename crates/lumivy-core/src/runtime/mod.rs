@@ -800,6 +800,23 @@ impl Runtime {
     }
 
     #[inline]
+    pub(super) fn disposed_running(&self, idx: usize, gen: u32) -> bool {
+        let disposed = unsafe {
+            let comps = &mut *self.comps.get();
+            let slot = comps.get_unchecked_mut(idx);
+            let dead = (slot.flags & FLAG_RUNNING) != 0 && slot.gen != gen;
+            if dead {
+                slot.flags &= !FLAG_RUNNING;
+            }
+            dead
+        };
+        if disposed {
+            self.finish_disposed_running(idx);
+        }
+        disposed
+    }
+
+    #[inline]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_taken(
         &self,
@@ -812,6 +829,9 @@ impl Runtime {
         sig_id: u64,
     ) {
         self.dispose_run_scope(old_run_scope);
+        if self.disposed_running(idx, gen) {
+            return;
+        }
         let prev_current = self.current_comp.replace(key);
         let prev_scope = self.current_scope.replace(NONE_KEY);
         let prev_sig = self.notifying_sig.replace(sig_id);

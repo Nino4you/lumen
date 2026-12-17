@@ -137,7 +137,8 @@ pub(crate) fn workspace_root(manifest: &Path) -> Option<PathBuf> {
         return None;
     }
     let json = String::from_utf8_lossy(&out.stdout);
-    crate::bundle::extract_json_str(&json, "workspace_root").map(PathBuf::from)
+    let root = PathBuf::from(crate::bundle::extract_json_str(&json, "workspace_root")?);
+    Some(root.canonicalize().unwrap_or(root))
 }
 
 /// Every changed path between two scans, removed files included.
@@ -355,13 +356,17 @@ pub fn app(items: Signal<Vec<String>>) -> View {
     fn snapshot_keys_follow_file_line_column_and_skip_target() {
         let (root, snap, file) = setup("keys", APP);
         assert_eq!(snap.files.len(), 1);
-        let keys: Vec<&str> = snap.files[&file]
+        let keys: Vec<String> = snap.files[&file]
             .invocations
             .iter()
-            .map(|i| i.key.as_str())
+            .map(|i| i.key.clone())
             .collect();
         // Inner invocations come first.
-        assert_eq!(keys, ["src/lib.rs:8:57", "src/lib.rs:4:5"]);
+        let file_key = format!("src{}lib.rs", std::path::MAIN_SEPARATOR);
+        assert_eq!(
+            keys,
+            vec![format!("{file_key}:8:57"), format!("{file_key}:4:5")]
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -375,7 +380,8 @@ pub fn app(items: Signal<Vec<String>>) -> View {
         );
         let o = patch(&snap, &file, &edited).expect("template-only edit");
         assert_eq!(o.len(), 1, "{o:?}");
-        let (html, _, tag) = &o["src/lib.rs:8:57:0"];
+        let key = format!("src{}lib.rs:8:57:0", std::path::MAIN_SEPARATOR);
+        let (html, _, tag) = &o[&key];
         assert!(html.contains("data-x=\"1\""), "{html}");
         assert!(html.contains("<b>new</b>"), "{html}");
         assert_eq!(tag, "div");

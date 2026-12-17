@@ -192,6 +192,20 @@ def islands(page, dist):
     page_errors = []
     page.on("pageerror", lambda error: page_errors.append(str(error)))
     with fullstack(dist) as url:
+        probe_page = page.context.browser.new_page()
+        probe_page.set_default_timeout(10000)
+        probe_errors = []
+        probe_page.on("pageerror", lambda error: probe_errors.append(str(error)))
+        try:
+            probe_page.goto(url + "/islands?__resource_probe=1")
+            probe = probe_page.evaluate(
+                "async () => { const m = await import('./lumivy_fullstack_app.js');"
+                " await m.default(); return m.__lumivy_resource_probe(); }"
+            )
+            assert probe == 102, probe
+            assert not probe_errors, probe_errors
+        finally:
+            probe_page.close()
         page.goto(url + "/islands")
         first = page.locator('lumivy-island[data-island="counter"]').first
         echo = page.locator('lumivy-island[data-island="echo"]')
@@ -233,12 +247,6 @@ def islands(page, dist):
         greet.evaluate("el => el.dispatchEvent(new MouseEvent('click', {bubbles: true}))")
         expect(greet.locator(".handler-result")).to_have_text("Hallo Welt!")
         chunks.clear()
-        # Scoped resource computations dispose their nested resources on wasm.
-        probe = page.evaluate(
-            "async () => { const m = await import('./lumivy_fullstack_app.js');"
-            " return m.__lumivy_resource_probe(); }"
-        )
-        assert probe == 102, probe
         # A virtualized list updates its window and spacer styles on scroll.
         virtual = page.locator('lumivy-island[data-island="virtual-list"]')
         expect(virtual).to_have_attribute("data-hydrated", "")
@@ -554,6 +562,57 @@ def lens(page, dist):
         page.keyboard.press("Alt+Shift+L")
         expect(page.locator("[data-lumivy-lens]")).to_be_hidden()
     print("ok: lens overlay counts and highlights updates")
+
+
+def lens_fullstack_build(out):
+    """Fullstack islands built with the `lens` feature, as wasm-bindgen output."""
+    manifest = "examples/fullstack-app/Cargo.toml"
+    cargo("build", "--lib", "--manifest-path", manifest, "--target", "wasm32-unknown-unknown",
+          "--features", "lumivy/lens")
+    wasm = target(manifest) / "wasm32-unknown-unknown" / "debug" / "lumivy_fullstack_app.wasm"
+    subprocess.check_call(["wasm-bindgen", "--target", "web", "--out-dir", str(out), str(wasm)])
+    (out / "index.html").write_bytes((ROOT / "examples/fullstack-app/index.html").read_bytes())
+    return out
+
+
+def lens_islands(page, dist):
+    """Lens keeps the first island's signal mismatch after later islands hydrate."""
+    lens_page = page.context.browser.new_page()
+    lens_page.set_default_timeout(10000)
+    errors = []
+    lens_page.on("pageerror", lambda error: errors.append(str(error)))
+    held = []
+
+    def delay_wasm(route):
+        if not held:
+            held.append(route)
+        else:
+            route.continue_()
+
+    try:
+        with fullstack(dist) as url:
+            lens_page.route("**/*.wasm", delay_wasm)
+            lens_page.goto(url + "/islands", wait_until="domcontentloaded")
+            lens_page.wait_for_selector('lumivy-island[data-island="counter"]')
+            lens_page.evaluate(
+                "document.querySelector('lumivy-island[data-island=\"counter\"]')"
+                ".removeAttribute('data-state')"
+            )
+            for _ in range(100):
+                if held:
+                    break
+                lens_page.wait_for_timeout(50)
+            assert held, "wasm request not held"
+            held.pop().continue_()
+            panel = lens_page.locator("[data-lumivy-lens-panel]")
+            expect(panel).to_contain_text("Hydration:")
+            expect(panel).to_contain_text("0 replaced")
+            expect(panel).to_contain_text("0 unexpected")
+            expect(panel).to_contain_text("1 signal mismatch")
+        assert not errors, errors
+    finally:
+        lens_page.close()
+    print("ok: lens hydration diagnostics accumulate across islands")
 
 
 def lazy_fullstack(page, dist):
@@ -899,6 +958,9 @@ def main():
             lens_dir = Path(tmp) / "lens"
             lens_dir.mkdir()
             lens(page, lens_build(lens_dir))
+            lens_islands_dir = Path(tmp) / "lens-islands"
+            lens_islands_dir.mkdir()
+            lens_islands(page, lens_fullstack_build(lens_islands_dir))
             assert not errors, errors
         finally:
             if errors:

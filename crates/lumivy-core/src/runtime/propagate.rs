@@ -166,6 +166,9 @@ impl Runtime {
                 if old_run_scope != NONE_KEY {
                     self.dispose_scope::<false>(old_run_scope);
                 }
+                if self.disposed_running(idx, gen) {
+                    continue;
+                }
                 self.current_comp.set(key);
                 self.notifying_comp.set(key);
                 let _sg = SlotGuard { rt: self, idx, gen };
@@ -308,6 +311,9 @@ impl Runtime {
                 if old_run_scope != NONE_KEY {
                     self.dispose_scope::<false>(old_run_scope);
                 }
+                if self.disposed_running(idx, gen) {
+                    continue;
+                }
                 self.current_comp.set(key);
                 self.notifying_comp.set(key);
                 let _sg = SlotGuard { rt: self, idx, gen };
@@ -367,6 +373,14 @@ impl Runtime {
 
         if old_run_scope != NONE_KEY {
             self.dispose_scope::<false>(old_run_scope);
+        }
+        if self.disposed_running(idx, gen) {
+            self.state.set(STATE_FLUSHING);
+            if unsafe { !(&*self.effect_queue.get()).is_empty() } {
+                self.drain_effects();
+            }
+            self.state.set(0);
+            return 0;
         }
 
         struct LeafFastGuard<'a> {

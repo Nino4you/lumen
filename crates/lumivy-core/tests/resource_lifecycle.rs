@@ -197,3 +197,78 @@ fn nested_resource_is_disposed_when_outer_resource_refetches() {
     scope.dispose_all();
     assert_eq!(cancels.get(), 2);
 }
+
+#[test]
+fn cancel_disposing_owner_does_not_rerun_disposed_fetcher() {
+    use lumivy_core::{batch, Scope};
+
+    for batched in [false, true] {
+        let scope = Scope::new();
+        let source = signal(0i64);
+        let calls = Rc::new(Cell::new(0usize));
+        let count = Rc::clone(&calls);
+        let _res = scope.run(|| {
+            create_resource(
+                move || {
+                    count.set(count.get() + 1);
+                    source.get()
+                },
+                move |_, _setter: ResourceSetter<i64, ()>| {
+                    let _inner = create_resource(
+                        || (),
+                        move |_, inner: ResourceSetter<i64, ()>| {
+                            inner.on_cancel(move || scope.dispose());
+                        },
+                    );
+                },
+            )
+        });
+        assert_eq!(calls.get(), 1);
+        if batched {
+            batch(|| source.set(2));
+        } else {
+            source.set(2);
+        }
+        assert!(scope.is_disposed());
+        assert_eq!(calls.get(), 1, "batched={batched}");
+    }
+}
+
+#[test]
+fn cancel_disposing_owner_with_dispose_all_does_not_touch_freed_fetcher_signals() {
+    use lumivy_core::{batch, Scope};
+
+    for batched in [false, true] {
+        let scope = Scope::new();
+        let source = signal(0i64);
+        let calls = Rc::new(Cell::new(0usize));
+        let count = Rc::clone(&calls);
+        let res = scope.run(|| {
+            create_resource(
+                move || {
+                    count.set(count.get() + 1);
+                    source.get()
+                },
+                move |_, _setter: ResourceSetter<i64, ()>| {
+                    let _inner = create_resource(
+                        || (),
+                        move |_, inner: ResourceSetter<i64, ()>| {
+                            inner.on_cancel(move || scope.dispose_all());
+                        },
+                    );
+                },
+            )
+        });
+        assert_eq!(calls.get(), 1);
+        if batched {
+            batch(|| source.set(2));
+        } else {
+            source.set(2);
+        }
+        assert!(scope.is_disposed());
+        assert_eq!(calls.get(), 1, "batched={batched}");
+        res.set(3);
+        res.refetch();
+        res.dispose();
+    }
+}
