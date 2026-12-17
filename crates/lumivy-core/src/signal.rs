@@ -142,6 +142,13 @@ impl<T> Signal<T> {
         header.pins.set(pins + 1);
     }
 
+    /// Whether the owner scope was disposed while this allocation stayed pinned.
+    #[inline]
+    pub(crate) fn is_detached(&self) -> bool {
+        let header = unsafe { &(*self.ptr).header };
+        header.pins.get() & SIGNAL_DETACHED != 0
+    }
+
     /// Release a [`Signal::pin`]; frees the allocation if its scope already went away.
     #[inline]
     pub(crate) fn unpin(&self) {

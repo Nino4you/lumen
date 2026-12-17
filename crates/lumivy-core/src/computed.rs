@@ -2,6 +2,23 @@ use crate::runtime::{unpack_key, CompKey, ScopeKey, NONE_KEY, RT};
 use crate::scope::{untrack, Scope};
 use crate::signal::{signal, Signal};
 
+struct EvalPin<T>(Signal<T>);
+
+impl<T> EvalPin<T> {
+    #[inline]
+    fn new(signal: Signal<T>) -> Self {
+        signal.pin();
+        Self(signal)
+    }
+}
+
+impl<T> Drop for EvalPin<T> {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.unpin();
+    }
+}
+
 /// A lazily-recomputed derived value. `Copy` handle; recomputes when a
 /// dependency changes, then notifies its own readers only if the value changed.
 pub struct Computed<T> {
@@ -47,13 +64,25 @@ impl<T: Clone + PartialEq + 'static> Computed<T> {
         #[cfg(feature = "lens")]
         macro_rules! body {
             () => {
-                crate::lens::wrap_run(crate::lens::RunKind::Computed, at, move || inner.set(f()))
+                crate::lens::wrap_run(crate::lens::RunKind::Computed, at, move || {
+                    let _pin = EvalPin::new(inner);
+                    let value = f();
+                    if !inner.is_detached() {
+                        inner.set(value);
+                    }
+                })
             };
         }
         #[cfg(not(feature = "lens"))]
         macro_rules! body {
             () => {
-                move || inner.set(f())
+                move || {
+                    let _pin = EvalPin::new(inner);
+                    let value = f();
+                    if !inner.is_detached() {
+                        inner.set(value);
+                    }
+                }
             };
         }
         let comp = RT.with(|rt| {

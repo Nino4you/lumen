@@ -1,6 +1,8 @@
 //! Resource lifetime and cancellation behaviour across owning scopes.
 
-use lumivy_core::{create_resource, effect, signal, with_ssr_scope, ResourceSetter, ResourceState};
+use lumivy_core::{
+    create_resource, effect, signal, with_ssr_scope, Effect, ResourceSetter, ResourceState, Scope,
+};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -427,12 +429,50 @@ fn loading_observer_disposing_scope_all_skips_second_fetch() {
 }
 
 #[test]
+fn computed_evaluator_disposing_scope_skips_backing_write() {
+    use lumivy_core::{computed, Scope};
+    struct Probe(Rc<Cell<usize>>);
+    impl Clone for Probe {
+        fn clone(&self) -> Self {
+            Self(Rc::clone(&self.0))
+        }
+    }
+    impl PartialEq for Probe {
+        fn eq(&self, _: &Self) -> bool {
+            self.0.set(self.0.get() + 1);
+            true
+        }
+    }
+    let trigger = signal(0i64);
+    let scope = Scope::new();
+    let armed = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&armed);
+    let compares = Rc::new(Cell::new(0usize));
+    let counter = Rc::clone(&compares);
+    let _observer = scope.run(|| {
+        computed(move || {
+            let _ = trigger.get();
+            if flag.get() {
+                scope.dispose_all();
+            }
+            Probe(Rc::clone(&counter))
+        })
+    });
+    compares.set(0);
+    armed.set(true);
+    trigger.set(1);
+    assert!(scope.is_disposed());
+    assert_eq!(compares.get(), 0);
+}
+
+#[test]
 fn ssr_effect_resource_is_cancelled_when_ssr_scope_ends() {
     let cancels = Rc::new(Cell::new(0usize));
     let c = Rc::clone(&cancels);
+    let owner = Scope::new();
+    let trigger = signal(0i64);
     with_ssr_scope(|| {
-        let trigger = signal(0i64);
-        let _eff = effect(move || {
+        let _eff = Effect::new_in(owner, move || {
             let _ = trigger.get();
             let c = Rc::clone(&c);
             create_resource(
@@ -445,4 +485,6 @@ fn ssr_effect_resource_is_cancelled_when_ssr_scope_ends() {
         });
     });
     assert_eq!(cancels.get(), 1);
+    assert!(!owner.is_disposed());
+    owner.dispose();
 }
