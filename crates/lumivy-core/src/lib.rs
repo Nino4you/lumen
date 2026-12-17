@@ -27,6 +27,7 @@ mod effect;
 #[cfg(feature = "lens")]
 pub mod lens;
 pub mod resource;
+mod resume;
 mod runtime;
 mod scope;
 mod signal;
@@ -53,6 +54,9 @@ pub use resource::{
     create_hydrated_resource, create_hydrated_transfer_resource, create_resource,
     create_resource_with_initial, Resource, ResourceSetter, ResourceState,
 };
+pub use resume::resumable_signal;
+#[doc(hidden)]
+pub use resume::{__with_resume_capture, __with_resume_state, __ResumeState};
 pub use scope::{
     batch, current_scope, provide_context, untrack, use_context, with_ssr_scope, Scope,
 };

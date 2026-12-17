@@ -19,9 +19,10 @@ pub use lumivy_core::task;
 pub use lumivy_core::transfer;
 pub use lumivy_core::{
     batch, computed, create_hydrated_resource, create_hydrated_transfer_resource, create_resource,
-    create_resource_with_initial, current_scope, effect, provide_context, provide_ssr_data, signal,
-    untrack, use_context, use_ssr_data, with_ssr_scope, Computed, Effect, Resource, ResourceSetter,
-    ResourceState, Scope, Signal, SsrData, TaskHandle, Transfer, SSR_DATA_SCRIPT_ID,
+    create_resource_with_initial, current_scope, effect, provide_context, provide_ssr_data,
+    resumable_signal, signal, untrack, use_context, use_ssr_data, with_ssr_scope, Computed, Effect,
+    Resource, ResourceSetter, ResourceState, Scope, Signal, SsrData, TaskHandle, Transfer,
+    SSR_DATA_SCRIPT_ID,
 };
 pub use lumivy_i18n as i18n;
 #[cfg(not(target_arch = "wasm32"))]

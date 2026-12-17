@@ -90,17 +90,19 @@ pub fn island_with<P: Transfer>(
 ) -> View {
     debug_assert!(!name.is_empty(), "island name must not be empty");
     let json = props.to_transfer();
+    let (child, state) = lumivy_core::__with_resume_capture(|| component(props));
     let mut b = el(ISLAND_TAG).attr("data-island", name);
     // `()` props add nothing to the page.
     if json != "null" {
         b = b.attr("data-props", json);
     }
+    if let Some(state) = state {
+        b = b.attr("data-state", state);
+    }
     if let Some(mode) = when.attr() {
         b = b.attr("data-hydrate", mode);
     }
-    b.attr("style", "display:contents")
-        .child(component(props))
-        .build()
+    b.attr("style", "display:contents").child(child).build()
 }
 
 #[cfg(test)]
