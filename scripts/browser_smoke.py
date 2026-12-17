@@ -189,6 +189,8 @@ def starter(page, binary, root):
 
 
 def islands(page, dist):
+    page_errors = []
+    page.on("pageerror", lambda error: page_errors.append(str(error)))
     with fullstack(dist) as url:
         page.goto(url + "/islands")
         first = page.locator('lumivy-island[data-island="counter"]').first
@@ -228,7 +230,28 @@ def islands(page, dist):
         greet.locator("button.handler-button").click()
         expect(greet.locator(".handler-result")).to_have_text("Hallo Welt!")
         assert any(url.endswith("/chunks/greet_handler.wasm") for url in chunks), chunks
+        greet.evaluate("el => el.dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+        expect(greet.locator(".handler-result")).to_have_text("Hallo Welt!")
         chunks.clear()
+        # A virtualized list updates its window and spacer styles on scroll.
+        virtual = page.locator('lumivy-island[data-island="virtual-list"]')
+        expect(virtual).to_have_attribute("data-hydrated", "")
+        expect(virtual.locator(".virtual-row")).to_have_count(7)
+        expect(virtual.locator(".virtual-row").first).to_have_text("Zeile 0")
+        expect(virtual.locator('[data-lumivy-virtual-spacer="after"]')).to_have_attribute(
+            "style", "height:3860px"
+        )
+        virtual.locator(".virtual-viewport").evaluate(
+            "el => { el.scrollTop = 1000; el.dispatchEvent(new Event('scroll')); }"
+        )
+        expect(virtual.locator(".virtual-row")).to_have_count(8)
+        expect(virtual.locator(".virtual-row").first).to_have_text("Zeile 49")
+        expect(virtual.locator('[data-lumivy-virtual-spacer="before"]')).to_have_attribute(
+            "style", "height:980px"
+        )
+        expect(virtual.locator('[data-lumivy-virtual-spacer="after"]')).to_have_attribute(
+            "style", "height:2860px"
+        )
         # A lazy form island holds typing, checkbox changes and submits while loading.
         form_held = []
         page.route("**/api/notes", lambda route: form_held.append(route))
@@ -451,6 +474,7 @@ def islands(page, dist):
         later.get_by_role("button").click()
         expect(later.get_by_role("button")).to_have_text("Zähler: 101")
         expect(page.locator("p.static")).to_have_text("Dieser Text ist reines HTML ohne WASM-Code.")
+        assert not page_errors, page_errors
     print("ok: islands hydrate on load, interaction and visibility; lazy islands restore state and replay events")
 
 
@@ -764,10 +788,12 @@ def lazy_split(page, binary):
     manifest = json.loads((dist / "chunks.json").read_text(encoding="utf-8"))
     assert manifest["chunks"]["report"]["file"] == "chunks/report.wasm", manifest
     js_text = Path(report["js"]).read_text(encoding="utf-8")
-    match = re.search(r'__lumivyBuild = "([0-9a-f]+)"', js_text)
+    match = re.search(r'__lumivySetBuild\("([0-9a-f]+)"\)', js_text)
     assert match, "missing build id in main JS"
     build_id = match.group(1).encode()
-    chunk_bytes = (Path(report["out_dir"]) / manifest["chunks"]["report"]["file"]).read_bytes()
+    assert f"?lumivy-build={build_id.decode()}" in js_text
+    chunk_path = Path(report["out_dir"]) / manifest["chunks"]["report"]["file"]
+    chunk_bytes = chunk_path.read_bytes()
     assert b"lumivy-build" + build_id in chunk_bytes
     files = {f["file"]: f for f in report["sizes"]["files"]}
     assert files["chunks/report.wasm"]["initial"] is False, files
@@ -789,9 +815,27 @@ def lazy_split(page, binary):
             page.locator("#load").click()
             expect(page.locator("#report")).to_have_text(expected)
             assert len(chunk_requests) == 1, chunk_requests
+            bad = chunk_bytes.replace(
+                b"lumivy-build" + build_id, b"lumivy-build" + b"0" * len(build_id), 1
+            )
+            assert bad != chunk_bytes
+            chunk_path.write_bytes(bad)
+            other = page.context.browser.new_context()
+            try:
+                bad_page = other.new_page()
+                bad_page.set_default_timeout(10000)
+                bad_page.goto(host + "/index.html")
+                expect(bad_page.locator("#report")).to_have_text("noch nicht geladen")
+                with bad_page.expect_event("pageerror") as failure:
+                    bad_page.locator("#load").click()
+                assert "different build" in str(failure.value), failure.value
+                expect(bad_page.locator("#report")).to_have_text("noch nicht geladen")
+            finally:
+                other.close()
+                chunk_path.write_bytes(chunk_bytes)
     finally:
         page.remove_listener("request", on_request)
-    print("ok: split build loads the lazy chunk once, on first use")
+    print("ok: split build loads the lazy chunk once and rejects stale builds")
 
 
 def main():

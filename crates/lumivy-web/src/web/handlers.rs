@@ -23,28 +23,32 @@ export function h_scan() {
         if (BOUND.has(el)) continue;
         BOUND.add(el);
         const i = PENDING.length;
-        PENDING.push(el);
         const ev = el.getAttribute('data-lumivy-event') || 'click';
-        el.addEventListener(ev, (e) => {
+        const fn = (e) => {
             e.preventDefault();
             e.stopImmediatePropagation();
             if (el.hasAttribute('data-lumivy-loading')) return;
             el.setAttribute('data-lumivy-loading', '');
             CB(i);
-        }, true);
+        };
+        PENDING.push({ el, ev, fn });
+        el.addEventListener(ev, fn, true);
         n++;
     }
     return n;
 }
-export function h_take(i) { const el = PENDING[i]; PENDING[i] = null; return el; }
-export function h_replace(el) {
-    if (!el) return;
-    el.removeAttribute('data-lumivy-loading');
-    el.replaceChildren();
+export function h_take(i) { return PENDING[i] ? PENDING[i].el : undefined; }
+export function h_replace(i) {
+    const p = PENDING[i];
+    if (!p) return;
+    p.el.removeEventListener(p.ev, p.fn, true);
+    PENDING[i] = null;
+    p.el.removeAttribute('data-lumivy-loading');
+    p.el.replaceChildren();
 }
-export function h_fail(el) {
-    if (!el) return;
-    el.removeAttribute('data-lumivy-loading');
+export function h_fail(i) {
+    const p = PENDING[i];
+    if (p) p.el.removeAttribute('data-lumivy-loading');
 }
 export function h_attr(el, name) { const v = el.getAttribute(name); return v === null ? undefined : v; }
 export function h_warn(msg) { console.warn(msg); }
@@ -53,8 +57,8 @@ extern "C" {
     fn h_init(cb: &JsValue);
     fn h_scan() -> u32;
     fn h_take(i: u32) -> JsValue;
-    fn h_replace(el: &JsValue);
-    fn h_fail(el: &JsValue);
+    fn h_replace(i: u32);
+    fn h_fail(i: u32);
     fn h_attr(el: &JsValue, name: &str) -> Option<String>;
     fn h_warn(msg: &str);
 }
@@ -155,10 +159,23 @@ pub fn rescan_handlers() -> usize {
     }
 }
 
+struct FailGuard {
+    index: u32,
+    armed: bool,
+}
+
+impl Drop for FailGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            h_fail(self.index);
+        }
+    }
+}
+
 fn bind_one(i: u32) {
     let el = h_take(i);
     let Some(name) = h_attr(&el, "data-lumivy-handler") else {
-        h_fail(&el);
+        h_fail(i);
         return;
     };
     let state = h_attr(&el, "data-state").unwrap_or_else(|| "null".to_string());
@@ -174,7 +191,7 @@ fn bind_one(i: u32) {
             &name,
             "', the region stays static",
         ]));
-        h_fail(&el);
+        h_fail(i);
         return;
     };
     let Some(fut) = build(&state) else {
@@ -184,16 +201,21 @@ fn bind_one(i: u32) {
             "' could not read its state: ",
             &state,
         ]));
-        h_fail(&el);
+        h_fail(i);
         return;
     };
     let root = Mount::root();
     let scope = root.scope;
     root.forget();
     let _task = super::stream::spawn_local(async move {
+        let mut guard = FailGuard {
+            index: i,
+            armed: true,
+        };
         let view = InScope { scope, fut }.await;
         let container = bridge::intern_node(&el);
-        h_replace(&el);
+        h_replace(i);
+        guard.armed = false;
         super::attach_arena_owned(view, &container, scope);
         #[cfg(feature = "lens")]
         super::lens_overlay::install();

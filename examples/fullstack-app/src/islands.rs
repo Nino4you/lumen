@@ -2,8 +2,8 @@
 //! hydrates only the islands; the article around them stays plain HTML.
 
 use lumivy::{
-    handler, island, island_with, lazy, resumable_signal, signal, view, Handlers, HydrateOn, Islands,
-    View,
+    handler, island, island_with, lazy, resumable_signal, signal, view, virtual_list, Handlers,
+    HydrateOn, Islands, View,
 };
 
 /// Counter island. Props: the start value. The server computes the start;
@@ -127,6 +127,35 @@ pub async fn slow_form(label: String) -> View {
 }
 
 
+/// Virtualized list island: only the visible window of a long fixed-height
+/// list is mounted, driven by the container's scroll position.
+pub fn virtual_list_island(rows: usize) -> View {
+    let scroll = signal(0.0f64);
+    let items: Vec<usize> = (0..rows).collect();
+    view! {
+        <div
+            class="virtual-viewport"
+            style="height:120px;overflow-y:auto"
+            on:scroll={move |ev| {
+                let _ = &ev;
+                #[cfg(target_arch = "wasm32")]
+                if let Some(raw) = ev.raw().and_then(|r| r.downcast_ref::<web_sys::Event>()) {
+                    if let Some(el) = raw
+                        .target()
+                        .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+                    {
+                        scroll.set(el.scroll_top() as f64);
+                    }
+                }
+            }}
+        >
+            {virtual_list(items, scroll, 20.0, 120.0, 1, |i, _| {
+                view! { <div class="virtual-row" style="height:20px">{format!("Zeile {i}")}</div> }
+            })}
+        </div>
+    }
+}
+
 /// Experimental handler-level resumability: the body loads from its own chunk
 /// and receives only the explicitly serialized `String` state.
 #[lazy]
@@ -147,6 +176,7 @@ pub fn registry() -> Islands {
         .add_lazy("slow-counter", slow_counter)
         .add_lazy("slow-form", slow_form)
         .add("cleanup", cleanup_probe)
+        .add("virtual-list", virtual_list_island)
 }
 
 /// The page body. Static parts never run in the browser.
@@ -162,6 +192,7 @@ pub fn islands_page() -> View {
                 {island_with("slow-form", "Formular".to_string(), HydrateOn::Interaction, form_island)}
             </div>
             <div class="cleanup">{island("cleanup", (), cleanup_probe)}</div>
+            <div class="virtual">{island("virtual-list", 200usize, virtual_list_island)}</div>
             {handler("greet", "Welt".to_string(), view! { <span class="handler-content"><button class="handler-button">"Begrüßen"</button></span> })}
             <div style="height:2000px"></div>
             {island_with("counter", 100i64, HydrateOn::Visible, counter)}

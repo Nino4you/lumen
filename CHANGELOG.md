@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-17
 
 ### Added
 
@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scope (effects, listeners, cleanups) and cancels a pending lazy load
   instead of leaking the mount until page unload. See `docs/islands.md`.
 
-- Automatic lazy-route hydration: SSR wraps lazy routes in `<lumivy-route data-lumivy-preload="<chunk>" style="display:contents">`; split builds wait for those chunks before `hydrate_app` builds the view, so direct loads reuse SSR HTML without app-level loading logic. See `docs/routing.md`.
+- Automatic lazy-route hydration: SSR wraps lazy routes in `<lumivy-route data-lumivy-preload="<chunk>" style="display:contents">`; split builds wait for those chunks before `hydrate_app_auto` builds the view, so direct loads reuse SSR HTML without app-level loading logic. `hydrate_app_auto` returns the root immediately and hydrates in a spawned task; a chunk failure throws asynchronously and leaves the SSR markup unhydrated. See `docs/routing.md`.
 - Lens hydration diagnostics (feature `lens`): `lumivy::lens::hydration_report()` records reused, replaced and unexpectedly created DOM nodes and restored-signal mismatches with source locations; the overlay shows the summary after hydration. Browser smoke also checks chunk request counts and first-interaction latency budgets.
 - Deployment-safe split chunks: chunks carry a build identifier checked before instantiation, so an old page rejects chunks from a newer build instead of running against stale offsets.
 - Experimental handler-level resumability: `handler(name, state, view)` / `handler_on` render a `<lumivy-handler>` region with explicit `Transfer` state; `handlers().add_lazy(name, factory).start()` loads the handler's `#[lazy]` chunk on interaction and replaces the region without reconstructing an island component. See `docs/handlers.md`.

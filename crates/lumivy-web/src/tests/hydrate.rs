@@ -228,3 +228,33 @@ fn hydrated_svg_regions_rebuild_in_svg_namespace() {
     assert!(!dom.svg_ns());
     scope.dispose();
 }
+
+#[cfg(feature = "lens")]
+#[test]
+fn lens_hydration_report_counts_reuse_and_no_replacements() {
+    lumivy_core::lens::reset_hydration_report();
+    let state = lumivy_core::__ResumeState::from_json("[]").expect("state");
+    let count = state.run(|| lumivy_core::resumable_signal(5i32));
+    let (dom, root) = MockDom::new();
+    let ssr_div = dom.alloc_el("div".into());
+    let ssr_text = dom.alloc_text("count: 5".into());
+    dom.append_to_root(&ssr_div, vec![ssr_text]);
+    dom.append_to_root(&root, vec![ssr_div]);
+    let tree = view! { <div>"count: " {count}</div> };
+    let scope = Scope::new();
+    let mut cursor = dom.first_child(&root);
+    scope.run(|| {
+        let _ = hydrate_view(&dom, &tree, &root, &mut cursor, scope);
+    });
+    dom.flush_mounts();
+    let report = lumivy_core::lens::hydration_report();
+    assert!(report.reused > 0, "{report:?}");
+    assert_eq!(report.replaced, 0, "{report:?}");
+    assert_eq!(report.unexpected, 0, "{report:?}");
+    assert_eq!(report.mismatched_signals(), 1, "{report:?}");
+    assert!(
+        report.signal_mismatches[0].contains("hydrate.rs"),
+        "{report:?}"
+    );
+    scope.dispose();
+}

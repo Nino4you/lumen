@@ -102,7 +102,10 @@ pub fn effect(f: impl FnMut() + 'static) -> Effect {
 }
 
 pub(crate) fn spawn_computation_key(f: impl FnMut() + 'static) -> CompKey {
-    let eff = Effect::new(f);
+    let eff = match crate::scope::resolved_owner_scope() {
+        Some(scope) => Effect::new_in(scope, f),
+        None => Effect::new(f),
+    };
     let key = eff.key;
     std::mem::forget(eff);
     key

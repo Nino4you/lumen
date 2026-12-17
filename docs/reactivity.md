@@ -71,8 +71,8 @@ let list: View = view! {
 };
 ```
 
-`virtual_list` watches `scroll_offset` in an effect and keys the visible rows
-by index with `keyed_list`, so overlapping rows keep their DOM identity,
+`virtual_list` computes the visible range from `scroll_offset` with `computed`
+and renders the visible rows with keyed `for_each`, so overlapping rows keep their DOM identity,
 row-local state and focus while scrolling; unchanged ranges do not rerender.
 It collects `items` once and always renders the before and after
 `<div data-lumivy-virtual-spacer="before|after" style="height:...px">`

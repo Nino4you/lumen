@@ -127,7 +127,7 @@ fn cancel_resource(key: usize) {
         })
         .unwrap_or_default();
     for cb in callbacks {
-        untrack(|| cb());
+        untrack(cb);
     }
 }
 
@@ -160,12 +160,12 @@ impl<T: 'static, E: 'static> ResourceSetter<T, E> {
     /// If the fetch is already stale, the callback runs immediately.
     pub fn on_cancel(self, cancel: impl FnOnce() + 'static) {
         if self.is_stale() {
-            untrack(|| cancel());
+            untrack(cancel);
             return;
         }
         disarm_cancel(self.state_key, self.my_version);
         if self.is_stale() {
-            untrack(|| cancel());
+            untrack(cancel);
             return;
         }
         let mut cb: Option<CancelFn> = Some(Box::new(cancel));
@@ -180,7 +180,7 @@ impl<T: 'static, E: 'static> ResourceSetter<T, E> {
             .is_ok();
         if !stored {
             if let Some(cb) = cb {
-                untrack(|| cb());
+                untrack(cb);
             }
         }
     }

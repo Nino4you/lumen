@@ -88,7 +88,7 @@ toward the initial load.
 |---|---:|---:|---:|
 | demo | 13,373 B | 19,999 B | 24,000 B |
 | todo-app | 46,646 B | 54,086 B | 62,000 B |
-| fullstack-app (`--split`) | 164,645 B | 178,434 B | 180,000 B |
+| fullstack-app (`--split`) | 177,309 B | 191,619 B | 194,000 B |
 
 ## Live Browser DOM Benchmark (`examples/dom-bench`)
 

@@ -349,6 +349,7 @@ mod wasm_facade {
     ) -> View {
         __hooks::enable_element();
         __hooks::enable_keyed_list();
+        __hooks::enable_rich_bindings();
         lumivy_view::virtual_list(
             items,
             scroll_offset,

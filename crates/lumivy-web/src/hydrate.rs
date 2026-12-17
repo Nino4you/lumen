@@ -318,6 +318,11 @@ fn hydrate_template<B: DomBackend>(
         for n in &nodes {
             backend.insert_before_in_parent(parent, n, cursor.as_ref());
         }
+        if cursor.is_some() {
+            lens_replaced();
+        } else {
+            lens_unexpected();
+        }
         return nodes;
     }
 
@@ -328,6 +333,9 @@ fn hydrate_template<B: DomBackend>(
         };
         *cursor = backend.next_sibling(&r);
         roots.push(r);
+    }
+    for _ in &roots {
+        lens_reused();
     }
     if roots.is_empty() || tpl.walk.is_empty() {
         return roots;
@@ -452,6 +460,7 @@ pub(crate) fn hydrate_view<B: DomBackend>(
         View::DynamicText(dt) => {
             if let Some(cur) = cursor.as_ref().filter(|n| backend.is_text_node(n)).cloned() {
                 *cursor = backend.next_sibling(&cur);
+                lens_reused();
                 backend.bind_existing_text_dt(&cur, dt, scope);
                 vec![cur]
             } else {

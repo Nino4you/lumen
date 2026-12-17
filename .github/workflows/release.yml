@@ -21,7 +21,7 @@ jobs:
         run: |
           cargo test --workspace --locked
           cargo build --locked -p lumivy-cli
-      - name: Publish dry run in dependency order
+      - name: Publish dry run for workspace crates
         run: cargo run --locked -q -p lumivy-cli -- release --dry-run
 
   publish:

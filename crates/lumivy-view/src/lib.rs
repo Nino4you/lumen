@@ -46,6 +46,7 @@ pub use control::{
 pub use convert::{__AttrWrap, __CondWrap, __StyleWrap, __ViewWrap, __view_convert};
 pub use each::each;
 pub use event::{current_event, Event, EventHandler, EventSource};
+pub use handler::{handler, handler_on, HANDLER_TAG};
 pub use interpolate::{interpolate, TextPart};
 pub use island::{island, island_with, HydrateOn, ISLAND_TAG};
 pub use ssr::{render_into_buf, render_to_string, render_to_writer};
@@ -114,4 +115,3 @@ mod tests {
         assert_eq!(render_to_string(&v), r#"<input type="text">"#);
     }
 }
-pub use handler::{handler, handler_on, HANDLER_TAG};

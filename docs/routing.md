@@ -39,9 +39,11 @@ receives `Params` and returns a future of `View`; `lazy_view` renders it
 directly when ready on first poll, otherwise shows `fallback` until it
 resolves. Links built from the resulting router preload the chunk. Server
 rendering wraps each lazy route in `<lumivy-route data-lumivy-preload="<chunk>"
-style="display:contents">`; during hydration `hydrate_app` finds these markers,
+style="display:contents">`; during hydration `hydrate_app_auto` finds these markers,
 waits for the required split chunks, and then builds and hydrates the view,
-so a direct SSR load reuses the server HTML without application code.
+so a direct SSR load reuses the server HTML without application code. It
+returns the `Mount` immediately and hydrates in a spawned task; if a chunk
+fails to load it throws asynchronously and leaves the server HTML unhydrated.
 `router.lazy_chunk(path)` stays available for manual preloads.
 
 ```rust

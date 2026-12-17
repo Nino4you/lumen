@@ -4,6 +4,7 @@
 //! version, then runs `cargo publish` in dependency order. `--dry-run`
 //! passes `--dry-run` to Cargo and does not upload anything.
 
+use crate::devconfig::Json;
 use crate::report::Report;
 use std::env;
 use std::fs;
@@ -32,7 +33,8 @@ pub(crate) fn run(dry_run: bool, _json: bool) -> Result<Report, String> {
         .map_err(|e| format!("read {}: {e}", root.join("Cargo.toml").display()))?;
     let version = parse_workspace_version(&workspace_manifest)
         .ok_or("workspace Cargo.toml has no [workspace.package] version")?;
-    check_member_versions(&root, &version)?;
+    let metadata = read_metadata(&root)?;
+    check_versions(&metadata, &version)?;
 
     let commands = crate_commands(dry_run);
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -64,19 +66,27 @@ pub(crate) fn run(dry_run: bool, _json: bool) -> Result<Report, String> {
 }
 
 fn crate_commands(dry_run: bool) -> Vec<(String, Vec<String>)> {
+    if dry_run {
+        let mut args = vec!["publish".to_string(), "--dry-run".to_string()];
+        for (name, _) in PUBLISH_ORDER {
+            args.push("-p".to_string());
+            args.push((*name).to_string());
+        }
+        args.push("--locked".to_string());
+        return vec![("workspace".to_string(), args)];
+    }
     PUBLISH_ORDER
         .iter()
         .map(|(name, _)| {
-            let mut args = vec![
-                "publish".to_string(),
-                "-p".to_string(),
+            (
                 (*name).to_string(),
-                "--locked".to_string(),
-            ];
-            if dry_run {
-                args.push("--dry-run".to_string());
-            }
-            ((*name).to_string(), args)
+                vec![
+                    "publish".to_string(),
+                    "-p".to_string(),
+                    (*name).to_string(),
+                    "--locked".to_string(),
+                ],
+            )
         })
         .collect()
 }
@@ -116,28 +126,89 @@ fn parse_workspace_version(manifest: &str) -> Option<String> {
     None
 }
 
-fn check_member_versions(root: &Path, version: &str) -> Result<(), String> {
-    for (name, dir) in PUBLISH_ORDER {
-        let path = root.join(dir).join("Cargo.toml");
-        let manifest =
-            fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        for raw in manifest.lines() {
-            let line = raw.split('#').next().unwrap_or("").trim();
-            let Some(value) = line.strip_prefix("version") else {
+fn read_metadata(root: &Path) -> Result<Json, String> {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let out = Command::new(&cargo)
+        .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("run cargo metadata: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    Json::parse(&text).ok_or_else(|| "cargo metadata returned invalid JSON".to_string())
+}
+
+fn check_versions(metadata: &Json, version: &str) -> Result<(), String> {
+    let Some(Json::Arr(packages)) = metadata.get("packages") else {
+        return Err("cargo metadata has no packages".into());
+    };
+    let mut published = std::collections::BTreeMap::new();
+    for (name, _) in PUBLISH_ORDER {
+        published.insert(*name, false);
+    }
+    let mut internal = std::collections::BTreeSet::new();
+    for pkg in packages {
+        let Some(name) = pkg.get("name").and_then(json_str) else {
+            return Err("cargo metadata package has no name".into());
+        };
+        internal.insert(name.to_string());
+        let Some(pkg_version) = pkg.get("version").and_then(json_str) else {
+            return Err(format!("{name} has no version in cargo metadata"));
+        };
+        if pkg_version != version {
+            return Err(format!(
+                "{name} has version {pkg_version}, expected workspace version {version}"
+            ));
+        }
+        if let Some(slot) = published.get_mut(name) {
+            *slot = true;
+        }
+    }
+    for (name, found) in &published {
+        if !found {
+            return Err(format!("{name} is missing from cargo metadata"));
+        }
+    }
+    for pkg in packages {
+        let Some(name) = pkg.get("name").and_then(json_str) else {
+            continue;
+        };
+        let Some(Json::Arr(deps)) = pkg.get("dependencies") else {
+            continue;
+        };
+        for dep in deps {
+            let Some(dep_name) = dep.get("name").and_then(json_str) else {
                 continue;
             };
-            let Some(value) = value.trim_start().strip_prefix('=') else {
+            if !dep.get("path").is_some_and(|p| !matches!(p, Json::Null))
+                || !internal.contains(dep_name)
+            {
                 continue;
+            }
+            let Some(req) = dep.get("req").and_then(json_str) else {
+                return Err(format!("{name} dependency {dep_name} has no version req"));
             };
-            let value = value.trim().trim_matches('"');
-            if value != version {
+            let expected = format!("^{version}");
+            if req != version && req != expected && req != format!("={version}") {
                 return Err(format!(
-                    "{name} pins version {value}, expected workspace version {version}"
+                    "{name} requires {dep_name} {req}, expected workspace version {version}"
                 ));
             }
         }
     }
     Ok(())
+}
+
+fn json_str(value: &Json) -> Option<&str> {
+    match value {
+        Json::Str(s) => Some(s),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -187,19 +258,100 @@ mod tests {
         let root = find_workspace_root(&cwd).expect("workspace root");
         let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("root manifest");
         let version = parse_workspace_version(&manifest).expect("workspace version");
-        check_member_versions(&root, &version).expect("versions match");
+        let metadata = read_metadata(&root).expect("metadata");
+        check_versions(&metadata, &version).expect("versions match");
     }
 
     #[test]
-    fn dry_run_plan_adds_the_flag_to_every_crate() {
+    fn version_check_reads_package_versions_and_internal_pins() {
+        let root = json_obj(vec![(
+            "packages",
+            Json::Arr(vec![
+                json_pkg("lumivy-template", "0.4.0", vec![]),
+                json_pkg(
+                    "lumivy-macros",
+                    "0.4.0",
+                    vec![json_dep("lumivy-template", "^0.4.0", true)],
+                ),
+                json_pkg("lumivy-core", "0.4.0", vec![]),
+                json_pkg("lumivy-view", "0.4.0", vec![]),
+                json_pkg("lumivy-router", "0.4.0", vec![]),
+                json_pkg("lumivy-web", "0.4.0", vec![]),
+                json_pkg("lumivy-i18n", "0.4.0", vec![]),
+                json_pkg("lumivy-a11y", "0.4.0", vec![]),
+                json_pkg("lumivy-cli", "0.4.0", vec![]),
+                json_pkg("lumivy", "0.4.0", vec![]),
+            ]),
+        )]);
+        check_versions(&root, "0.4.0").expect("valid metadata");
+        let bad_pin = json_obj(vec![(
+            "packages",
+            Json::Arr(vec![
+                json_pkg("lumivy-template", "0.4.0", vec![]),
+                json_pkg(
+                    "lumivy-macros",
+                    "0.4.0",
+                    vec![json_dep("lumivy-template", "^0.3.0", true)],
+                ),
+                json_pkg("lumivy-core", "0.4.0", vec![]),
+                json_pkg("lumivy-view", "0.4.0", vec![]),
+                json_pkg("lumivy-router", "0.4.0", vec![]),
+                json_pkg("lumivy-web", "0.4.0", vec![]),
+                json_pkg("lumivy-i18n", "0.4.0", vec![]),
+                json_pkg("lumivy-a11y", "0.4.0", vec![]),
+                json_pkg("lumivy-cli", "0.4.0", vec![]),
+                json_pkg("lumivy", "0.4.0", vec![]),
+            ]),
+        )]);
+        let err = check_versions(&bad_pin, "0.4.0").unwrap_err();
+        assert!(
+            err.contains("lumivy-macros requires lumivy-template ^0.3.0"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn dry_run_plan_uses_one_combined_publish_command() {
         let dry = crate_commands(true);
-        assert_eq!(dry.len(), PUBLISH_ORDER.len());
-        assert!(dry
-            .iter()
-            .all(|(_, args)| args.last().map(String::as_str) == Some("--dry-run")));
+        assert_eq!(dry.len(), 1);
+        let (_, args) = &dry[0];
+        assert!(args.contains(&"--dry-run".to_string()));
+        assert!(args.iter().filter(|arg| *arg == "-p").count() == PUBLISH_ORDER.len());
+        for (name, _) in PUBLISH_ORDER {
+            assert!(args.contains(&(*name).to_string()), "missing {name}");
+        }
         let real = crate_commands(false);
+        assert_eq!(real.len(), PUBLISH_ORDER.len());
         assert!(real
             .iter()
             .all(|(_, args)| !args.iter().any(|arg| arg == "--dry-run")));
+    }
+
+    fn json_obj(fields: Vec<(&str, Json)>) -> Json {
+        Json::Obj(
+            fields
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        )
+    }
+
+    fn json_pkg(name: &str, version: &str, deps: Vec<Json>) -> Json {
+        json_obj(vec![
+            ("name", Json::Str(name.to_string())),
+            ("version", Json::Str(version.to_string())),
+            ("dependencies", Json::Arr(deps)),
+        ])
+    }
+
+    fn json_dep(name: &str, req: &str, path: bool) -> Json {
+        let mut fields = vec![
+            ("name", Json::Str(name.to_string())),
+            ("req", Json::Str(req.to_string())),
+        ];
+        if path {
+            fields.push(("path", Json::Str(format!("/repo/crates/{name}"))));
+        }
+        json_obj(fields)
     }
 }

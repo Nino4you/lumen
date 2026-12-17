@@ -136,3 +136,34 @@ fn cancel_callback_disposing_owner_stops_superseded_fetch() {
     res.refetch();
     res.dispose();
 }
+
+#[test]
+fn nested_resource_computation_is_dropped_with_ssr_scope() {
+    struct Mark(Rc<Cell<bool>>);
+    impl Drop for Mark {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    let dropped = Rc::new(Cell::new(false));
+    let inner_dropped = Rc::clone(&dropped);
+    with_ssr_scope(|| {
+        let _outer = create_resource(
+            || (),
+            move |_, setter: ResourceSetter<i64, ()>| {
+                setter.resolve(1);
+                let mark = Mark(Rc::clone(&inner_dropped));
+                let _inner = create_resource(
+                    move || {
+                        let _keep = &mark;
+                    },
+                    move |_, _setter: ResourceSetter<i64, ()>| {},
+                );
+            },
+        );
+    });
+    assert!(
+        dropped.get(),
+        "nested resource computation outlived its SSR scope"
+    );
+}

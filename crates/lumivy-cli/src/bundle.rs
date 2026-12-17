@@ -258,6 +258,45 @@ fn append_custom_section(bytes: &mut Vec<u8>, name: &str, data: &[u8]) {
     bytes.extend_from_slice(&payload);
 }
 
+fn inject_build_id(js: &mut String, id: &str) -> Result<(), String> {
+    let spec = js
+        .lines()
+        .find_map(|line| {
+            let line = line.trim_start();
+            if !line.starts_with("import ") || !line.contains("snippets/") || !line.contains("ls_")
+            {
+                return None;
+            }
+            let target = line
+                .rsplit(" from ")
+                .next()?
+                .trim()
+                .trim_end_matches(';')
+                .trim();
+            let quote = target.chars().next()?;
+            if quote != '\'' && quote != '"' {
+                return None;
+            }
+            target
+                .strip_prefix(quote)?
+                .strip_suffix(quote)
+                .map(str::to_string)
+        })
+        .ok_or_else(|| "split loader import not found in main JS".to_string())?;
+    let single = format!("from '{spec}'");
+    let double = format!("from \"{spec}\"");
+    if !js.contains(&single) && !js.contains(&double) {
+        return Err("split loader import not found in main JS".to_string());
+    }
+    *js = js
+        .replace(&single, &format!("from '{spec}?lumivy-build={id}'"))
+        .replace(&double, &format!("from \"{spec}?lumivy-build={id}\""));
+    js.push_str(&format!(
+        "\nimport {{ ls_set_build as __lumivySetBuild }} from '{spec}?lumivy-build={id}';\n__lumivySetBuild(\"{id}\");\n"
+    ));
+    Ok(())
+}
+
 fn split_module(wasm_in: &Path, pkg_name: &str) -> Result<SplitFiles, String> {
     let started = Instant::now();
     let input = fs::read(wasm_in).map_err(|e| format!("read {}: {e}", wasm_in.display()))?;
@@ -283,7 +322,7 @@ fn split_module(wasm_in: &Path, pkg_name: &str) -> Result<SplitFiles, String> {
         bytes.len(),
         started.elapsed().as_millis()
     );
-    let build_id = build_hash(&bytes);
+    let build_id = build_hash(&input);
     fs::write(&main, bytes).map_err(|e| format!("write {}: {e}", main.display()))?;
     Ok(SplitFiles {
         main,
@@ -431,6 +470,11 @@ pub(crate) fn build_watched(
         None
     };
     let bindgen_input = split.as_ref().map_or(&wasm_in, |s| &s.main);
+    let snippets_dir = dist_dir.join("snippets");
+    if snippets_dir.exists() {
+        fs::remove_dir_all(&snippets_dir)
+            .map_err(|e| format!("clear {}: {e}", snippets_dir.display()))?;
+    }
     let bindgen_started = Instant::now();
     let mut bindgen = Command::new("wasm-bindgen");
     if opts.release {
@@ -496,10 +540,9 @@ pub(crate) fn build_watched(
         let js_path = dist_dir.join(format!("{pkg_name}.js"));
         if js_path.exists() {
             let mut js = fs::read_to_string(&js_path).map_err(|e| format!("read js: {e}"))?;
-            js.push_str(&format!(
-                "\nglobalThis.__lumivyBuild = \"{}\";\n",
-                split.build_id
-            ));
+            if !split.chunks.is_empty() {
+                inject_build_id(&mut js, &split.build_id)?;
+            }
             fs::write(&js_path, js).map_err(|e| format!("write js: {e}"))?;
         }
     }
@@ -740,6 +783,26 @@ pub(crate) fn copy_static_assets(app_dir: &Path, dist_dir: &Path) -> Result<usiz
 mod tests {
     use super::*;
     use std::env;
+
+    #[test]
+    fn build_id_rewrites_split_loader_import_only() {
+        let mut js = "import { ls_chunk_wait, ls_load } from './snippets/lumivy-web-abc/inline0.js';\nimport * as import4 from \"./snippets/lumivy-web-abc/inline0.js\"\nconst x = { \"./snippets/lumivy-web-abc/inline0.js\": import4 };\n".to_string();
+        inject_build_id(&mut js, "abcd").unwrap();
+        assert!(
+            js.contains("from './snippets/lumivy-web-abc/inline0.js?lumivy-build=abcd';"),
+            "{js}"
+        );
+        assert!(
+            js.contains("from \"./snippets/lumivy-web-abc/inline0.js?lumivy-build=abcd\""),
+            "{js}"
+        );
+        assert!(
+            js.contains("\"./snippets/lumivy-web-abc/inline0.js\": import4"),
+            "{js}"
+        );
+        assert!(js.contains("ls_set_build as __lumivySetBuild"), "{js}");
+        assert!(js.contains("__lumivySetBuild(\"abcd\");"), "{js}");
+    }
 
     #[test]
     fn strips_color_codes() {

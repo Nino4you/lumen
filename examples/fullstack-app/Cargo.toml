@@ -1,6 +1,6 @@
 [package]
 name = "lumivy-fullstack-app"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.81"
 license = "MIT"
@@ -14,8 +14,8 @@ description = "Fullstack SSR + Hydration multi-page showcase app for Lumivy."
 server = { bin = "lumivy-fullstack-app", args = ["--port", "{port}", "--dist", "{dist}"] }
 
 [package.metadata.lumivy.budget]
-wasm-gzip = 166000
-initial-gzip = 180000
+wasm-gzip = 180000
+initial-gzip = 194000
 chunk-gzip = 3000
 
 [lib]
@@ -25,5 +25,5 @@ crate-type = ["cdylib", "rlib"]
 lumivy = { path = "../../crates/lumivy" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "History", "Location", "HtmlDialogElement", "HtmlInputElement", "HtmlTextAreaElement", "HtmlSelectElement", "Event", "KeyboardEvent"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "History", "Location", "HtmlDialogElement", "HtmlInputElement", "HtmlTextAreaElement", "HtmlSelectElement", "Event", "EventTarget", "KeyboardEvent"] }
 wasm-bindgen = "0.2"

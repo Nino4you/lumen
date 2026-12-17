@@ -370,8 +370,6 @@ fn attach_arena<const REUSE: bool>(view: &View, container: &ArenaRef, scope: Sco
     let backend = WebDom;
     let prev_svg = backend.set_svg_ns(bridge::is_svg_parent(container.id()));
     if REUSE {
-        #[cfg(feature = "lens")]
-        lumivy_core::lens::reset_hydration_report();
         let mut cursor = bridge::first_child(container.id());
         scope.run(|| {
             let _ = hydrate_view(&backend, view, container, &mut cursor, scope);
@@ -421,6 +419,10 @@ pub(crate) fn attach_app<const REUSE: bool>(
         ]));
     };
     let root = Mount::root();
+    #[cfg(feature = "lens")]
+    if REUSE {
+        lumivy_core::lens::reset_hydration_report();
+    }
     let view = root.scope.run(build);
     if REUSE {
         attach_arena::<true>(&view, &container, root.scope);
@@ -458,6 +460,8 @@ pub(crate) fn attach_app_auto(
                 if scope.is_disposed() {
                     return;
                 }
+                #[cfg(feature = "lens")]
+                lumivy_core::lens::reset_hydration_report();
                 let view = scope.run(build);
                 if scope.is_disposed() {
                     return;
@@ -471,6 +475,8 @@ pub(crate) fn attach_app_auto(
         }
     }
     let root = Mount::root();
+    #[cfg(feature = "lens")]
+    lumivy_core::lens::reset_hydration_report();
     let view = root.scope.run(build);
     attach_arena::<true>(&view, &container, root.scope);
     #[cfg(feature = "lens")]

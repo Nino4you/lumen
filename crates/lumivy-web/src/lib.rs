@@ -195,7 +195,9 @@ pub fn __hydrate_app_lazy(id: &str, build: impl FnOnce() -> View) -> Result<Moun
 }
 
 /// Like [`hydrate_app`], waiting for split chunks required by SSR lazy-route
-/// markers before building the view.
+/// markers before building the view. Returns the root immediately and finishes
+/// hydration in a spawned task; a failed chunk load throws asynchronously and
+/// leaves the server HTML unhydrated.
 #[cfg(target_arch = "wasm32")]
 pub fn hydrate_app_auto(id: &str, build: impl FnOnce() -> View + 'static) -> Result<Mount, String> {
     web::hooks::install_all();

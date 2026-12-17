@@ -22,6 +22,41 @@ const ERROR = [];
 const REF = [];
 const FREE = [];
 const BASE = new URL('../../', import.meta.url);
+const DEC = new TextDecoder();
+let BUILD = '';
+export function ls_set_build(id) { BUILD = id; }
+function chunk_build(buf, chunk) {
+    const u8 = new Uint8Array(buf);
+    if (u8.length < 8 || u8[0] !== 0 || u8[1] !== 0x61 || u8[2] !== 0x73 || u8[3] !== 0x6d) {
+        throw new Error('chunk `' + chunk + '` is not a wasm module');
+    }
+    let off = 8;
+    const leb = () => {
+        let value = 0, shift = 0, b;
+        do {
+            if (off >= u8.length) throw new Error('truncated wasm section');
+            b = u8[off++];
+            value |= (b & 0x7f) << shift;
+            shift += 7;
+        } while (b & 0x80);
+        return value >>> 0;
+    };
+    while (off < u8.length) {
+        const id = u8[off++];
+        const size = leb();
+        const end = off + size;
+        if (end > u8.length) throw new Error('truncated wasm section');
+        if (id === 0) {
+            const nameLen = leb();
+            const nameEnd = off + nameLen;
+            if (nameEnd <= end && DEC.decode(u8.subarray(off, nameEnd)) === 'lumivy-build') {
+                return DEC.decode(u8.subarray(nameEnd, end));
+            }
+        }
+        off = end;
+    }
+    return '';
+}
 function imports(exports, table) {
     return { main: Object.assign({ __lumivy_table: table }, exports) };
 }
@@ -43,18 +78,16 @@ function instantiate(chunk, exports, table) {
     let p = CHUNKS.get(chunk);
     if (!p) {
         const imp = imports(exports, table);
-        const expected = (typeof globalThis !== 'undefined' && globalThis.__lumivyBuild) || '';
+        const expected = BUILD;
         const promise = fetch(new URL('chunks/' + chunk + '.wasm', BASE))
             .then((r) => {
                 if (!r.ok) throw new Error('HTTP ' + r.status);
                 return r.arrayBuffer();
             })
             .then((buf) => {
-                if (expected) {
-                    const text = new TextDecoder().decode(new Uint8Array(buf));
-                    if (!text.includes('lumivy-build' + expected)) {
-                        throw new Error('chunk `' + chunk + '` is from a different build');
-                    }
+                const tag = chunk_build(buf, chunk);
+                if (!expected || tag !== expected) {
+                    throw new Error('chunk `' + chunk + '` is from a different build');
                 }
                 return WebAssembly.instantiate(buf, imp);
             })
