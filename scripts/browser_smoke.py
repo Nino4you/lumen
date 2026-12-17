@@ -238,7 +238,9 @@ def islands(page, dist):
         # Clicking the label toggles natively during loading.
         slow_form.locator("label.island-form-check").click()
         form_multi.select_option(["a", "c"])
-        form_file.set_input_files({"name": "a.txt", "mimeType": "text/plain", "buffer": b"x"})
+        with page.expect_file_chooser() as chooser:
+            form_file.click()
+            chooser.value.set_files({"name": "a.txt", "mimeType": "text/plain", "buffer": b"x"})
         form_text.press("Enter")
         page.wait_for_function("1", polling=100)
         assert len(form_held) == 1 and slow_form.get_attribute("data-hydrated") is None
@@ -336,6 +338,8 @@ def islands(page, dist):
         pending = page.context.browser.new_page()
         pending_errors = []
         pending_held = []
+        pending_failed = []
+        pending_chunks = []
         pending.add_init_script(
             "(() => {"
             " const Orig = window.IntersectionObserver;"
@@ -347,6 +351,18 @@ def islands(page, dist):
             "})();"
         )
         pending.on("pageerror", lambda error: pending_errors.append(str(error)))
+        pending.on(
+            "requestfailed",
+            lambda request: pending_failed.append(request.url)
+            if request.url.endswith("/api/notes")
+            else None,
+        )
+        pending.on(
+            "request",
+            lambda request: pending_chunks.append(request.url)
+            if "/chunks/" in request.url and request.url.endswith(".wasm")
+            else None,
+        )
         pending.route("**/api/notes", lambda route: pending_held.append(route))
         try:
             pending.goto(url + "/islands")
@@ -367,11 +383,21 @@ def islands(page, dist):
                 pending.wait_for_timeout(50)
             assert len(pending_held) == pending_held_before + 1
             pending.evaluate("document.querySelector('.slow').remove()")
-            pending_held[-1].continue_()
+            for _ in range(100):
+                if pending_failed:
+                    break
+                pending.wait_for_timeout(50)
+            assert any(url.endswith("/api/notes") for url in pending_failed), pending_failed
+            assert not pending_chunks, pending_chunks
             pending.wait_for_timeout(100)
             assert pending.locator('lumivy-island[data-island="slow-counter"]').count() == 0
             assert not pending_errors, pending_errors
         finally:
+            for route in pending_held:
+                try:
+                    route.abort()
+                except Exception:
+                    pass
             pending.close()
         # A failed lazy chunk must release held events and retry on next click.
         retry = page.context.browser.new_page()

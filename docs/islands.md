@@ -121,9 +121,10 @@ While the future runs, the island holds `click`, `dblclick`, `input`,
 Each held event remembers the target's state at event time, and replay
 restores it before dispatching: `value` for form controls except file
 inputs, `checked` for checkboxes and radios, and the full selected flags
-for `<select multiple>`. Checkbox and radio clicks through the input, its
-`<label>`, or descendants of the label run natively so their `change`
-event is held with the new checked state. Held clicks and submits have
+for `<select multiple>`. Checkbox, radio and file clicks through the input,
+its `<label>`, or descendants of the label run natively so the checked state
+or file chooser works; their `change`/`input` event is held and replayed.
+Held clicks and submits have
 their default action prevented and run it once on replay. The queue is
 bounded to 64 events; when full, the oldest event is dropped and one
 warning is printed. Signals and effects the future creates belong to the
@@ -132,9 +133,9 @@ island.
 Removing or replacing an island marker disposes its root scope, releasing
 its effects, event listeners, observers and cleanup callbacks. Moving a
 mounted island within the document keeps it alive. A pending lazy load is
-cancelled and its held events are discarded; this drops the Rust task, but
-an already started HTTP request keeps running unless its fetch is aborted
-separately. A failed interaction island retries on the next interaction;
+cancelled and its held events are discarded. Dropping the Rust task also
+drops any pending `fetch_text` future, which aborts its HTTP request with
+`AbortController`. A failed interaction island retries on the next interaction;
 other strategies are picked up again by `rescan_islands()`.
 
 Combine it with `HydrateOn::Interaction` or `HydrateOn::Visible` so the

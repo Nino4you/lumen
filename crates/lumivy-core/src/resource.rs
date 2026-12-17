@@ -61,7 +61,7 @@ fn cancel_resource(key: usize) {
         })
         .unwrap_or_default();
     for cb in callbacks {
-        cb();
+        untrack(|| cb());
     }
 }
 
@@ -94,7 +94,7 @@ impl<T: 'static, E: 'static> ResourceSetter<T, E> {
     /// If the fetch is already stale, the callback runs immediately.
     pub fn on_cancel(self, cancel: impl FnOnce() + 'static) {
         if self.is_stale() {
-            cancel();
+            untrack(|| cancel());
             return;
         }
         disarm_cancel(self.state_key, self.my_version);
@@ -110,7 +110,7 @@ impl<T: 'static, E: 'static> ResourceSetter<T, E> {
             .is_ok();
         if !stored {
             if let Some(cb) = cb {
-                cb();
+                untrack(|| cb());
             }
         }
     }
@@ -183,14 +183,15 @@ impl<T: 'static, E: 'static> Resource<T, E> {
 
     /// Optimistically set a ready value and invalidate any in-flight fetches.
     pub fn set(&self, value: T) {
-        cancel_resource(self.state_key);
         self.version.update(|v| *v = v.wrapping_add(1));
+        cancel_resource(self.state_key);
         self.state.set_always(ResourceState::Ready(value));
     }
 
     /// Stop watching the source, cancel any in-flight fetch, and drop the
     /// underlying computation.
     pub fn dispose(&self) {
+        self.version.update(|v| *v = v.wrapping_add(1));
         cancel_resource(self.state_key);
         dispose_comp_key(self.comp);
     }
@@ -262,8 +263,12 @@ where
     let refetch_tick = signal(0u64);
     let version = signal(0u64);
     let state_key = state.__identity();
+    let cleanup_version = version;
     if let Some(scope) = crate::current_scope() {
-        scope.on_cleanup(move || cancel_resource(state_key));
+        scope.on_cleanup(move || {
+            cleanup_version.update(|v| *v = v.wrapping_add(1));
+            cancel_resource(state_key);
+        });
     }
     let mut skip_initial = has_initial;
 
@@ -274,13 +279,13 @@ where
             skip_initial = false;
             return;
         }
-        cancel_resource(state_key);
         let mut next_ver = 0u64;
         untrack(|| {
             version.update(|v| {
                 *v = v.wrapping_add(1);
                 next_ver = *v;
             });
+            cancel_resource(state_key);
             state.set_always(ResourceState::Loading);
         });
         let setter = ResourceSetter {

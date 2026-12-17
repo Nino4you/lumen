@@ -27,22 +27,24 @@ function hold(el, i) {
     HELD.set(i, s);
     return s;
 }
-function checkboxClick(e) {
+function nativeInput(el) {
+    return el && el.tagName === 'INPUT' &&
+        (el.type === 'checkbox' || el.type === 'radio' || el.type === 'file');
+}
+function nativeClick(e) {
     if (e.type !== 'click') return false;
     const t = e.target;
     if (!t || !t.tagName) return false;
-    if (t.tagName === 'INPUT') return t.type === 'checkbox' || t.type === 'radio';
+    if (t.tagName === 'INPUT') return nativeInput(t);
     if (!t.closest) return false;
     const label = t.closest('label');
-    const control = label && label.control;
-    return !!(control && control.tagName === 'INPUT' &&
-        (control.type === 'checkbox' || control.type === 'radio'));
+    return !!(label && nativeInput(label.control));
 }
 function capture(s, e) {
     if (!REPLAY.includes(e.type)) return;
-    // Checkbox/radio clicks (including via labels) keep their native toggle;
-    // the following change event is held with the new checked state instead.
-    if (checkboxClick(e)) return;
+    // Checkbox/radio/file clicks (including via labels) keep their native
+    // behaviour; the following change event is held with the new state.
+    if (nativeClick(e)) return;
     if (s.q.length >= 64) {
         s.q.shift();
         if (!s.warned) {

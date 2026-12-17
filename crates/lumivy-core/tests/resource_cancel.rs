@@ -88,3 +88,102 @@ fn resolve_disarms_cancel_callback() {
     scope.dispose();
     assert!(!ran.get());
 }
+
+#[test]
+fn late_completions_after_disposal_are_ignored() {
+    use lumivy_core::ResourceState;
+
+    // Resource::set invalidates an older setter.
+    let scope = Scope::new();
+    let (res, setter) = scope.run(|| {
+        let source = lumivy_core::signal(1i64);
+        let store = Rc::new(RefCell::new(None));
+        let slot = Rc::clone(&store);
+        let res = create_resource(
+            move || source.get(),
+            move |_, setter: ResourceSetter<i64, ()>| {
+                *slot.borrow_mut() = Some(setter);
+            },
+        );
+        let setter = store.borrow().unwrap();
+        (res, setter)
+    });
+    res.set(7);
+    assert!(setter.is_stale());
+    setter.resolve(10);
+    assert_eq!(res.state(), ResourceState::Ready(7));
+    setter.reject(());
+    assert_eq!(res.state(), ResourceState::Ready(7));
+
+    // Resource::dispose invalidates the setter and late cancellation runs now.
+    let scope = Scope::new();
+    let (res, setter) = scope.run(|| {
+        let source = lumivy_core::signal(1i64);
+        let store = Rc::new(RefCell::new(None));
+        let slot = Rc::clone(&store);
+        let res = create_resource(
+            move || source.get(),
+            move |_, setter: ResourceSetter<i64, ()>| {
+                *slot.borrow_mut() = Some(setter);
+            },
+        );
+        let setter = store.borrow().unwrap();
+        (res, setter)
+    });
+    res.dispose();
+    assert!(setter.is_stale());
+    setter.resolve(10);
+    setter.reject(());
+    assert_eq!(res.state(), ResourceState::Loading);
+    let ran = Rc::new(Cell::new(false));
+    let ran_cb = Rc::clone(&ran);
+    setter.on_cancel(move || ran_cb.set(true));
+    assert!(ran.get());
+
+    // Scope disposal invalidates the active setter too.
+    let scope = Scope::new();
+    let (res, setter) = scope.run(|| {
+        let source = lumivy_core::signal(1i64);
+        let store = Rc::new(RefCell::new(None));
+        let slot = Rc::clone(&store);
+        let res = create_resource(
+            move || source.get(),
+            move |_, setter: ResourceSetter<i64, ()>| {
+                *slot.borrow_mut() = Some(setter);
+            },
+        );
+        let setter = store.borrow().unwrap();
+        (res, setter)
+    });
+    scope.dispose();
+    assert!(setter.is_stale());
+    setter.resolve(10);
+    setter.reject(());
+    assert_eq!(res.state(), ResourceState::Loading);
+}
+
+#[test]
+fn cancellation_callbacks_do_not_track_unrelated_signals() {
+    let scope = Scope::new();
+    let (noise, fetches, res) = scope.run(|| {
+        let source = lumivy_core::signal(1i64);
+        let noise = lumivy_core::signal(0i64);
+        let fetches = Rc::new(Cell::new(0u32));
+        let count = Rc::clone(&fetches);
+        let res = create_resource(
+            move || source.get(),
+            move |_, setter: ResourceSetter<i64, ()>| {
+                count.set(count.get() + 1);
+                setter.on_cancel(move || {
+                    let _ = noise.get();
+                });
+            },
+        );
+        (noise, fetches, res)
+    });
+    assert_eq!(fetches.get(), 1);
+    res.refetch();
+    assert_eq!(fetches.get(), 2);
+    noise.set(5);
+    assert_eq!(fetches.get(), 2);
+}
