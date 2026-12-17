@@ -18,6 +18,8 @@ pub struct ResourceSetter<T, E = String> {
     state: Signal<ResourceState<T, E>>,
     version: Signal<u64>,
     state_key: usize,
+    life_slot: u32,
+    life_gen: u32,
     my_version: u64,
 }
 
@@ -40,6 +42,61 @@ struct CancelEntry {
 
 crate::__local_storage! {
     static CANCELS: RefCell<Vec<CancelEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+struct LifeEntry {
+    generation: u32,
+    alive: bool,
+}
+
+crate::__local_storage! {
+    static LIVES: RefCell<Vec<LifeEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+fn alloc_life() -> (u32, u32) {
+    LIVES
+        .try_with(|table| {
+            let mut entries = table.borrow_mut();
+            if let Some((idx, entry)) = entries
+                .iter_mut()
+                .enumerate()
+                .find(|(_, entry)| !entry.alive)
+            {
+                entry.generation = entry.generation.wrapping_add(1).max(1);
+                entry.alive = true;
+                (idx as u32, entry.generation)
+            } else {
+                let idx = entries.len() as u32;
+                entries.push(LifeEntry {
+                    generation: 1,
+                    alive: true,
+                });
+                (idx, 1)
+            }
+        })
+        .unwrap_or((u32::MAX, 0))
+}
+
+fn mark_life_dead(slot: u32, generation: u32) {
+    let _ = LIVES.try_with(|table| {
+        let mut entries = table.borrow_mut();
+        if let Some(entry) = entries.get_mut(slot as usize) {
+            if entry.generation == generation {
+                entry.alive = false;
+            }
+        }
+    });
+}
+
+fn life_alive(slot: u32, generation: u32) -> bool {
+    LIVES
+        .try_with(|table| {
+            let entries = table.borrow();
+            entries
+                .get(slot as usize)
+                .is_some_and(|entry| entry.alive && entry.generation == generation)
+        })
+        .unwrap_or(false)
 }
 
 fn cancel_resource(key: usize) {
@@ -118,6 +175,9 @@ impl<T: 'static, E: 'static> ResourceSetter<T, E> {
     /// Returns `true` if a newer fetch or optimistic write has superseded this request.
     #[inline]
     pub fn is_stale(&self) -> bool {
+        if !life_alive(self.life_slot, self.life_gen) {
+            return true;
+        }
         self.version.get_untracked() != self.my_version
     }
 
@@ -192,8 +252,8 @@ impl<T: 'static, E: 'static> Resource<T, E> {
     /// underlying computation.
     pub fn dispose(&self) {
         self.version.update(|v| *v = v.wrapping_add(1));
-        cancel_resource(self.state_key);
         dispose_comp_key(self.comp);
+        cancel_resource(self.state_key);
     }
 }
 
@@ -263,10 +323,12 @@ where
     let refetch_tick = signal(0u64);
     let version = signal(0u64);
     let state_key = state.__identity();
+    let (life_slot, life_gen) = alloc_life();
     let cleanup_version = version;
-    if let Some(scope) = crate::current_scope() {
+    if let Some(scope) = crate::scope::resolved_owner_scope() {
         scope.on_cleanup(move || {
             cleanup_version.update(|v| *v = v.wrapping_add(1));
+            mark_life_dead(life_slot, life_gen);
             cancel_resource(state_key);
         });
     }
@@ -292,6 +354,8 @@ where
             state,
             version,
             state_key,
+            life_slot,
+            life_gen,
             my_version: next_ver,
         };
         untrack(|| fetcher(src, setter));

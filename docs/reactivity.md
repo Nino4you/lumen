@@ -50,13 +50,12 @@ Defined in `crates/lumivy-core/src/resource.rs` (runtime-agnostic so it works in
 ## Headless Virtualized Lists (`VirtualRange`, `virtual_list`)
 
 `virtual_range(item_count, row_height, viewport_height, scroll_offset, overscan)`
-is the headless calculation for fixed-height rows. It returns a
-`VirtualRange { start, end, before_px, after_px }` where rows
-`start..end` are visible (plus `overscan` rows on each side), and
-`before_px`/`after_px` are the spacer heights that keep the scroll extent.
-`VirtualRange::len()` and `is_empty()` describe the mounted window. Invalid
-sizes (zero or negative `row_height`/`viewport_height`, non-finite offsets)
-return an empty range.
+is the headless calculation. It returns `VirtualRange { start, end, before_px,
+after_px }` where rows `start..end` are the window to mount (visible rows plus
+overscan) and `before_px` / `after_px` are the spacer heights. `len()` and
+`is_empty()` describe the mounted window. Negative scroll offsets are clamped
+to zero (zero is valid); zero items, non-positive or non-finite sizes and
+non-finite offsets return an empty range.
 
 ```rust
 use lumivy::{signal, view, virtual_list, View};
@@ -72,10 +71,11 @@ let list: View = view! {
 };
 ```
 
-`virtual_list` reads `scroll_offset` inside a `dyn_view`, so changing the
-signal re-renders only the window. It collects `items` once, renders the
-visible rows, and inserts
+`virtual_list` watches `scroll_offset` in an effect and keys the visible rows
+by index with `keyed_list`, so overlapping rows keep their DOM identity,
+row-local state and focus while scrolling; unchanged ranges do not rerender.
+It collects `items` once and always renders the before and after
 `<div data-lumivy-virtual-spacer="before|after" style="height:...px">`
-spacers only when that side has a non-zero height. Markup, CSS and
+spacers (`height:0px` when that side has no space). Markup, CSS and
 scroll-container behavior stay in the application; connect `scroll` to the
 container's `scrollTop` and give rows the fixed `row_height` from your CSS.

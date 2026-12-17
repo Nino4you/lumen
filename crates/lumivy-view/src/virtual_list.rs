@@ -1,51 +1,46 @@
-//! Headless virtualized lists with fixed-height rows.
-//!
-//! [`virtual_range`] is the pure calculation: it maps item count, row height,
-//! viewport height and a scroll offset to the visible range and the spacer
-//! sizes above and below it. [`virtual_list`] renders only that window and
-//! recomputes it whenever `scroll_offset` changes. Styling stays in the app;
-//! the generated spacers only carry their height.
+//! Headless virtualized lists: compute the visible window and render only
+//! those rows, leaving layout styling to the application.
 
 use crate::builder::el;
-use crate::control::dyn_view;
+use crate::control::keyed_list;
 use crate::fragment;
 use crate::view::View;
-use lumivy_core::Signal;
+use lumivy_core::{effect, signal, Signal};
+use std::cell::Cell;
 use std::rc::Rc;
 
-/// Visible item window and spacer heights for a fixed-height virtual list.
+/// Visible slice of a fixed-row-height list and the spacer heights around it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct VirtualRange {
-    /// First rendered item index.
+    /// First rendered row index.
     pub start: usize,
-    /// Exclusive end index.
+    /// Exclusive end row index.
     pub end: usize,
-    /// Height of the spacer above the window, in pixels.
+    /// Height in pixels of the rows before [`VirtualRange::start`].
     pub before_px: f64,
-    /// Height of the spacer below the window, in pixels.
+    /// Height in pixels of the rows after [`VirtualRange::end`].
     pub after_px: f64,
 }
 
 impl VirtualRange {
-    /// Number of rendered rows (`end - start`).
+    /// Number of rows in the visible window.
     #[inline]
     pub fn len(&self) -> usize {
         self.end.saturating_sub(self.start)
     }
 
-    /// True when no row is in the window.
+    /// Whether the visible window contains no rows.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 }
 
-/// Compute the visible window for fixed-height rows.
+/// Calculate the visible window for fixed-height rows.
 ///
-/// `overscan` adds that many extra rows above and below the visible window.
-/// Non-positive or non-finite sizes, offsets and counts produce an empty
-/// range instead of panicking or returning `NaN` spacers.
+/// Negative scroll offsets are clamped to zero. Zero items, non-positive or
+/// non-finite row/viewport sizes, or non-finite offsets return an empty range.
 pub fn virtual_range(
     item_count: usize,
     row_height: f64,
@@ -70,12 +65,9 @@ pub fn virtual_range(
     }
     let scroll = scroll_offset.max(0.0);
     let first = ((scroll / row_height).floor() as usize).min(item_count);
-    let visible = (viewport_height / row_height).ceil() as usize;
+    let last = (((scroll + viewport_height) / row_height).ceil() as usize).min(item_count);
     let start = first.saturating_sub(overscan);
-    let end = first
-        .saturating_add(visible)
-        .saturating_add(overscan)
-        .min(item_count);
+    let end = last.saturating_add(overscan).min(item_count);
     VirtualRange {
         start,
         end,
@@ -84,13 +76,13 @@ pub fn virtual_range(
     }
 }
 
-/// Render only the visible rows of a fixed-height virtual list.
+/// Render only the visible rows of a fixed-height list.
 ///
-/// `scroll_offset` is read reactively: when it changes the visible rows and
-/// spacers are replaced with the new window. `row(i, item)` builds each row;
-/// apps provide their own element and styles, including any scroll container.
-/// A spacer is emitted only when its height is positive and carries
-/// `data-lumivy-virtual-spacer="before"` or `"after"` plus its `height`.
+/// `scroll_offset` is the list's scroll position in pixels. Rows keep their
+/// identity while scrolling, so row-local state and focus survive updates.
+/// Top and bottom spacer `div`s with `data-lumivy-virtual-spacer="before|after"`
+/// reserve the off-screen height; they always render and have `height:0px`
+/// when no space is needed. Style and viewport wiring stay in the app.
 pub fn virtual_list<T: 'static>(
     items: impl IntoIterator<Item = T>,
     scroll_offset: Signal<f64>,
@@ -100,32 +92,50 @@ pub fn virtual_list<T: 'static>(
     row: impl Fn(usize, &T) -> View + 'static,
 ) -> View {
     let items: Rc<Vec<T>> = Rc::new(items.into_iter().collect());
+    let items_len = items.len();
+    let indices: Rc<Vec<Signal<usize>>> = Rc::new((0..items_len).map(signal).collect());
+    let visible: Signal<Vec<Signal<usize>>> = signal(Vec::new());
+    let before_style = signal(String::from("height:0px"));
+    let after_style = signal(String::from("height:0px"));
+    let last_range = Cell::new(None);
+    let sync = {
+        let indices = Rc::clone(&indices);
+        move || {
+            let range = virtual_range(
+                items_len,
+                row_height,
+                viewport_height,
+                scroll_offset.get(),
+                overscan,
+            );
+            if last_range.get() == Some(range) {
+                return;
+            }
+            last_range.set(Some(range));
+            before_style.set(format!("height:{}px", range.before_px));
+            after_style.set(format!("height:{}px", range.after_px));
+            visible.set_always(indices[range.start..range.end].to_vec());
+        }
+    };
+    std::mem::forget(effect(sync));
     let row = Rc::new(row);
-    dyn_view(move || {
-        let range = virtual_range(
-            items.len(),
-            row_height,
-            viewport_height,
-            scroll_offset.get(),
-            overscan,
-        );
-        let mut children = Vec::with_capacity(range.len() + 2);
-        if range.before_px > 0.0 {
-            children.push(spacer("before", range.before_px));
-        }
-        for i in range.start..range.end {
-            children.push(row(i, &items[i]));
-        }
-        if range.after_px > 0.0 {
-            children.push(spacer("after", range.after_px));
-        }
-        fragment(children)
-    })
-}
-
-fn spacer(which: &'static str, height: f64) -> View {
-    el("div")
-        .attr("data-lumivy-virtual-spacer", which)
-        .attr("style", format!("height:{height}px"))
-        .build()
+    let rows = keyed_list(
+        visible,
+        |index: &usize| *index,
+        move |index: Signal<usize>| {
+            let i = index.get_untracked();
+            (row)(i, &items[i])
+        },
+    );
+    fragment(vec![
+        el("div")
+            .attr("data-lumivy-virtual-spacer", "before")
+            .attr("style", before_style)
+            .build(),
+        rows,
+        el("div")
+            .attr("data-lumivy-virtual-spacer", "after")
+            .attr("style", after_style)
+            .build(),
+    ])
 }

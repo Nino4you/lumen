@@ -203,6 +203,15 @@ pub fn current_scope() -> Option<Scope> {
     .flatten()
 }
 
+/// Owner scope for a newly created computation or resource: explicit current
+/// scope first, then the running effect's per-run scope (created if needed).
+pub(crate) fn resolved_owner_scope() -> Option<Scope> {
+    crate::runtime::RT
+        .try_with(|rt| rt.resolve_owner_scope().map(|key| Scope { key }))
+        .ok()
+        .flatten()
+}
+
 /// Provide a typed context value in the currently active [`Scope`].
 /// No-op if called outside any active `Scope`.
 pub fn provide_context<T: 'static>(val: T) {
