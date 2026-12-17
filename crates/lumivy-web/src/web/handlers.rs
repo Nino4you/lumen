@@ -206,7 +206,6 @@ fn bind_one(i: u32) {
     };
     let root = Mount::root();
     let scope = root.scope;
-    root.forget();
     let _task = super::stream::spawn_local(async move {
         let mut guard = FailGuard {
             index: i,
@@ -217,6 +216,7 @@ fn bind_one(i: u32) {
         h_replace(i);
         guard.armed = false;
         super::attach_arena_owned(view, &container, scope);
+        root.forget();
         #[cfg(feature = "lens")]
         super::lens_overlay::install();
     });

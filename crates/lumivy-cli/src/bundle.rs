@@ -258,12 +258,36 @@ fn append_custom_section(bytes: &mut Vec<u8>, name: &str, data: &[u8]) {
     bytes.extend_from_slice(&payload);
 }
 
+const SPLIT_EXPORTS: &[&str] = &[
+    "ls_set_build",
+    "ls_load",
+    "ls_drop",
+    "ls_state",
+    "ls_error",
+    "ls_preload",
+    "ls_watch_preload",
+    "ls_chunk_wait",
+    "ls_route_chunks",
+    "ls_throw_later",
+];
+
+fn imports_split_loader(line: &str) -> bool {
+    let Some((clause, _)) = line.rsplit_once(" from ") else {
+        return false;
+    };
+    clause
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|token| SPLIT_EXPORTS.contains(&token))
+}
+
 fn inject_build_id(js: &mut String, id: &str) -> Result<(), String> {
     let spec = js
         .lines()
         .find_map(|line| {
             let line = line.trim_start();
-            if !line.starts_with("import ") || !line.contains("snippets/") || !line.contains("ls_")
+            if !line.starts_with("import ")
+                || !line.contains("snippets/")
+                || !imports_split_loader(line)
             {
                 return None;
             }
@@ -802,6 +826,24 @@ mod tests {
         );
         assert!(js.contains("ls_set_build as __lumivySetBuild"), "{js}");
         assert!(js.contains("__lumivySetBuild(\"abcd\");"), "{js}");
+    }
+
+    #[test]
+    fn build_id_picks_split_loader_after_stream_snippet() {
+        let mut js = "import { ls_value } from './snippets/lumivy-web-abc/inline1.js';\nimport { ls_load } from './snippets/lumivy-web-abc/inline0.js';\n".to_string();
+        inject_build_id(&mut js, "abcd").unwrap();
+        assert!(
+            js.contains("from './snippets/lumivy-web-abc/inline1.js';"),
+            "{js}"
+        );
+        assert!(
+            js.contains("from './snippets/lumivy-web-abc/inline0.js?lumivy-build=abcd';"),
+            "{js}"
+        );
+        assert!(
+            js.contains("import { ls_set_build as __lumivySetBuild } from './snippets/lumivy-web-abc/inline0.js?lumivy-build=abcd';"),
+            "{js}"
+        );
     }
 
     #[test]

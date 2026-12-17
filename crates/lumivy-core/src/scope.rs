@@ -282,13 +282,23 @@ pub fn batch(f: impl FnOnce()) {
 /// Run `f` without subscribing any enclosing [`Effect`](crate::Effect) or
 /// [`Computed`](crate::Computed) to signals read inside `f`.
 pub fn untrack<R>(f: impl FnOnce() -> R) -> R {
-    struct RestoreCurrent(CompKey);
+    struct RestoreCurrent(CompKey, CompKey);
     impl Drop for RestoreCurrent {
         fn drop(&mut self) {
-            let _ = RT.try_with(|rt| rt.current_comp.set(self.0));
+            let _ = RT.try_with(|rt| {
+                rt.current_comp.set(self.0);
+                rt.owner_comp.set(self.1);
+            });
         }
     }
-    let prev = RT.with(|rt| rt.current_comp.replace(NONE_KEY));
-    let _guard = RestoreCurrent(prev);
+    let (prev, prev_owner) = RT.with(|rt| {
+        let prev = rt.current_comp.replace(NONE_KEY);
+        let prev_owner = rt.owner_comp.get();
+        if prev != NONE_KEY {
+            rt.owner_comp.set(prev);
+        }
+        (prev, prev_owner)
+    });
+    let _guard = RestoreCurrent(prev, prev_owner);
     f()
 }

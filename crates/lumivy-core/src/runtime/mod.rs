@@ -69,6 +69,7 @@ pub(crate) struct Runtime {
     // --- Hot cache line 1 ---
     pub(crate) state: Cell<u32>,
     pub(crate) current_comp: Cell<CompKey>,
+    pub(crate) owner_comp: Cell<CompKey>,
     pub(crate) current_scope: Cell<ScopeKey>,
     pub(crate) comps: UnsafeCell<__Buf<CompSlot>>,
     // --- Hot cache line 2 ---
@@ -102,6 +103,7 @@ impl Runtime {
         Self {
             state: Cell::new(0),
             current_comp: Cell::new(NONE_KEY),
+            owner_comp: Cell::new(NONE_KEY),
             current_scope: Cell::new(NONE_KEY),
             comps: UnsafeCell::new(__Buf::new()),
             effect_queue: UnsafeCell::new(CursorQueue::new()),
@@ -418,6 +420,11 @@ impl Runtime {
             return Some(sc);
         }
         let comp = self.current_comp.get();
+        let comp = if comp != NONE_KEY {
+            comp
+        } else {
+            self.owner_comp.get()
+        };
         if comp != NONE_KEY {
             let (idx, gen) = unpack_key(comp);
             let existing = unsafe {

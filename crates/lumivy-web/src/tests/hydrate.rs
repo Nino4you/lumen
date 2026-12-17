@@ -258,3 +258,40 @@ fn lens_hydration_report_counts_reuse_and_no_replacements() {
     );
     scope.dispose();
 }
+
+#[cfg(feature = "lens")]
+#[test]
+fn lens_hydration_report_accumulates_across_islands() {
+    lumivy_core::lens::reset_hydration_report();
+    let state = lumivy_core::__ResumeState::from_json("[]").expect("state");
+    let count = state.run(|| lumivy_core::resumable_signal(5i32));
+    let (dom, root) = MockDom::new();
+    let first = dom.alloc_el("div".into());
+    let first_text = dom.alloc_text("count: 5".into());
+    let second = dom.alloc_el("p".into());
+    let second_text = dom.alloc_text("clean".into());
+    dom.append_to_root(&first, vec![first_text]);
+    dom.append_to_root(&second, vec![second_text]);
+    dom.append_to_root(&root, vec![first, second]);
+    let scope = Scope::new();
+    let mut cursor = dom.first_child(&root);
+    scope.run(|| {
+        let _ = hydrate_view(
+            &dom,
+            &view! { <div>"count: " {count}</div> },
+            &root,
+            &mut cursor,
+            scope,
+        );
+    });
+    scope.run(|| {
+        let _ = hydrate_view(&dom, &view! { <p>"clean"</p> }, &root, &mut cursor, scope);
+    });
+    dom.flush_mounts();
+    let report = lumivy_core::lens::hydration_report();
+    assert!(report.reused > 0, "{report:?}");
+    assert_eq!(report.replaced, 0, "{report:?}");
+    assert_eq!(report.unexpected, 0, "{report:?}");
+    assert_eq!(report.mismatched_signals(), 1, "{report:?}");
+    scope.dispose();
+}

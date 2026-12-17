@@ -233,6 +233,12 @@ def islands(page, dist):
         greet.evaluate("el => el.dispatchEvent(new MouseEvent('click', {bubbles: true}))")
         expect(greet.locator(".handler-result")).to_have_text("Hallo Welt!")
         chunks.clear()
+        # Scoped resource computations dispose their nested resources on wasm.
+        probe = page.evaluate(
+            "async () => { const m = await import('./lumivy_fullstack_app.js');"
+            " return m.__lumivy_resource_probe(); }"
+        )
+        assert probe == 102, probe
         # A virtualized list updates its window and spacer styles on scroll.
         virtual = page.locator('lumivy-island[data-island="virtual-list"]')
         expect(virtual).to_have_attribute("data-hydrated", "")
@@ -469,6 +475,35 @@ def islands(page, dist):
             retry_errors.clear()
         finally:
             retry.close()
+        # A failed handler chunk clears its loading flag and retries on click.
+        handler_retry = page.context.browser.new_page()
+        handler_errors = []
+        handler_attempts = []
+
+        def fail_first_handler(route):
+            handler_attempts.append(route.request.url)
+            if len(handler_attempts) == 1:
+                route.abort()
+            else:
+                route.continue_()
+
+        handler_retry.on("pageerror", lambda error: handler_errors.append(str(error)))
+        handler_retry.route("**/chunks/greet_handler.wasm", fail_first_handler)
+        try:
+            handler_retry.goto(url + "/islands")
+            retry_greet = handler_retry.locator('lumivy-handler[data-lumivy-handler="greet"]')
+            retry_greet.locator("button.handler-button").click()
+            for _ in range(100):
+                if handler_errors:
+                    break
+                handler_retry.wait_for_timeout(50)
+            assert any("greet_handler" in error for error in handler_errors), handler_errors
+            assert retry_greet.get_attribute("data-lumivy-loading") is None
+            retry_greet.locator("button.handler-button").click()
+            expect(retry_greet.locator(".handler-result")).to_have_text("Hallo Welt!")
+            assert len(handler_attempts) >= 2, handler_attempts
+        finally:
+            handler_retry.close()
         later.get_by_role("button").scroll_into_view_if_needed()
         expect(later).to_have_attribute("data-hydrated", "")
         later.get_by_role("button").click()

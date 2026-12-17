@@ -23,6 +23,38 @@ pub fn start() {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+#[doc(hidden)]
+pub fn __lumivy_resource_probe() -> u32 {
+    use lumivy::{create_resource, signal, ResourceSetter, Scope};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let scope = Scope::new();
+    let source = signal(String::new());
+    let cancels = Rc::new(Cell::new(0u32));
+    let counts = Rc::clone(&cancels);
+    let res = scope.run(|| {
+        create_resource(
+            move || source.get(),
+            move |value: String, _setter: ResourceSetter<String, String>| {
+                let counter = Rc::clone(&counts);
+                let _inner = create_resource(
+                    move || value.clone(),
+                    move |_, setter: ResourceSetter<String, String>| {
+                        let counter = Rc::clone(&counter);
+                        setter.on_cancel(move || counter.set(counter.get() + 1));
+                    },
+                );
+            },
+        )
+    });
+    res.refetch();
+    let after_refetch = cancels.get();
+    scope.dispose_all();
+    after_refetch * 100 + cancels.get()
+}
+
+#[cfg(target_arch = "wasm32")]
 fn mount(path: String, ssr: lumivy::SsrData) {
     let path_for_build = path.clone();
     let build = move || {

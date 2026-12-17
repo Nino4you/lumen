@@ -35,6 +35,11 @@ impl Effect {
             std::panic::Location::caller(),
             f,
         );
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::runtime::enable_run_scope_dispose_hook();
+            crate::runtime::enable_comp_disposed_hook();
+        }
         let key = RT.with(|rt| rt.create_effect_in_scope(scope.key, f));
         Self { key }
     }
@@ -52,6 +57,11 @@ impl Effect {
             std::panic::Location::caller(),
             f,
         );
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::runtime::enable_run_scope_dispose_hook();
+            crate::runtime::enable_comp_disposed_hook();
+        }
         RT.with(|rt| {
             let _ = rt.create_effect_in_scope(scope.key, f);
         });

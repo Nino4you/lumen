@@ -451,8 +451,6 @@ fn hydrate_one(i: u32) -> u32 {
         ]));
         return FAILED;
     };
-    #[cfg(feature = "lens")]
-    lumivy_core::lens::reset_hydration_report();
     let root = Mount::root();
     let bad_props = || {
         li_warn(&lumivy_core::__concat_string(&[

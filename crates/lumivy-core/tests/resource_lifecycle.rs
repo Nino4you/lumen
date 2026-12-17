@@ -167,3 +167,33 @@ fn nested_resource_computation_is_dropped_with_ssr_scope() {
         "nested resource computation outlived its SSR scope"
     );
 }
+
+#[test]
+fn nested_resource_is_disposed_when_outer_resource_refetches() {
+    use lumivy_core::Scope;
+
+    let scope = Scope::new();
+    let source = signal(0i64);
+    let cancels = Rc::new(Cell::new(0usize));
+    let counts = Rc::clone(&cancels);
+    let res = scope.run(|| {
+        create_resource(
+            move || source.get(),
+            move |value, _setter: ResourceSetter<i64, ()>| {
+                let counter = Rc::clone(&counts);
+                let _inner = create_resource(
+                    move || value,
+                    move |_, setter: ResourceSetter<i64, ()>| {
+                        let counter = Rc::clone(&counter);
+                        setter.on_cancel(move || counter.set(counter.get() + 1));
+                    },
+                );
+            },
+        )
+    });
+    assert_eq!(cancels.get(), 0);
+    res.refetch();
+    assert_eq!(cancels.get(), 1);
+    scope.dispose_all();
+    assert_eq!(cancels.get(), 2);
+}

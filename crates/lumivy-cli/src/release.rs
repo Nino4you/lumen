@@ -185,9 +185,7 @@ fn check_versions(metadata: &Json, version: &str) -> Result<(), String> {
             let Some(dep_name) = dep.get("name").and_then(json_str) else {
                 continue;
             };
-            if !dep.get("path").is_some_and(|p| !matches!(p, Json::Null))
-                || !internal.contains(dep_name)
-            {
+            if !internal.contains(dep_name) {
                 continue;
             }
             let Some(req) = dep.get("req").and_then(json_str) else {
@@ -304,6 +302,34 @@ mod tests {
             ]),
         )]);
         let err = check_versions(&bad_pin, "0.4.0").unwrap_err();
+        assert!(
+            err.contains("lumivy-macros requires lumivy-template ^0.3.0"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn version_check_rejects_unpublished_internal_pin_without_path() {
+        let metadata = json_obj(vec![(
+            "packages",
+            Json::Arr(vec![
+                json_pkg("lumivy-template", "0.4.0", vec![]),
+                json_pkg(
+                    "lumivy-macros",
+                    "0.4.0",
+                    vec![json_dep("lumivy-template", "^0.3.0", false)],
+                ),
+                json_pkg("lumivy-core", "0.4.0", vec![]),
+                json_pkg("lumivy-view", "0.4.0", vec![]),
+                json_pkg("lumivy-router", "0.4.0", vec![]),
+                json_pkg("lumivy-web", "0.4.0", vec![]),
+                json_pkg("lumivy-i18n", "0.4.0", vec![]),
+                json_pkg("lumivy-a11y", "0.4.0", vec![]),
+                json_pkg("lumivy-cli", "0.4.0", vec![]),
+                json_pkg("lumivy", "0.4.0", vec![]),
+            ]),
+        )]);
+        let err = check_versions(&metadata, "0.4.0").unwrap_err();
         assert!(
             err.contains("lumivy-macros requires lumivy-template ^0.3.0"),
             "{err}"
