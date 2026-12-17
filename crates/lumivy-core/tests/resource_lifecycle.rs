@@ -235,6 +235,95 @@ fn cancel_disposing_owner_does_not_rerun_disposed_fetcher() {
 }
 
 #[test]
+fn cancel_disposing_owner_with_spilled_subscribers_does_not_rerun_fetcher() {
+    use lumivy_core::{batch, Scope};
+
+    for batched in [false, true] {
+        let scope = Scope::new();
+        let source = signal(0i64);
+        let _e1 = scope.run(|| {
+            effect(move || {
+                let _ = source.get();
+            })
+        });
+        let _e2 = scope.run(|| {
+            effect(move || {
+                let _ = source.get();
+            })
+        });
+        let calls = Rc::new(Cell::new(0usize));
+        let count = Rc::clone(&calls);
+        let _res = scope.run(|| {
+            create_resource(
+                move || {
+                    count.set(count.get() + 1);
+                    source.get()
+                },
+                move |_, _setter: ResourceSetter<i64, ()>| {
+                    let _inner = create_resource(
+                        || (),
+                        move |_, inner: ResourceSetter<i64, ()>| {
+                            inner.on_cancel(move || scope.dispose());
+                        },
+                    );
+                },
+            )
+        });
+        assert_eq!(calls.get(), 1);
+        if batched {
+            batch(|| source.set(2));
+        } else {
+            source.set(2);
+        }
+        assert!(scope.is_disposed());
+        assert_eq!(calls.get(), 1, "batched={batched}");
+    }
+}
+
+#[test]
+fn refetch_disposing_scope_all_keeps_replacement_subscriptions() {
+    use lumivy_core::{effect, Scope, Signal};
+    use std::cell::RefCell;
+
+    let scope = Scope::new();
+    let replacements: Rc<RefCell<Vec<Signal<i64>>>> = Rc::new(RefCell::new(Vec::new()));
+    let slot = Rc::clone(&replacements);
+    let res = scope.run(|| {
+        create_resource(
+            || (),
+            move |_, setter: ResourceSetter<i64, ()>| {
+                let slot = Rc::clone(&slot);
+                setter.on_cancel(move || {
+                    scope.dispose_all();
+                    let mut signals = slot.borrow_mut();
+                    for _ in 0..8 {
+                        signals.push(signal(0i64));
+                    }
+                });
+            },
+        )
+    });
+    res.refetch();
+    assert!(scope.is_disposed());
+    let signals = replacements.borrow().clone();
+    let runs = Rc::new(Cell::new(0usize));
+    let mut effects = Vec::new();
+    for &sig in &signals {
+        let count = Rc::clone(&runs);
+        effects.push(effect(move || {
+            let _ = sig.get();
+            count.set(count.get() + 1);
+        }));
+    }
+    assert_eq!(runs.get(), signals.len());
+    for (i, &sig) in signals.iter().enumerate() {
+        sig.set(i as i64 + 1);
+        assert_eq!(runs.get(), signals.len() + i + 1, "signal {i}");
+    }
+    drop(effects);
+}
+
+#[test]
 fn cancel_disposing_owner_with_dispose_all_does_not_touch_freed_fetcher_signals() {
     use lumivy_core::{batch, Scope};
 

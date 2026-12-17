@@ -380,7 +380,7 @@ impl Runtime {
                 self.drain_effects();
             }
             self.state.set(0);
-            return 0;
+            return 1;
         }
 
         struct LeafFastGuard<'a> {
@@ -730,6 +730,9 @@ impl Runtime {
                     };
                     if old_run_scope != NONE_KEY {
                         self.dispose_scope::<false>(old_run_scope);
+                    }
+                    if self.disposed_running(idx, gen) {
+                        continue;
                     }
                     self.current_comp.set(k);
                     self.notifying_comp.set(k);

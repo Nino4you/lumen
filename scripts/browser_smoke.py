@@ -499,6 +499,9 @@ def islands(page, dist):
         handler_retry.route("**/chunks/greet_handler.wasm", fail_first_handler)
         try:
             handler_retry.goto(url + "/islands")
+            expect(
+                handler_retry.locator('lumivy-island[data-island="counter"]').first
+            ).to_have_attribute("data-hydrated", "")
             retry_greet = handler_retry.locator('lumivy-handler[data-lumivy-handler="greet"]')
             retry_greet.locator("button.handler-button").click()
             for _ in range(100):
@@ -507,9 +510,12 @@ def islands(page, dist):
                 handler_retry.wait_for_timeout(50)
             assert any("greet_handler" in error for error in handler_errors), handler_errors
             assert retry_greet.get_attribute("data-lumivy-loading") is None
+            handler_errors.clear()
             retry_greet.locator("button.handler-button").click()
             expect(retry_greet.locator(".handler-result")).to_have_text("Hallo Welt!")
             assert len(handler_attempts) >= 2, handler_attempts
+            handler_retry.wait_for_timeout(100)
+            assert not handler_errors, handler_errors
         finally:
             handler_retry.close()
         later.get_by_role("button").scroll_into_view_if_needed()
@@ -606,9 +612,16 @@ def lens_islands(page, dist):
             held.pop().continue_()
             panel = lens_page.locator("[data-lumivy-lens-panel]")
             expect(panel).to_contain_text("Hydration:")
+            for name in ("cleanup", "virtual-list"):
+                expect(
+                    lens_page.locator(f'lumivy-island[data-island="{name}"]')
+                ).to_have_attribute("data-hydrated", "")
             expect(panel).to_contain_text("0 replaced")
             expect(panel).to_contain_text("0 unexpected")
             expect(panel).to_contain_text("1 signal mismatch")
+            text = panel.text_content()
+            match = re.search(r"(\d+) reused", text)
+            assert match and int(match.group(1)) >= 3, text
         assert not errors, errors
     finally:
         lens_page.close()
