@@ -1,7 +1,8 @@
 //! Server capture and client restore of resumable island signals.
 
 use lumivy_core::{
-    __with_resume_capture, __with_resume_state, resumable_signal, signal,
+    __ResumeState, __with_resume_capture, __with_resume_state, resumable_signal, signal,
+    with_ssr_scope, Scope,
 };
 
 #[test]
@@ -61,21 +62,35 @@ fn restore_falls_back_to_initial_on_missing_or_bad_values() {
 }
 
 #[test]
-fn nested_captures_keep_frames_separate() {
-    let ((outer, inner, state), outer_state) = __with_resume_capture(|| {
+fn malformed_nested_state_does_not_consume_outer_values() {
+    let outer = __ResumeState::from_json(r#"["7","9"]"#).expect("outer state");
+    let (a, inner, b) = outer.run(|| {
+        let a = resumable_signal(0i64);
+        let inner = __with_resume_state("not json", || resumable_signal(5i64).get());
+        let b = resumable_signal(0i64);
+        (a.get(), inner, b.get())
+    });
+    assert_eq!((a, inner, b), (7, 5, 9));
+}
+
+#[test]
+fn nested_captures_flatten_into_the_outer_state() {
+    let ((a, inner_state, c), outer_state) = __with_resume_capture(|| {
         let a = resumable_signal(1i64);
-        let ((inner, _), inner_state) = __with_resume_capture(|| {
+        let ((b, inner_state), _) = __with_resume_capture(|| {
             let b = resumable_signal(2i64);
             b.set(20);
-            (b.get(), b)
+            (b, None::<String>)
         });
-        a.set(10);
-        (a.get(), inner, inner_state)
+        let c = resumable_signal(3i64);
+        b.set(22);
+        c.set(30);
+        (a.get(), inner_state, c.get())
     });
-    assert_eq!(outer, 10);
-    assert_eq!(inner, 20);
-    assert_eq!(state.as_deref(), Some(r#"["20"]"#));
-    assert_eq!(outer_state.as_deref(), Some(r#"["10"]"#));
+    assert_eq!(a, 1);
+    assert_eq!(inner_state, None);
+    assert_eq!(c, 30);
+    assert_eq!(outer_state.as_deref(), Some(r#"["1","22","30"]"#));
 }
 
 #[test]
@@ -88,4 +103,71 @@ fn round_trip_restores_values_after_server_mutation() {
     let state = state.expect("state");
     let restored = __with_resume_state(&state, || resumable_signal(0i64).get());
     assert_eq!(restored, 41);
+}
+
+#[test]
+fn restore_cursor_persists_across_async_polls() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+
+    struct Yielding(bool);
+    impl Future for Yielding {
+        type Output = ();
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            if self.0 {
+                Poll::Ready(())
+            } else {
+                self.0 = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+    }
+
+    fn noop_waker() -> Waker {
+        fn clone(_: *const ()) -> RawWaker {
+            RawWaker::new(std::ptr::null(), &VTABLE)
+        }
+        fn noop(_: *const ()) {}
+        static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+        unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
+    }
+
+    let state = __ResumeState::from_json(r#"["7","9"]"#).expect("state");
+    let mut fut: Pin<Box<dyn Future<Output = (i64, i64)>>> = Box::pin(async {
+        let a = resumable_signal(0i64);
+        let before = a.get();
+        Yielding(false).await;
+        let b = resumable_signal(0i64);
+        (before, b.get())
+    });
+    let waker = noop_waker();
+    let mut cx = Context::from_waker(&waker);
+    assert!(state.run(|| fut.as_mut().poll(&mut cx)).is_pending());
+    let Poll::Ready((before, after)) = state.run(|| fut.as_mut().poll(&mut cx)) else {
+        panic!("future did not finish");
+    };
+    assert_eq!((before, after), (7, 9));
+}
+
+#[test]
+fn capture_keeps_signal_alive_when_scope_disposes_early() {
+    let (_, state) = __with_resume_capture(|| {
+        let scope = Scope::new();
+        scope.run(|| {
+            let n = resumable_signal(4i64);
+            n.set(9);
+            scope.dispose_all();
+        });
+    });
+    assert_eq!(state.as_deref(), Some(r#"["9"]"#));
+
+    let (_, state) = __with_resume_capture(|| {
+        with_ssr_scope(|| {
+            let n = resumable_signal(5i64);
+            n.set(11);
+        });
+    });
+    assert_eq!(state.as_deref(), Some(r#"["11"]"#));
 }

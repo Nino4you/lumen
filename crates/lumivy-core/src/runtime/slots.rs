@@ -189,6 +189,25 @@ pub(crate) struct SignalHeader {
     #[allow(clippy::box_collection)]
     pub(crate) many_subs: UnsafeCell<Option<Box<__Buf<CompKey>>>>,
     pub(crate) borrow: Cell<u32>,
+    /// Low bits: active capture pins. Top bit: owner scope was disposed
+    /// while pinned; the last unpin drops the allocation.
+    pub(crate) pins: Cell<u32>,
+    pub(crate) drop_fn: unsafe fn(*mut SignalHeader),
+}
+
+pub(crate) const SIGNAL_DETACHED: u32 = 1 << 31;
+pub(crate) const SIGNAL_PIN_MASK: u32 = !SIGNAL_DETACHED;
+
+pub(crate) fn drop_signal_if_unpinned(
+    header: *mut SignalHeader,
+    drop_fn: unsafe fn(*mut SignalHeader),
+) {
+    let pins = unsafe { (*header).pins.get() };
+    if pins & SIGNAL_PIN_MASK != 0 {
+        unsafe { (*header).pins.set(pins | SIGNAL_DETACHED) };
+    } else {
+        unsafe { drop_fn(header) };
+    }
 }
 
 #[repr(C)]

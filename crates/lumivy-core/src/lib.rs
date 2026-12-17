@@ -56,7 +56,7 @@ pub use resource::{
 };
 pub use resume::resumable_signal;
 #[doc(hidden)]
-pub use resume::{__with_resume_capture, __with_resume_state, __ResumeState};
+pub use resume::{__ResumeState, __with_resume_capture, __with_resume_state};
 pub use scope::{
     batch, current_scope, provide_context, untrack, use_context, with_ssr_scope, Scope,
 };

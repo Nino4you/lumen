@@ -194,6 +194,7 @@ def islands(page, dist):
         first = page.locator('lumivy-island[data-island="counter"]').first
         echo = page.locator('lumivy-island[data-island="echo"]')
         later = page.locator('lumivy-island[data-island="counter"]').last
+        expect(first).to_have_attribute("data-state", '["5"]')
         expect(first).to_have_attribute("data-hydrated", "")
         # Other strategies wait for their trigger.
         assert echo.get_attribute("data-hydrated") is None
@@ -205,6 +206,14 @@ def islands(page, dist):
         expect(echo).to_have_attribute("data-hydrated", "")
         expect(echo.locator("output")).to_have_text("Hallo")
         # A lazy island holds clicks while its code loads and replays them.
+        # Its component and handlers come from their own split chunk.
+        chunks = []
+        page.on(
+            "request",
+            lambda request: chunks.append(request.url)
+            if "/chunks/" in request.url and request.url.endswith(".wasm")
+            else None,
+        )
         held = []
         page.route("**/api/notes", lambda route: held.append(route))
         slow = page.locator('lumivy-island[data-island="slow-counter"]')
@@ -213,9 +222,11 @@ def islands(page, dist):
         page.wait_for_function("1", polling=100)
         assert len(held) == 1 and slow.get_attribute("data-hydrated") is None
         expect(slow.get_by_role("button")).to_have_text("Zähler: 20")
+        assert not chunks, chunks
         held[0].continue_()
         expect(slow).to_have_attribute("data-hydrated", "")
         expect(slow.get_by_role("button")).to_have_text("Zähler: 22")
+        assert any(url.endswith("/chunks/lazy_counter.wasm") for url in chunks), chunks
         page.unroute("**/api/notes")
         later.get_by_role("button").scroll_into_view_if_needed()
         expect(later).to_have_attribute("data-hydrated", "")

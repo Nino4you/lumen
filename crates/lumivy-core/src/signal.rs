@@ -7,6 +7,7 @@ use crate::runtime::{
     drop_signal_box, SignalBox, SignalHeader, BORROW_COUNT_MASK, BORROW_MUT_BIT, BORROW_PLAIN_BIT,
     NONE_KEY, RT,
 };
+use crate::runtime::{SIGNAL_DETACHED, SIGNAL_PIN_MASK};
 use crate::scope::Scope;
 use std::any::TypeId;
 use std::cell::{Cell, UnsafeCell};
@@ -125,6 +126,31 @@ impl<T> Clone for Signal<T> {
 }
 
 impl<T> Signal<T> {
+    /// Keep the allocation alive if its owner scope is disposed before `unpin`.
+    #[inline]
+    pub(crate) fn pin(&self) {
+        let header = unsafe { &(*self.ptr).header };
+        let pins = header.pins.get();
+        assert!(
+            pins & SIGNAL_DETACHED == 0 && pins < SIGNAL_PIN_MASK,
+            "signal pin overflow or use after scope disposal"
+        );
+        header.pins.set(pins + 1);
+    }
+
+    /// Release a [`Signal::pin`]; frees the allocation if its scope already went away.
+    #[inline]
+    pub(crate) fn unpin(&self) {
+        let header = unsafe { &(*self.ptr).header };
+        let pins = header.pins.get();
+        assert!(pins & SIGNAL_PIN_MASK > 0, "signal unpin without pin");
+        let next = pins - 1;
+        header.pins.set(next);
+        if next == SIGNAL_DETACHED {
+            unsafe { (header.drop_fn)(self.ptr as *mut SignalHeader) };
+        }
+    }
+
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     fn subscribe_current(&self) {
         let sb = unsafe { &*self.ptr };
@@ -318,6 +344,8 @@ pub fn signal<T: 'static>(initial: T) -> Signal<T> {
             sub1: Cell::new(NONE_KEY),
             many_subs: UnsafeCell::new(None),
             borrow: Cell::new(borrow_init),
+            pins: Cell::new(0),
+            drop_fn: drop_signal_box::<T>,
         },
         value: UnsafeCell::new(initial),
     }));

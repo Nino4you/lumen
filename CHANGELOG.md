@@ -45,6 +45,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   split build the body runs directly and the future is ready on its first
   poll. `#[lazy(name)]` groups functions into one chunk. See
   `docs/code-splitting.md`.
+- Resumable islands: `resumable_signal(initial)` saves an island signal's
+  value at server render time into `data-state` and restores it when the
+  island hydrates, instead of using the browser's initial fallback. Works
+  for nested islands (sharing the outer state sequence) and lazy islands
+  whose state is restored across async factory polls; handlers can live in
+  their own split chunk through `#[lumivy::lazy]`. Malformed state warns
+  and falls back to initial values. See `docs/islands.md`.
 - Islands: `island(name, props, component)` and `island_with(..., HydrateOn)`
   render a component inside a `<lumivy-island>` marker with its props as
   `Transfer` JSON. In the browser `lumivy::islands().add(name, component).start()`

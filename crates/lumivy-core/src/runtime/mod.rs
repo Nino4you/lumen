@@ -300,7 +300,7 @@ impl Runtime {
         if FREE_SIGNALS {
             #[cfg(target_arch = "wasm32")]
             for (ptr, drop_fn) in signals {
-                unsafe { drop_fn(ptr) };
+                drop_signal_if_unpinned(ptr, drop_fn);
             }
             #[cfg(not(target_arch = "wasm32"))]
             for sig_idx in signals {
@@ -310,7 +310,7 @@ impl Runtime {
                     .get_mut(sig_idx)
                     .and_then(Option::take);
                 if let Some((ptr, drop_fn)) = entry {
-                    unsafe { drop_fn(ptr) };
+                    drop_signal_if_unpinned(ptr, drop_fn);
                     self.free_signal_drops.borrow_mut().push(sig_idx);
                 }
             }
@@ -576,6 +576,7 @@ impl Runtime {
         unsafe {
             (*ptr).rt = self as *const Runtime;
             (*ptr).sig_id = sig_id;
+            (*ptr).drop_fn = drop_fn;
         }
         let owner_sc = {
             let sc = self.current_scope.get();
@@ -931,7 +932,7 @@ impl Drop for Runtime {
             }
             #[cfg(target_arch = "wasm32")]
             for (ptr, drop_fn) in sc.signals.drain(..) {
-                unsafe { drop_fn(ptr) };
+                drop_signal_if_unpinned(ptr, drop_fn);
             }
         }
         let comps = std::mem::take(self.comps.get_mut());
@@ -957,7 +958,7 @@ impl Drop for Runtime {
             .into_iter()
             .flatten()
         {
-            unsafe { entry.1(entry.0) };
+            drop_signal_if_unpinned(entry.0, entry.1);
         }
     }
 }

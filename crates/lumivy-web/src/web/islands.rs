@@ -250,7 +250,7 @@ fn hydrate_one(i: u32) -> u32 {
                     &name,
                     "' has malformed data-state, starting from initial signals",
                 ]));
-                None
+                Some(__ResumeState::empty())
             }
         },
         None => None,

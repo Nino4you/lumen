@@ -15,9 +15,10 @@ change, and what has to happen before 1.0 freezes the API.
   `lumivy` and let it pick matching crate versions.
 - MSRV is Rust 1.81. Raising it is a minor-release change and is listed in
   the changelog.
-- Wire formats (stream chunks, `data-lumivy-*` attributes, server function
-  JSON, `Transfer` encoding) follow the crate version. Server and browser
-  must run the same Lumivy version.
+- Wire formats (stream chunks, island marker `data-island` / `data-props` /
+  `data-state` / `data-hydrate` attributes, `data-lumivy-*` attributes,
+  server function JSON, `Transfer` encoding) follow the crate version.
+  Server and browser must run the same Lumivy version.
 
 ## Review per crate
 
@@ -29,6 +30,7 @@ change, and what has to happen before 1.0 freezes the API.
 | Stable | `Resource`, `create_resource`, `create_resource_with_initial` |
 | Provisional | `SsrData` (entries are `Transfer` JSON: `insert_value`, `get_value`, `take_value`), `create_hydrated_transfer_resource`. `create_hydrated_resource` stays for custom decoders. |
 | Provisional | `task` (`spawn_local`, `TaskHandle`, `run_until_stalled`, `block_on`), `transfer` (`Transfer`, `transfer!`, `JsonReader`) — new in 0.3. |
+| Provisional | `resumable_signal` (island state serialization, experimental) — new in 0.4. |
 
 ### `lumivy-view` and `lumivy-macros` (views and SSR)
 
@@ -37,7 +39,7 @@ change, and what has to happen before 1.0 freezes the API.
 | Stable | `view!` syntax as documented in the [syntax guide](syntax.md), `el`, `ElementBuilder`, `fragment`, `show`, `show_or`, `for_each`, `keyed_list`, `dyn_view`, `portal`, `NodeRef` |
 | Stable | `render_to_string`, `render_to_writer`, `render_app` |
 | Provisional | `suspense`, `suspense_resource`, `error_boundary`, `ErrorBoundaryOutput`, `try_view`. `error_boundary_reactive` is deprecated and is removed before 1.0. |
-| Provisional | `suspense_future`, `suspense_stream`, `render_to_async_writer(_with)`, `StreamOptions`, `AsyncWrite`, `STREAM_SWAP_JS` |
+| Provisional | `suspense_future`, `suspense_stream`, `render_to_async_writer(_with)`, `StreamOptions`, `AsyncWrite`, `STREAM_SWAP_JS`, `island`, `island_with`, `HydrateOn`, `ISLAND_TAG` |
 | Internal | `View` variants. Match on them only in renderers; `View` is `#[non_exhaustive]`. |
 
 ### `lumivy-web` (DOM and hydration)
@@ -45,7 +47,7 @@ change, and what has to happen before 1.0 freezes the API.
 | Status | API |
 | --- | --- |
 | Stable | `mount_app`, `hydrate_app`, `Mount` (`forget`, drop to dispose), `node_ref_element`, `node_ref_focus`, `read_ssr_data` |
-| Provisional | `mount` / `hydrate` (the facade re-exports lazy variants on `wasm32`), `spawn_local`, `fetch_text`, `FetchResponse` |
+| Provisional | `mount` / `hydrate` (the facade re-exports lazy variants on `wasm32`), `spawn_local`, `fetch_text`, `FetchResponse`, `Islands`, `rescan_islands` |
 | Internal | `DomBackend`, `__hooks`, `__hot`, the bridge ops |
 
 ### `lumivy-router`

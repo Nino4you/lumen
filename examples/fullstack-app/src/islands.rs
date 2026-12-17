@@ -1,11 +1,17 @@
 //! `/islands`: a static page with three interactive islands. The browser
 //! hydrates only the islands; the article around them stays plain HTML.
 
-use lumivy::{island, island_with, signal, view, HydrateOn, Islands, View};
+use lumivy::{island, island_with, lazy, resumable_signal, signal, view, HydrateOn, Islands, View};
 
-/// Counter island. Props: the start value.
+/// Counter island. Props: the start value. The server computes the start;
+/// the browser resumes it from `data-state` instead of using its fallback 0.
 pub fn counter(start: i64) -> View {
-    let n = signal(start);
+    let initial = if cfg!(target_arch = "wasm32") {
+        0
+    } else {
+        start
+    };
+    let n = resumable_signal(initial);
     view! {
         <button class="island-counter" on:click={move || n.update(|v| *v += 1)}>
             "Zähler: " {n}
@@ -25,12 +31,30 @@ pub fn echo(label: String) -> View {
     }
 }
 
+/// The view code of the slow counter, in its own split chunk. It builds the
+/// same markup as `counter`; only the handler and state setup live here.
+#[lazy]
+pub fn lazy_counter(start: i64) -> View {
+    let initial = if cfg!(target_arch = "wasm32") {
+        0
+    } else {
+        start
+    };
+    let n = resumable_signal(initial);
+    view! {
+        <button class="island-counter" on:click={move || n.update(|v| *v += 1)}>
+            "Zähler: " {n}
+        </button>
+    }
+}
+
 /// The counter behind a loading step, like a component whose code
-/// arrives in its own chunk. In the browser it waits for `/api/notes`.
+/// arrives in its own chunk. In the browser it waits for `/api/notes`,
+/// then loads `lazy_counter` from its chunk and binds its handlers.
 pub async fn slow_counter(start: i64) -> View {
     #[cfg(target_arch = "wasm32")]
     let _ = lumivy::fetch_text("GET", "/api/notes", None, "").await;
-    counter(start)
+    lazy_counter(start).await
 }
 
 /// Every island the page uses, for the browser entry.

@@ -67,6 +67,41 @@ handlers: hydration runs synchronously in a capturing listener, before the
 event arrives at its target. After hydration the marker gets a
 `data-hydrated` attribute, which tests and CSS can use.
 
+## Resumable signals
+
+Use `resumable_signal(initial)` instead of `signal(initial)` for state
+that should survive from server rendering into hydration. The server writes
+the current values, in creation order, into the marker's `data-state`
+attribute as a JSON array of JSON-encoded values. In the browser the island
+component runs with those values instead of the initial fallbacks.
+
+```rust
+use lumivy::{island, render_to_string, resumable_signal, view, View};
+
+fn counter(start: i64) -> View {
+    let initial = if cfg!(target_arch = "wasm32") { 0 } else { start };
+    let n = resumable_signal(initial);
+    view! { <button on:click={move || n.update(|v| *v += 1)}>{n}</button> }
+}
+
+let page = view! { <main>{island("counter", 5i64, counter)}</main> };
+let html = render_to_string(&page);
+assert!(html.contains(r#"data-state="[&quot;5&quot;]"#));
+```
+
+`T` must implement `Transfer`. Only resumable signals in islands get a
+`data-state` attribute; plain `signal` values stay client-local. Values
+are captured when the component returns, so create resumable signals
+directly while building the component and finish mutating them before
+returning. Signals created inside deferred view closures (`show`,
+`dyn_view`, keyed lists) are not captured.
+
+Nested islands share the outer island's state sequence and only the outer
+marker carries `data-state`. Lazy islands restore state across the async
+factory and across future polls, so a `#[lumivy::lazy]` component in its
+own chunk resumes after its code and data have loaded. Malformed state logs
+a warning and starts from the initial values.
+
 ## Lazy islands
 
 `add_lazy(name, factory)` takes an async factory instead of a component:
@@ -102,6 +137,6 @@ code loads only when someone needs it.
 
 ## Next
 
-Islands are the base for resumability (see the [roadmap](ROADMAP.md)):
-the next steps resume serialized signal state instead of re-running
-components and bind event handlers from their own code chunks.
+Resumability is experimental in 0.4: islands can resume serialized signal
+state and load their handlers from their own split chunks. See the
+[roadmap](ROADMAP.md) for what remains before 1.0.
