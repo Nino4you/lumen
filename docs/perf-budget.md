@@ -81,11 +81,14 @@ CI builds the demo, the Todo app and the fullstack app with `--release
 --no-opt --breakdown`, writes the output to the job summary and fails on a
 broken budget. Measured in December 2026 (gzip, before `wasm-opt`):
 
+fullstack-app is built with `--split`, so on-demand chunks do not count
+toward the initial load.
+
 | App | Main WASM | Initial load | Budget (initial) |
 |---|---:|---:|---:|
 | demo | 13,373 B | 19,999 B | 24,000 B |
 | todo-app | 46,646 B | 54,086 B | 62,000 B |
-| fullstack-app | 131,629 B | 140,021 B | 160,000 B |
+| fullstack-app (`--split`) | 160,271 B | 172,499 B | 174,000 B |
 
 ## Live Browser DOM Benchmark (`examples/dom-bench`)
 

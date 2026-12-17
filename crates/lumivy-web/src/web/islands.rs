@@ -19,6 +19,7 @@ let OBS = null;
 const PENDING = [];
 const REPLAY = ['click', 'dblclick', 'input', 'change', 'keydown', 'keyup', 'submit'];
 const HELD = new Map();
+const CANCEL = new Map();
 function hold(el, i) {
     const s = { el, q: [], h: null, warned: false };
     s.h = (e) => capture(s, e);
@@ -26,13 +27,22 @@ function hold(el, i) {
     HELD.set(i, s);
     return s;
 }
+function checkboxClick(e) {
+    if (e.type !== 'click') return false;
+    const t = e.target;
+    if (!t || !t.tagName) return false;
+    if (t.tagName === 'INPUT') return t.type === 'checkbox' || t.type === 'radio';
+    if (!t.closest) return false;
+    const label = t.closest('label');
+    const control = label && label.control;
+    return !!(control && control.tagName === 'INPUT' &&
+        (control.type === 'checkbox' || control.type === 'radio'));
+}
 function capture(s, e) {
     if (!REPLAY.includes(e.type)) return;
-    const t = e.target;
-    // Checkbox/radio clicks keep their native toggle; the following change
-    // event is held with the new checked state instead.
-    if (e.type === 'click' && t && t.tagName === 'INPUT' &&
-        (t.type === 'checkbox' || t.type === 'radio')) return;
+    // Checkbox/radio clicks (including via labels) keep their native toggle;
+    // the following change event is held with the new checked state instead.
+    if (checkboxClick(e)) return;
     if (s.q.length >= 64) {
         s.q.shift();
         if (!s.warned) {
@@ -40,9 +50,12 @@ function capture(s, e) {
             console.warn('Lumivy: more than 64 events while an island loads; dropping the oldest');
         }
     }
-    const value = t && 'value' in t ? t.value : undefined;
+    const t = e.target;
+    const isFile = t && t.tagName === 'INPUT' && t.type === 'file';
+    const value = t && !isFile && 'value' in t ? t.value : undefined;
     const checked = t && 'checked' in t ? t.checked : undefined;
-    s.q.push({ e, target: t, value, checked });
+    const selected = t && t.tagName === 'SELECT' ? Array.from(t.options, (o) => o.selected) : undefined;
+    s.q.push({ e, target: t, value, checked, selected });
     if (e.type === 'click' || e.type === 'dblclick' || e.type === 'submit') e.preventDefault();
     e.stopImmediatePropagation();
 }
@@ -51,6 +64,12 @@ function unlisten(s) {
 }
 function schedule(el, i) {
     // CB: 0 failed, 1 hydrated, 2 loading (finishes with li_done).
+    let cancel = null;
+    const arm = (c) => {
+        cancel = c;
+        if (PENDING[i]) CANCEL.set(i, c);
+        else { cancel = null; c(); }
+    };
     const run = () => {
         if (!PENDING[i]) return null;
         const r = CB(i);
@@ -59,20 +78,45 @@ function schedule(el, i) {
     };
     const mode = el.getAttribute('data-hydrate');
     if (mode === 'idle') {
-        (self.requestIdleCallback || ((f) => setTimeout(f, 1)))(run);
+        if (self.requestIdleCallback) {
+            const id = self.requestIdleCallback(() => {
+                cancel = null;
+                CANCEL.delete(i);
+                run();
+            });
+            arm(() => { if (self.cancelIdleCallback) self.cancelIdleCallback(id); });
+        } else {
+            const id = setTimeout(() => {
+                cancel = null;
+                CANCEL.delete(i);
+                run();
+            }, 1);
+            arm(() => clearTimeout(id));
+        }
     } else if (mode === 'visible' && self.IntersectionObserver && el.children.length) {
         const io = new IntersectionObserver((es) => {
-            if (es.some((e) => e.isIntersecting)) { io.disconnect(); run(); }
+            if (es.some((e) => e.isIntersecting)) {
+                io.disconnect();
+                cancel = null;
+                CANCEL.delete(i);
+                run();
+            }
         }, { rootMargin: '200px' });
+        arm(() => io.disconnect());
         for (const c of el.children) io.observe(c);
     } else if (mode === 'interaction') {
         const evs = ['pointerdown', 'focusin', 'keydown', 'input', 'click', 'touchstart'];
         const h = (e) => {
             for (const t of evs) el.removeEventListener(t, h, true);
+            cancel = null;
+            CANCEL.delete(i);
             const s = run();
             if (s) capture(s, e);
         };
         for (const t of evs) el.addEventListener(t, h, { capture: true });
+        arm(() => {
+            for (const t of evs) el.removeEventListener(t, h, true);
+        });
     } else {
         run();
     }
@@ -106,7 +150,13 @@ export function li_done(i) {
     for (const r of s.q) {
         const t = r.target;
         if (!t || !t.isConnected) continue;
-        if (r.value !== undefined && 'value' in t) t.value = r.value;
+        if (r.selected && t.tagName === 'SELECT' && t.options &&
+            r.selected.length === t.options.length) {
+            for (let k = 0; k < t.options.length; k++) t.options[k].selected = r.selected[k];
+        } else if (r.value !== undefined && 'value' in t &&
+            !(t.tagName === 'INPUT' && t.type === 'file')) {
+            t.value = r.value;
+        }
         if (r.checked !== undefined && 'checked' in t) t.checked = r.checked;
         t.dispatchEvent(new r.e.constructor(r.e.type, r.e));
     }
@@ -117,17 +167,22 @@ function drop_el(el) {
     if (i === undefined) return;
     delete el.__lumivyIsland;
     PENDING[i] = null;
+    const cancel = CANCEL.get(i);
+    if (cancel) {
+        CANCEL.delete(i);
+        cancel();
+    }
     const s = finish(i);
     if (s) s.q.length = 0;
     if (FORGET) FORGET(i);
 }
 function removed(nodes) {
     for (const n of nodes) {
-        if (!n || n.nodeType !== 1) continue;
+        if (!n || n.nodeType !== 1 || n.isConnected) continue;
         if (n.__lumivyIsland !== undefined) drop_el(n);
         if (n.querySelectorAll) {
             for (const el of n.querySelectorAll('lumivy-island')) {
-                if (el.__lumivyIsland !== undefined) drop_el(el);
+                if (!el.isConnected && el.__lumivyIsland !== undefined) drop_el(el);
             }
         }
     }

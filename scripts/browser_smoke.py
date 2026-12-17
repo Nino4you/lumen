@@ -205,6 +205,14 @@ def islands(page, dist):
         echo.get_by_role("textbox").fill("Hallo")
         expect(echo).to_have_attribute("data-hydrated", "")
         expect(echo.locator("output")).to_have_text("Hallo")
+        # Moving a hydrated island within the document keeps its mount alive.
+        page.evaluate(
+            "(() => { const el = document.querySelector('lumivy-island[data-island=\"echo\"]');"
+            " el.parentElement.appendChild(el); })()"
+        )
+        page.wait_for_timeout(0)
+        echo.get_by_role("textbox").fill("Welt")
+        expect(echo.locator("output")).to_have_text("Welt")
         chunks = []
         page.on(
             "request",
@@ -218,18 +226,35 @@ def islands(page, dist):
         slow_form = page.locator('lumivy-island[data-island="slow-form"]')
         form_text = slow_form.locator("input.island-form-text")
         form_check = slow_form.locator("input[type=checkbox]")
+        form_multi = slow_form.locator("select.island-form-multi")
+        form_file = slow_form.locator("input.island-form-file")
+        page.evaluate(
+            "window.__formReplays = [];"
+            "document.querySelector('lumivy-island[data-island=\"slow-form\"] input.island-form-text')"
+            ".addEventListener('input', (e) => window.__formReplays.push(e.target.value));"
+        )
         form_text.click()
         form_text.press_sequentially("Ada")
-        form_check.click()
+        # Clicking the label toggles natively during loading.
+        slow_form.locator("label.island-form-check").click()
+        form_multi.select_option(["a", "c"])
+        form_file.set_input_files({"name": "a.txt", "mimeType": "text/plain", "buffer": b"x"})
         form_text.press("Enter")
         page.wait_for_function("1", polling=100)
         assert len(form_held) == 1 and slow_form.get_attribute("data-hydrated") is None
         assert not chunks, chunks
+        expect(form_check).to_be_checked()
+        assert page.evaluate("window.__formReplays") == []
         expect(slow_form.locator("output.island-form-state")).to_have_text("|false|0")
         form_held[0].continue_()
         expect(slow_form).to_have_attribute("data-hydrated", "")
         expect(form_text).to_have_value("Ada")
         expect(form_check).to_be_checked()
+        assert page.evaluate("window.__formReplays") == ["A", "Ad", "Ada"]
+        assert form_multi.evaluate(
+            "el => Array.from(el.selectedOptions).map(o => o.value)"
+        ) == ["a", "c"]
+        assert form_file.evaluate("el => el.files.length") == 1
         expect(slow_form.locator("output.island-form-state")).to_have_text("Ada|true|1")
         assert any(url.endswith("/chunks/lazy_form.wasm") for url in chunks), chunks
         page.unroute("**/api/notes")
@@ -257,6 +282,97 @@ def islands(page, dist):
         with page.expect_request("**/api/cleaned"):
             page.evaluate("document.querySelector('.cleanup').remove()")
         page.unroute("**/api/cleaned")
+        # Overflow keeps the newest 64 events and prints one warning.
+        overflow = page.context.browser.new_page()
+        overflow_errors = []
+        overflow_warnings = []
+        overflow_held = []
+        overflow.on("pageerror", lambda error: overflow_errors.append(str(error)))
+        overflow.on(
+            "console",
+            lambda message: overflow_warnings.append(message.text)
+            if "more than 64 events" in message.text
+            else None,
+        )
+        overflow.route("**/api/notes", lambda route: overflow_held.append(route))
+        try:
+            overflow.goto(url + "/islands")
+            expect(
+                overflow.locator('lumivy-island[data-island="counter"]').first
+            ).to_have_attribute("data-hydrated", "")
+            overflow.wait_for_function(
+                "(() => { const input = document.querySelector("
+                "'lumivy-island[data-island=\"slow-form\"] input.island-form-text');"
+                " if (!input) return false;"
+                " window.__overflowValues = [];"
+                " input.addEventListener('input', (e) => window.__overflowValues.push(e.target.value));"
+                " input.focus();"
+                " for (let i = 0; i < 70; i++) {"
+                "   input.value = 'v' + i;"
+                "   input.dispatchEvent(new Event('input', {bubbles: true}));"
+                " }"
+                " return true; })()"
+            )
+            for _ in range(100):
+                if overflow_held:
+                    break
+                overflow.wait_for_timeout(50)
+            assert len(overflow_held) == 1
+            assert len(overflow_warnings) == 1, overflow_warnings
+            assert overflow.evaluate("window.__overflowValues") == []
+            overflow_held[0].continue_()
+            expect(overflow.locator('lumivy-island[data-island="slow-form"]')).to_have_attribute(
+                "data-hydrated", ""
+            )
+            values = overflow.evaluate("window.__overflowValues")
+            assert values == [f"v{i}" for i in range(6, 70)], values[:3] + values[-2:]
+            expect(
+                overflow.locator('lumivy-island[data-island="slow-form"] output.island-form-state')
+            ).to_have_text("v69|false|0")
+            assert not overflow_errors, overflow_errors
+        finally:
+            overflow.close()
+        # Removing pending islands cleans observers and cancels pending loads.
+        pending = page.context.browser.new_page()
+        pending_errors = []
+        pending_held = []
+        pending.add_init_script(
+            "(() => {"
+            " const Orig = window.IntersectionObserver;"
+            " if (!Orig) return;"
+            " window.__ioDisconnected = 0;"
+            " window.IntersectionObserver = class extends Orig {"
+            "   disconnect() { window.__ioDisconnected++; return super.disconnect(); }"
+            " };"
+            "})();"
+        )
+        pending.on("pageerror", lambda error: pending_errors.append(str(error)))
+        pending.route("**/api/notes", lambda route: pending_held.append(route))
+        try:
+            pending.goto(url + "/islands")
+            expect(
+                pending.locator('lumivy-island[data-island="counter"]').first
+            ).to_have_attribute("data-hydrated", "")
+            pending.evaluate(
+                "document.querySelectorAll('lumivy-island[data-island=\"counter\"]')[1].remove()"
+            )
+            pending.wait_for_function("window.__ioDisconnected >= 1")
+            pending_held_before = len(pending_held)
+            pending.locator('lumivy-island[data-island="slow-counter"]').get_by_role(
+                "button"
+            ).click()
+            for _ in range(100):
+                if len(pending_held) > pending_held_before:
+                    break
+                pending.wait_for_timeout(50)
+            assert len(pending_held) == pending_held_before + 1
+            pending.evaluate("document.querySelector('.slow').remove()")
+            pending_held[-1].continue_()
+            pending.wait_for_timeout(100)
+            assert pending.locator('lumivy-island[data-island="slow-counter"]').count() == 0
+            assert not pending_errors, pending_errors
+        finally:
+            pending.close()
         # A failed lazy chunk must release held events and retry on next click.
         retry = page.context.browser.new_page()
         retry_errors = []

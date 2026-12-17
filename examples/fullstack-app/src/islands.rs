@@ -53,6 +53,12 @@ fn form_markup(label: String) -> View {
                 <input type="checkbox" bind:checked={checked}/>
                 "Haken"
             </label>
+            <select class="island-form-multi" multiple="multiple">
+                <option value="a">"A"</option>
+                <option value="b">"B"</option>
+                <option value="c">"C"</option>
+            </select>
+            <input class="island-form-file" type="file"/>
             <button type="submit">"Absenden"</button>
             <output class="island-form-state">{text}"|"{checked}"|"{submits}</output>
         </form>
