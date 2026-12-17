@@ -117,7 +117,7 @@ fn lazy_chunk_lookup_uses_router_matching() {
 #[test]
 fn islands_page_marks_only_the_interactive_parts() {
     let html = lumivy::render_app(lumivy_fullstack_app::islands::islands_page);
-    assert_eq!(html.matches("<lumivy-island").count(), 4);
+    assert_eq!(html.matches("<lumivy-island").count(), 6);
     assert!(html.contains(
         "<lumivy-island data-island=\"counter\" data-props=\"5\" \
          data-state=\"[&quot;5&quot;]\" style=\"display:contents\">"
@@ -125,6 +125,10 @@ fn islands_page_marks_only_the_interactive_parts() {
     assert!(html.contains(
         "data-island=\"echo\" data-props=\"&quot;Echo&quot;\" data-hydrate=\"interaction\""
     ));
+    assert!(html.contains(
+        "data-island=\"slow-form\" data-props=\"&quot;Formular&quot;\" data-hydrate=\"interaction\""
+    ));
+    assert!(html.contains("<lumivy-island data-island=\"cleanup\" style=\"display:contents\">"));
     assert!(html
         .contains("data-props=\"100\" data-state=\"[&quot;100&quot;]\" data-hydrate=\"visible\""));
     assert!(html.contains("Zähler: 5"));

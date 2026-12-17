@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Lazy-island event replay now snapshots input values and checkbox state
+  per held event, lets checkbox/radio clicks run natively, and bounds the
+  queue at 64 events (oldest dropped with one warning). Lazy forms replay
+  typing, changes and submits. Removing an island marker disposes its root
+  scope (effects, listeners, cleanups) and cancels a pending lazy load
+  instead of leaking the mount until page unload. See `docs/islands.md`.
+
 - CI runs Miri for `lumivy-core` in its own nightly job and runs
   informational `cargo-semver-checks` for the public `lumivy` API against
   the `v0.3.0` tag. The task scheduler now stores its callback in an

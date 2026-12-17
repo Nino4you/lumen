@@ -3,7 +3,7 @@
 
 use super::bridge;
 use crate::Mount;
-use lumivy_core::{__ResumeState, Scope, Transfer};
+use lumivy_core::{__ResumeState, Scope, TaskHandle, Transfer};
 use lumivy_view::View;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -14,11 +14,13 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = "
 let CB = null;
+let FORGET = null;
+let OBS = null;
 const PENDING = [];
 const REPLAY = ['click', 'dblclick', 'input', 'change', 'keydown', 'keyup', 'submit'];
 const HELD = new Map();
 function hold(el, i) {
-    const s = { el, q: [], h: null };
+    const s = { el, q: [], h: null, warned: false };
     s.h = (e) => capture(s, e);
     for (const t of REPLAY) el.addEventListener(t, s.h, true);
     HELD.set(i, s);
@@ -26,7 +28,21 @@ function hold(el, i) {
 }
 function capture(s, e) {
     if (!REPLAY.includes(e.type)) return;
-    if (s.q.length < 64) s.q.push(e);
+    const t = e.target;
+    // Checkbox/radio clicks keep their native toggle; the following change
+    // event is held with the new checked state instead.
+    if (e.type === 'click' && t && t.tagName === 'INPUT' &&
+        (t.type === 'checkbox' || t.type === 'radio')) return;
+    if (s.q.length >= 64) {
+        s.q.shift();
+        if (!s.warned) {
+            s.warned = true;
+            console.warn('Lumivy: more than 64 events while an island loads; dropping the oldest');
+        }
+    }
+    const value = t && 'value' in t ? t.value : undefined;
+    const checked = t && 'checked' in t ? t.checked : undefined;
+    s.q.push({ e, target: t, value, checked });
     if (e.type === 'click' || e.type === 'dblclick' || e.type === 'submit') e.preventDefault();
     e.stopImmediatePropagation();
 }
@@ -61,7 +77,6 @@ function schedule(el, i) {
         run();
     }
 }
-export function li_init(cb) { CB = cb; }
 export function li_scan() {
     let n = 0;
     for (const el of document.querySelectorAll('lumivy-island')) {
@@ -88,10 +103,34 @@ export function li_done(i) {
     const s = finish(i);
     if (!s) return;
     s.el.setAttribute('data-hydrated', '');
-    for (const e of s.q) {
-        if (e.target.isConnected) e.target.dispatchEvent(new e.constructor(e.type, e));
+    for (const r of s.q) {
+        const t = r.target;
+        if (!t || !t.isConnected) continue;
+        if (r.value !== undefined && 'value' in t) t.value = r.value;
+        if (r.checked !== undefined && 'checked' in t) t.checked = r.checked;
+        t.dispatchEvent(new r.e.constructor(r.e.type, r.e));
     }
     s.q.length = 0;
+}
+function drop_el(el) {
+    const i = el.__lumivyIsland;
+    if (i === undefined) return;
+    delete el.__lumivyIsland;
+    PENDING[i] = null;
+    const s = finish(i);
+    if (s) s.q.length = 0;
+    if (FORGET) FORGET(i);
+}
+function removed(nodes) {
+    for (const n of nodes) {
+        if (!n || n.nodeType !== 1) continue;
+        if (n.__lumivyIsland !== undefined) drop_el(n);
+        if (n.querySelectorAll) {
+            for (const el of n.querySelectorAll('lumivy-island')) {
+                if (el.__lumivyIsland !== undefined) drop_el(el);
+            }
+        }
+    }
 }
 export function li_fail(i) {
     const s = finish(i);
@@ -109,11 +148,21 @@ export function li_fail(i) {
         schedule(el, i);
     }
 }
+export function li_init(cb, forget) {
+    CB = cb;
+    FORGET = forget;
+    if (!OBS && typeof MutationObserver !== 'undefined') {
+        OBS = new MutationObserver((ms) => {
+            for (const m of ms) removed(m.removedNodes);
+        });
+        OBS.observe(document.documentElement, { childList: true, subtree: true });
+    }
+}
 export function li_attr(el, name) { const v = el.getAttribute(name); return v === null ? undefined : v; }
 export function li_warn(msg) { console.warn(msg); }
 ")]
 extern "C" {
-    fn li_init(cb: &JsValue);
+    fn li_init(cb: &JsValue, forget: &JsValue);
     fn li_scan() -> u32;
     fn li_take(i: u32) -> JsValue;
     fn li_done(i: u32);
@@ -166,9 +215,44 @@ impl Drop for HeldEvents {
     }
 }
 
+struct ActiveIsland {
+    mount: Option<Mount>,
+    task: Option<TaskHandle>,
+}
+
+fn ensure_active(slots: &mut Vec<Option<ActiveIsland>>, i: u32) -> &mut Option<ActiveIsland> {
+    let idx = i as usize;
+    if slots.len() <= idx {
+        slots.resize_with(idx + 1, || None);
+    }
+    &mut slots[idx]
+}
+
+fn store_mount(i: u32, mount: Mount) {
+    ACTIVE.with(|slots| {
+        let mut slots = slots.borrow_mut();
+        let slot = ensure_active(&mut slots, i);
+        *slot = Some(ActiveIsland {
+            mount: Some(mount),
+            task: None,
+        });
+    });
+}
+
+fn drop_island(i: u32) {
+    let slot = ACTIVE.with(|slots| ensure_active(&mut slots.borrow_mut(), i).take());
+    if let Some(mut slot) = slot {
+        if let Some(task) = slot.task.take() {
+            task.abort();
+        }
+        drop(slot.mount.take());
+    }
+}
+
 thread_local! {
     static REGISTRY: RefCell<Vec<(&'static str, IslandFn)>> = const { RefCell::new(Vec::new()) };
     static STARTED: Cell<bool> = const { Cell::new(false) };
+    static ACTIVE: RefCell<Vec<Option<ActiveIsland>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The islands a page can hydrate, by name. Register every component the
@@ -254,8 +338,10 @@ impl Islands {
         REGISTRY.with(|r| r.borrow_mut().extend(self.entries));
         if !STARTED.with(|s| s.replace(true)) {
             let cb = Closure::wrap(Box::new(hydrate_one) as Box<dyn FnMut(u32) -> u32>);
-            li_init(cb.as_ref());
+            let forget = Closure::wrap(Box::new(drop_island) as Box<dyn FnMut(u32)>);
+            li_init(cb.as_ref(), forget.as_ref());
             cb.forget();
+            forget.forget();
         }
         li_scan() as usize
     }
@@ -324,7 +410,8 @@ fn hydrate_one(i: u32) -> u32 {
             let Some(view) = view else {
                 return bad_props();
             };
-            attach(&view, &el, root);
+            attach(&view, &el, &root);
+            store_mount(i, root);
             HYDRATED
         }
         IslandFn::Later(f) => {
@@ -333,22 +420,33 @@ fn hydrate_one(i: u32) -> u32 {
                 return bad_props();
             };
             let scope = root.scope;
-            let _task = super::stream::spawn_local(async move {
+            let task = super::stream::spawn_local(async move {
                 let mut held = HeldEvents { i, armed: true };
                 let view = InScope { scope, fut, state }.await;
-                attach(&view, &el, root);
+                attach(&view, &el, &root);
                 held.armed = false;
                 li_done(i);
+                store_mount(i, root);
+            });
+            ACTIVE.with(|slots| {
+                let mut slots = slots.borrow_mut();
+                let slot = ensure_active(&mut slots, i);
+                // The local future may already have completed synchronously.
+                if slot.as_ref().map_or(true, |s| s.mount.is_none()) {
+                    *slot = Some(ActiveIsland {
+                        mount: None,
+                        task: Some(task),
+                    });
+                }
             });
             LOADING
         }
     }
 }
 
-fn attach(view: &View, el: &JsValue, root: Mount) {
+fn attach(view: &View, el: &JsValue, root: &Mount) {
     let container = bridge::intern_node(el);
     super::attach_arena::<true>(view, &container, root.scope);
     #[cfg(feature = "lens")]
     super::lens_overlay::install();
-    root.forget();
 }

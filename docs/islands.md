@@ -118,10 +118,19 @@ lumivy::islands().add_lazy("chart", chart).start();
 
 While the future runs, the island holds `click`, `dblclick`, `input`,
 `change`, `keydown`, `keyup` and `submit` events that happen inside it.
-Once the island is hydrated they are replayed in order, so a click during
-loading is not lost. Held clicks and submits have their default action
-prevented and run it once on replay. Signals and effects the future
+Each held event remembers the target's `value` and `checked` state at
+event time, and replay restores them before dispatching. Checkbox and radio
+clicks run natively so their `change` event is held with the new checked
+state. Held clicks and submits have their default action prevented and run
+it once on replay. The queue is bounded to 64 events; when full, the oldest
+event is dropped and one warning is printed. Signals and effects the future
 creates belong to the island.
+
+Removing or replacing an island marker disposes its root scope, releasing
+its effects, event listeners and cleanup callbacks. A pending lazy load is
+cancelled and its held events are discarded. A failed interaction island
+retries on the next interaction; other strategies are picked up again by
+`rescan_islands()`.
 
 Combine it with `HydrateOn::Interaction` or `HydrateOn::Visible` so the
 code loads only when someone needs it.

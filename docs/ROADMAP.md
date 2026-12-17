@@ -19,7 +19,7 @@ Pulled forward from the resumability review and the 0.5/1.1 ideas. Experimental 
 ### Resumability and islands
 
 - **Independently loadable event handlers** (experimental handler-level resumability): name handlers, capture only explicitly serializable state, and load handler code in its own chunk without reconstructing the island component. Compare HTML overhead, chunk requests and interaction latency against ordinary lazy islands, and promote only with a measurable win.
-- **Harden lazy-island event replay and lifecycle**: preserve input values per queued event instead of re-reading the target after loading, define overflow behavior, browser-test typing, checkboxes, submit and retry, and make removing or replacing an island release its effects and listeners (`root.forget()` currently keeps islands alive until page unload).
+- **Harden lazy-island event replay and lifecycle** (done on main): preserve input values per queued event instead of re-reading the target after loading, define overflow behavior (64 events, oldest dropped with one warning), browser-test typing, checkboxes, submit and retry, and dispose an island's root scope when it is removed or replaced so effects, event listeners and cleanups are released instead of leaking the mount until page unload.
 - **Deployment-safe split chunks**: give chunks build-specific paths or a compatibility check between main and chunk, so an old tab cannot instantiate a chunk from a newer deployment against stale memory or table offsets.
 
 ### Fast pages and tooling

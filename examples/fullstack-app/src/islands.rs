@@ -31,6 +31,58 @@ pub fn echo(label: String) -> View {
     }
 }
 
+fn form_markup(label: String) -> View {
+    let text = signal(String::new());
+    let checked = signal(false);
+    let submits = signal(0i64);
+    view! {
+        <form
+            class="island-form"
+            on:submit={move || {
+                if let Some(ev) = lumivy::current_event() {
+                    ev.prevent_default();
+                }
+                submits.update(|v| *v += 1);
+            }}
+        >
+            <label>
+                {label}
+                <input class="island-form-text" bind:value={text}/>
+            </label>
+            <label class="island-form-check">
+                <input type="checkbox" bind:checked={checked}/>
+                "Haken"
+            </label>
+            <button type="submit">"Absenden"</button>
+            <output class="island-form-state">{text}"|"{checked}"|"{submits}</output>
+        </form>
+    }
+}
+
+/// SSR side of the cleanup probe island.
+pub fn cleanup_probe(_: ()) -> View {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(scope) = lumivy::current_scope() {
+        scope.on_cleanup(|| {
+            let _ = lumivy::spawn_local(async {
+                let _ = lumivy::fetch_text("GET", "/api/cleaned", None, "").await;
+            });
+        });
+    }
+    view! { <span class="cleanup-probe">"cleanup"</span> }
+}
+
+/// SSR side of the lazy form island.
+pub fn form_island(label: String) -> View {
+    form_markup(label)
+}
+
+/// Lazy form whose body and handlers load from their own split chunk.
+#[lazy]
+pub fn lazy_form(label: String) -> View {
+    form_markup(label)
+}
+
 /// The view code of the slow counter, in its own split chunk. It increments
 /// by two so the browser test also proves the deferred code ran; only its
 /// body and state setup live here.
@@ -58,12 +110,21 @@ pub async fn slow_counter(start: i64) -> View {
     lazy_counter(start).await
 }
 
+/// The form behind a loading step; `lazy_form` comes from its own chunk.
+pub async fn slow_form(label: String) -> View {
+    #[cfg(target_arch = "wasm32")]
+    let _ = lumivy::fetch_text("GET", "/api/notes", None, "").await;
+    lazy_form(label).await
+}
+
 /// Every island the page uses, for the browser entry.
 pub fn registry() -> Islands {
     lumivy::islands()
         .add("counter", counter)
         .add("echo", echo)
         .add_lazy("slow-counter", slow_counter)
+        .add_lazy("slow-form", slow_form)
+        .add("cleanup", cleanup_probe)
 }
 
 /// The page body. Static parts never run in the browser.
@@ -75,6 +136,10 @@ pub fn islands_page() -> View {
             {island("counter", 5i64, counter)}
             {island_with("echo", "Echo".to_string(), HydrateOn::Interaction, echo)}
             <div class="slow">{island_with("slow-counter", 20i64, HydrateOn::Interaction, counter)}</div>
+            <div class="slow-form">
+                {island_with("slow-form", "Formular".to_string(), HydrateOn::Interaction, form_island)}
+            </div>
+            <div class="cleanup">{island("cleanup", (), cleanup_probe)}</div>
             <div style="height:2000px"></div>
             {island_with("counter", 100i64, HydrateOn::Visible, counter)}
         </main>

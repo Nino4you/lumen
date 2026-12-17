@@ -205,8 +205,6 @@ def islands(page, dist):
         echo.get_by_role("textbox").fill("Hallo")
         expect(echo).to_have_attribute("data-hydrated", "")
         expect(echo.locator("output")).to_have_text("Hallo")
-        # A lazy island holds clicks while its code loads and replays them.
-        # Its component body comes from its own split chunk.
         chunks = []
         page.on(
             "request",
@@ -214,6 +212,30 @@ def islands(page, dist):
             if "/chunks/" in request.url and request.url.endswith(".wasm")
             else None,
         )
+        # A lazy form island holds typing, checkbox changes and submits while loading.
+        form_held = []
+        page.route("**/api/notes", lambda route: form_held.append(route))
+        slow_form = page.locator('lumivy-island[data-island="slow-form"]')
+        form_text = slow_form.locator("input.island-form-text")
+        form_check = slow_form.locator("input[type=checkbox]")
+        form_text.click()
+        form_text.press_sequentially("Ada")
+        form_check.click()
+        form_text.press("Enter")
+        page.wait_for_function("1", polling=100)
+        assert len(form_held) == 1 and slow_form.get_attribute("data-hydrated") is None
+        assert not chunks, chunks
+        expect(slow_form.locator("output.island-form-state")).to_have_text("|false|0")
+        form_held[0].continue_()
+        expect(slow_form).to_have_attribute("data-hydrated", "")
+        expect(form_text).to_have_value("Ada")
+        expect(form_check).to_be_checked()
+        expect(slow_form.locator("output.island-form-state")).to_have_text("Ada|true|1")
+        assert any(url.endswith("/chunks/lazy_form.wasm") for url in chunks), chunks
+        page.unroute("**/api/notes")
+        # A lazy island holds clicks while its code loads and replays them.
+        # Its component body comes from its own split chunk.
+        chunks.clear()
         held = []
         page.route("**/api/notes", lambda route: held.append(route))
         slow = page.locator('lumivy-island[data-island="slow-counter"]')
@@ -228,6 +250,13 @@ def islands(page, dist):
         expect(slow.get_by_role("button")).to_have_text("Zähler: 24")
         assert any(url.endswith("/chunks/lazy_counter.wasm") for url in chunks), chunks
         page.unroute("**/api/notes")
+        # Removing an island drops its mount and disposes cleanups.
+        page.route("**/api/cleaned", lambda route: route.fulfill(status=200, body="ok"))
+        cleanup = page.locator(".cleanup lumivy-island")
+        expect(cleanup).to_have_attribute("data-hydrated", "")
+        with page.expect_request("**/api/cleaned"):
+            page.evaluate("document.querySelector('.cleanup').remove()")
+        page.unroute("**/api/cleaned")
         # A failed lazy chunk must release held events and retry on next click.
         retry = page.context.browser.new_page()
         retry_errors = []
