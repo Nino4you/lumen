@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of leaking the mount until page unload. See `docs/islands.md`.
 
 - Scoped, cancellable resources: `ResourceSetter::on_cancel` registers a per-fetch cleanup callback that runs when a newer fetch, `refetch`, `set`, `dispose` or scope disposal supersedes the request (and immediately if the setter is already stale). `resolve`/`reject` disarm it. Dropping a browser `fetch_text` future or aborting its `TaskHandle` now aborts the HTTP request with `AbortController`.
+- Headless virtualized lists: `virtual_range(item_count, row_height, viewport_height, scroll_offset, overscan)` returns the visible `VirtualRange` with `before_px`/`after_px` spacer sizes, and `virtual_list(items, scroll_offset, row_height, viewport_height, overscan, row)` renders only the visible rows inside a reactive `dyn_view` with `data-lumivy-virtual-spacer` spacers. Styling stays in the app; see `docs/reactivity.md`.
 
 - CI runs Miri for `lumivy-core` in its own nightly job and runs
   informational `cargo-semver-checks` for the public `lumivy` API against

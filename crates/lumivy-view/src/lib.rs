@@ -30,6 +30,7 @@ mod stream;
 pub mod template;
 mod text;
 mod view;
+mod virtual_list;
 
 pub use attr::{is_aria_bool_attr, AttrOutput, AttrValue, NodeRef};
 pub use builder::{el, ElementBuilder};
@@ -54,6 +55,7 @@ pub use stream::{
 pub use template::{TemplateHole, TemplateView};
 pub use text::{bound_text, dyn_computed, dyn_text, reactive, DynamicText};
 pub use view::{fragment, static_text, text, Element, View};
+pub use virtual_list::{virtual_list, virtual_range, VirtualRange};
 
 #[doc(hidden)]
 pub use lumivy_macros::__view_impl;

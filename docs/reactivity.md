@@ -46,3 +46,36 @@ Defined in `crates/lumivy-core/src/resource.rs` (runtime-agnostic so it works in
 - Accessors on `Resource<T, E>` (`Copy`):
   - `state()`, `with_state(...)`, `loading()`, `ready() -> Option<T>`, `error() -> Option<E>`, `signal()`
   - `refetch()`, `set(val)` (optimistic write, bumps version so in-flight fetches become stale), `dispose()`
+
+## Headless Virtualized Lists (`VirtualRange`, `virtual_list`)
+
+`virtual_range(item_count, row_height, viewport_height, scroll_offset, overscan)`
+is the headless calculation for fixed-height rows. It returns a
+`VirtualRange { start, end, before_px, after_px }` where rows
+`start..end` are visible (plus `overscan` rows on each side), and
+`before_px`/`after_px` are the spacer heights that keep the scroll extent.
+`VirtualRange::len()` and `is_empty()` describe the mounted window. Invalid
+sizes (zero or negative `row_height`/`viewport_height`, non-finite offsets)
+return an empty range.
+
+```rust
+use lumivy::{signal, view, virtual_list, View};
+
+let items: Vec<_> = (0..10_000).collect();
+let scroll = signal(0.0f64);
+let list: View = view! {
+    <div class="rows">
+        {virtual_list(items, scroll, 32.0, 480.0, 4, move |i, item| {
+            view! { <div class="row">{format!("#{i}: {item}")}</div> }
+        })}
+    </div>
+};
+```
+
+`virtual_list` reads `scroll_offset` inside a `dyn_view`, so changing the
+signal re-renders only the window. It collects `items` once, renders the
+visible rows, and inserts
+`<div data-lumivy-virtual-spacer="before|after" style="height:...px">`
+spacers only when that side has a non-zero height. Markup, CSS and
+scroll-container behavior stay in the application; connect `scroll` to the
+container's `scrollTop` and give rows the fixed `row_height` from your CSS.

@@ -26,7 +26,7 @@ Pulled forward from the resumability review and the 0.5/1.1 ideas. Experimental 
 
 - **Automatic lazy-route hydration**: resolve required route chunks before hydration without an app-level call that builds the page twice.
 - **Scoped, cancellable resources**: abort in-flight `fetch` requests when the owning scope or route is disposed, not just ignore stale results (done on main).
-- **Headless virtualized lists**: fixed-height rows first; expose visible range and spacer calculations, keep all styling in applications, and mount effects and DOM only for visible rows.
+- **Headless virtualized lists**: fixed-height rows first; expose visible range and spacer calculations, keep all styling in applications, and mount effects and DOM only for visible rows. (done on main).
 - **Lens hydration diagnostics**: show reused, replaced and unexpectedly created DOM nodes plus restored signal mismatches with source locations, feature-gated like Lens.
 - **Interaction performance budgets**: extend Lens/testing contracts and browser checks with chunk requests, hydration work and first-interaction latency, with CI-safe tolerances.
 

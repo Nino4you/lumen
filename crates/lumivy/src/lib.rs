@@ -61,16 +61,16 @@ pub mod router {
 pub use lumivy_view::{
     bound_text, dyn_computed, dyn_text, each, html, interpolate, reactive, render_into_buf,
     render_to_async_writer, render_to_async_writer_with, render_to_string, render_to_writer,
-    static_text, text, try_view, when, AsyncSuspenseView, AsyncWrite, AttrOutput, AttrValue,
-    DynamicText, DynamicView, Element, ElementBuilder, ErrorBoundaryOutput, Event, EventSource,
-    HydrateOn, Key, KeyedListView, NodeRef, ShowView, StreamOptions, TextPart, View, ViewThunk,
-    ISLAND_TAG, STREAM_SWAP_JS,
+    static_text, text, try_view, virtual_range, when, AsyncSuspenseView, AsyncWrite, AttrOutput,
+    AttrValue, DynamicText, DynamicView, Element, ElementBuilder, ErrorBoundaryOutput, Event,
+    EventSource, HydrateOn, Key, KeyedListView, NodeRef, ShowView, StreamOptions, TextPart, View,
+    ViewThunk, VirtualRange, ISLAND_TAG, STREAM_SWAP_JS,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use lumivy_view::{
     current_event, dyn_view, el, error_boundary, for_each, fragment, island, island_with,
     keyed_list, portal, show, show_or, suspense, suspense_future, suspense_resource,
-    suspense_stream,
+    suspense_stream, virtual_list,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -320,6 +320,27 @@ mod wasm_facade {
         __hooks::enable_keyed_list();
         lumivy_view::keyed_list(source, key, row)
     }
+
+    #[inline]
+    pub fn virtual_list<T: 'static>(
+        items: impl IntoIterator<Item = T>,
+        scroll_offset: Signal<f64>,
+        row_height: f64,
+        viewport_height: f64,
+        overscan: usize,
+        row: impl Fn(usize, &T) -> View + 'static,
+    ) -> View {
+        __hooks::enable_element();
+        __hooks::enable_dyn_view();
+        lumivy_view::virtual_list(
+            items,
+            scroll_offset,
+            row_height,
+            viewport_height,
+            overscan,
+            row,
+        )
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -329,7 +350,7 @@ pub use wasm_facade::error_boundary_reactive;
 pub use wasm_facade::{
     current_event, dyn_view, el, error_boundary, for_each, fragment, island, island_with,
     keyed_list, portal, show, show_or, suspense, suspense_future, suspense_resource,
-    suspense_stream,
+    suspense_stream, virtual_list,
 };
 
 pub mod form;
