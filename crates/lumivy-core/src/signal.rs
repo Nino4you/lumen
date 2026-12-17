@@ -7,7 +7,7 @@ use crate::runtime::{
     drop_signal_box, SignalBox, SignalHeader, BORROW_COUNT_MASK, BORROW_MUT_BIT, BORROW_PLAIN_BIT,
     NONE_KEY, RT,
 };
-use crate::runtime::{SIGNAL_DETACHED, SIGNAL_PIN_MASK};
+use crate::runtime::{ScopeKey, SIGNAL_DETACHED, SIGNAL_PIN_MASK};
 use crate::scope::Scope;
 use std::any::TypeId;
 use std::cell::{Cell, UnsafeCell};
@@ -341,6 +341,11 @@ impl<T: PartialEq> Signal<T> {
 /// Create a signal: `let count = signal(0);`
 #[cfg_attr(feature = "lens", track_caller)]
 pub fn signal<T: 'static>(initial: T) -> Signal<T> {
+    signal_with_owner(initial, None)
+}
+
+#[cfg_attr(feature = "lens", track_caller)]
+pub(crate) fn signal_with_owner<T: 'static>(initial: T, owner: Option<ScopeKey>) -> Signal<T> {
     let borrow_init = if is_plain_scalar::<T>() {
         BORROW_PLAIN_BIT
     } else {
@@ -359,7 +364,7 @@ pub fn signal<T: 'static>(initial: T) -> Signal<T> {
         },
         value: UnsafeCell::new(initial),
     }));
-    RT.with(|rt| rt.register_signal_header(ptr as *mut SignalHeader, drop_signal_box::<T>));
+    RT.with(|rt| rt.register_signal_header(ptr as *mut SignalHeader, drop_signal_box::<T>, owner));
     #[cfg(feature = "lens")]
     crate::lens::signal_created(ptr as usize, std::panic::Location::caller());
     Signal {

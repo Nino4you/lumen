@@ -576,6 +576,7 @@ impl Runtime {
         &self,
         ptr: *mut SignalHeader,
         drop_fn: unsafe fn(*mut SignalHeader),
+        owner: Option<ScopeKey>,
     ) {
         let sig_id = self.next_sig_id.get();
         let next_id = sig_id.wrapping_add(1);
@@ -584,12 +585,21 @@ impl Runtime {
             (*ptr).rt = self as *const Runtime;
             (*ptr).sig_id = sig_id;
         }
-        let owner_sc = {
-            let sc = self.current_scope.get();
-            if sc != NONE_KEY && self.is_scope_alive(sc) {
-                sc
-            } else {
-                self.ssr_scope.get()
+        let owner_sc = match owner {
+            Some(sc) => {
+                if sc != NONE_KEY && self.is_scope_alive(sc) {
+                    sc
+                } else {
+                    NONE_KEY
+                }
+            }
+            None => {
+                let sc = self.current_scope.get();
+                if sc != NONE_KEY && self.is_scope_alive(sc) {
+                    sc
+                } else {
+                    self.ssr_scope.get()
+                }
             }
         };
         // wasm: the runtime never drops, so only scope-owned signals are tracked,

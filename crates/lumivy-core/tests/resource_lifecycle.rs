@@ -1,7 +1,8 @@
 //! Resource lifetime and cancellation behaviour across owning scopes.
 
 use lumivy_core::{
-    create_resource, effect, signal, with_ssr_scope, Effect, ResourceSetter, ResourceState, Scope,
+    create_resource, effect, signal, with_ssr_scope, Computed, Effect, ResourceSetter,
+    ResourceState, Scope,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -463,6 +464,54 @@ fn computed_evaluator_disposing_scope_skips_backing_write() {
     trigger.set(1);
     assert!(scope.is_disposed());
     assert_eq!(compares.get(), 0);
+}
+
+#[test]
+fn computed_backing_signals_follow_owner_past_ssr_teardown() {
+    #[derive(Clone, PartialEq)]
+    struct Tracked {
+        value: i64,
+        drops: Rc<Cell<usize>>,
+    }
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+        }
+    }
+    let owner = Scope::new();
+    let trigger = signal(0i64);
+    let explicit_drops = Rc::new(Cell::new(0usize));
+    let explicit_before = Rc::new(Cell::new(0usize));
+    let explicit = with_ssr_scope(|| {
+        let drops = Rc::clone(&explicit_drops);
+        let computed = Computed::new_in(owner, move || Tracked {
+            value: trigger.get() * 2,
+            drops: Rc::clone(&drops),
+        });
+        explicit_before.set(explicit_drops.get());
+        computed
+    });
+    let implicit_drops = Rc::new(Cell::new(0usize));
+    let implicit_before = Rc::new(Cell::new(0usize));
+    let slot: Rc<Cell<Option<Computed<Tracked>>>> = Rc::new(Cell::new(None));
+    with_ssr_scope(|| {
+        let drops = Rc::clone(&implicit_drops);
+        let slot = Rc::clone(&slot);
+        let _eff = Effect::new_in(owner, move || {
+            let drops = Rc::clone(&drops);
+            slot.set(Some(lumivy_core::computed(move || Tracked {
+                value: trigger.get() * 2,
+                drops: Rc::clone(&drops),
+            })));
+        });
+        implicit_before.set(implicit_drops.get());
+    });
+    assert_eq!(explicit_drops.get(), explicit_before.get());
+    assert_eq!(implicit_drops.get(), implicit_before.get());
+    trigger.set(2);
+    assert_eq!(explicit.get().value, 4);
+    assert_eq!(slot.get().unwrap().get().value, 4);
+    owner.dispose();
 }
 
 #[test]

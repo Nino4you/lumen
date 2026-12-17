@@ -1,6 +1,6 @@
 use crate::runtime::{unpack_key, CompKey, ScopeKey, NONE_KEY, RT};
 use crate::scope::{untrack, Scope};
-use crate::signal::{signal, Signal};
+use crate::signal::{signal_with_owner, Signal};
 
 struct EvalPin<T>(Signal<T>);
 
@@ -57,7 +57,13 @@ impl<T: Clone + PartialEq + 'static> Computed<T> {
             crate::runtime::enable_run_scope_dispose_hook();
             crate::runtime::enable_comp_disposed_hook();
         }
-        let inner = signal(untrack(&mut f));
+        let owner = RT.with(|rt| explicit_owner.or_else(|| rt.resolve_owner_scope()));
+        let initial = untrack(&mut f);
+        let signal_owner = match owner {
+            Some(sc) if RT.with(|rt| rt.is_scope_alive(sc)) => sc,
+            _ => NONE_KEY,
+        };
+        let inner = signal_with_owner(initial, Some(signal_owner));
         #[cfg(feature = "lens")]
         let at = std::panic::Location::caller();
         // One body per branch: each branch moves `f` into its own closure.
@@ -86,7 +92,6 @@ impl<T: Clone + PartialEq + 'static> Computed<T> {
             };
         }
         let comp = RT.with(|rt| {
-            let owner = explicit_owner.or_else(|| rt.resolve_owner_scope());
             if let Some(sc_key) = owner {
                 if !rt.is_scope_alive(sc_key) {
                     return NONE_KEY;
