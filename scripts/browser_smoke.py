@@ -206,7 +206,7 @@ def islands(page, dist):
         expect(echo).to_have_attribute("data-hydrated", "")
         expect(echo.locator("output")).to_have_text("Hallo")
         # A lazy island holds clicks while its code loads and replays them.
-        # Its component and handlers come from their own split chunk.
+        # Its component body comes from its own split chunk.
         chunks = []
         page.on(
             "request",
@@ -225,15 +225,46 @@ def islands(page, dist):
         assert not chunks, chunks
         held[0].continue_()
         expect(slow).to_have_attribute("data-hydrated", "")
-        expect(slow.get_by_role("button")).to_have_text("Zähler: 22")
+        expect(slow.get_by_role("button")).to_have_text("Zähler: 24")
         assert any(url.endswith("/chunks/lazy_counter.wasm") for url in chunks), chunks
         page.unroute("**/api/notes")
+        # A failed lazy chunk must release held events and retry on next click.
+        retry = page.context.browser.new_page()
+        retry_errors = []
+        attempts = []
+
+        def fail_first(route):
+            attempts.append(route.request.url)
+            if len(attempts) == 1:
+                route.abort()
+            else:
+                route.continue_()
+
+        retry.on("pageerror", lambda error: retry_errors.append(str(error)))
+        retry.route("**/chunks/lazy_counter.wasm", fail_first)
+        try:
+            retry.goto(url + "/islands")
+            retry_first = retry.locator('lumivy-island[data-island="slow-counter"]')
+            retry_first.get_by_role("button").click()
+            for _ in range(100):
+                if retry_errors:
+                    break
+                retry.wait_for_timeout(50)
+            assert any("chunk `lazy_counter`" in error for error in retry_errors), retry_errors
+            assert retry_first.get_attribute("data-hydrated") is None
+            retry_first.get_by_role("button").click()
+            expect(retry_first).to_have_attribute("data-hydrated", "")
+            expect(retry_first.get_by_role("button")).to_have_text("Zähler: 22")
+            assert len(attempts) >= 2, attempts
+            retry_errors.clear()
+        finally:
+            retry.close()
         later.get_by_role("button").scroll_into_view_if_needed()
         expect(later).to_have_attribute("data-hydrated", "")
         later.get_by_role("button").click()
         expect(later.get_by_role("button")).to_have_text("Zähler: 101")
         expect(page.locator("p.static")).to_have_text("Dieser Text ist reines HTML ohne WASM-Code.")
-    print("ok: islands hydrate on load, interaction and visibility; lazy islands replay events")
+    print("ok: islands hydrate on load, interaction and visibility; lazy islands restore state and replay events")
 
 
 def todo(page, dist):

@@ -192,7 +192,6 @@ pub(crate) struct SignalHeader {
     /// Low bits: active capture pins. Top bit: owner scope was disposed
     /// while pinned; the last unpin drops the allocation.
     pub(crate) pins: Cell<u32>,
-    pub(crate) drop_fn: unsafe fn(*mut SignalHeader),
 }
 
 pub(crate) const SIGNAL_DETACHED: u32 = 1 << 31;

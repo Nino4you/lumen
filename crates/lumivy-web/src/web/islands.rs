@@ -30,6 +30,9 @@ function capture(s, e) {
     if (e.type === 'click' || e.type === 'dblclick' || e.type === 'submit') e.preventDefault();
     e.stopImmediatePropagation();
 }
+function unlisten(s) {
+    for (const t of REPLAY) s.el.removeEventListener(t, s.h, true);
+}
 function schedule(el, i) {
     // CB: 0 failed, 1 hydrated, 2 loading (finishes with li_done).
     const run = () => {
@@ -74,14 +77,35 @@ export function li_scan() {
     return n;
 }
 export function li_take(i) { const el = PENDING[i]; PENDING[i] = null; return el; }
-export function li_done(i) {
+function finish(i) {
     const s = HELD.get(i);
     if (!s) return;
     HELD.delete(i);
-    for (const t of REPLAY) s.el.removeEventListener(t, s.h, true);
+    unlisten(s);
+    return s;
+}
+export function li_done(i) {
+    const s = finish(i);
+    if (!s) return;
     s.el.setAttribute('data-hydrated', '');
     for (const e of s.q) {
         if (e.target.isConnected) e.target.dispatchEvent(new e.constructor(e.type, e));
+    }
+    s.q.length = 0;
+}
+export function li_fail(i) {
+    const s = finish(i);
+    if (s) s.q.length = 0;
+    const el = s ? s.el : PENDING[i];
+    if (!el) return;
+    PENDING[i] = null;
+    delete el.__lumivyIsland;
+    // Interaction islands retry on the next input event; other strategies
+    // can be picked up again by rescan_islands.
+    if (el.getAttribute('data-hydrate') === 'interaction') {
+        PENDING[i] = el;
+        el.__lumivyIsland = i;
+        schedule(el, i);
     }
 }
 export function li_attr(el, name) { const v = el.getAttribute(name); return v === null ? undefined : v; }
@@ -92,6 +116,7 @@ extern "C" {
     fn li_scan() -> u32;
     fn li_take(i: u32) -> JsValue;
     fn li_done(i: u32);
+    fn li_fail(i: u32);
     fn li_attr(el: &JsValue, name: &str) -> Option<String>;
     fn li_warn(msg: &str);
 }
@@ -123,6 +148,20 @@ impl Future for InScope {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<View> {
         let InScope { scope, fut, state } = self.get_mut();
         scope.run(|| state.run(|| fut.as_mut().poll(cx)))
+    }
+}
+
+/// Releases held events when a lazy island future is dropped before hydration.
+struct HeldEvents {
+    i: u32,
+    armed: bool,
+}
+
+impl Drop for HeldEvents {
+    fn drop(&mut self) {
+        if self.armed {
+            li_fail(self.i);
+        }
     }
 }
 
@@ -294,8 +333,10 @@ fn hydrate_one(i: u32) -> u32 {
             };
             let scope = root.scope;
             let _task = super::stream::spawn_local(async move {
+                let mut held = HeldEvents { i, armed: true };
                 let view = InScope { scope, fut, state }.await;
                 attach(&view, &el, root);
+                held.armed = false;
                 li_done(i);
             });
             LOADING

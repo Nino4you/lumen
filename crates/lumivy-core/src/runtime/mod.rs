@@ -576,7 +576,6 @@ impl Runtime {
         unsafe {
             (*ptr).rt = self as *const Runtime;
             (*ptr).sig_id = sig_id;
-            (*ptr).drop_fn = drop_fn;
         }
         let owner_sc = {
             let sc = self.current_scope.get();

@@ -18,6 +18,12 @@ type Serializer = Box<dyn Fn(&mut String)>;
 
 struct HeldSignal<T: 'static>(Signal<T>);
 
+impl<T: Transfer + 'static> HeldSignal<T> {
+    fn serialize(&self, out: &mut String) {
+        self.0.with_untracked(|value| value.write_json(out));
+    }
+}
+
 impl<T: 'static> Drop for HeldSignal<T> {
     fn drop(&mut self) {
         self.0.unpin();
@@ -44,9 +50,7 @@ pub fn resumable_signal<T: Transfer + 'static>(initial: T) -> Signal<T> {
         CAPTURE.with(|frames| {
             let mut frames = frames.borrow_mut();
             if let Some(frame) = frames.last_mut() {
-                frame.push(Box::new(move |out| {
-                    held.0.with_untracked(|value| value.write_json(out));
-                }));
+                frame.push(Box::new(move |out| held.serialize(out)));
             } else {
                 drop(held);
             }

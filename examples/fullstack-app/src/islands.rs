@@ -31,8 +31,9 @@ pub fn echo(label: String) -> View {
     }
 }
 
-/// The view code of the slow counter, in its own split chunk. It builds the
-/// same markup as `counter`; only the handler and state setup live here.
+/// The view code of the slow counter, in its own split chunk. It increments
+/// by two so the browser test also proves the deferred code ran; only its
+/// body and state setup live here.
 #[lazy]
 pub fn lazy_counter(start: i64) -> View {
     let initial = if cfg!(target_arch = "wasm32") {
@@ -42,7 +43,7 @@ pub fn lazy_counter(start: i64) -> View {
     };
     let n = resumable_signal(initial);
     view! {
-        <button class="island-counter" on:click={move || n.update(|v| *v += 1)}>
+        <button class="island-counter lazy" data-lazy="1" on:click={move || n.update(|v| *v += 2)}>
             "Zähler: " {n}
         </button>
     }
@@ -50,7 +51,7 @@ pub fn lazy_counter(start: i64) -> View {
 
 /// The counter behind a loading step, like a component whose code
 /// arrives in its own chunk. In the browser it waits for `/api/notes`,
-/// then loads `lazy_counter` from its chunk and binds its handlers.
+/// then loads `lazy_counter` from its chunk and binds its events.
 pub async fn slow_counter(start: i64) -> View {
     #[cfg(target_arch = "wasm32")]
     let _ = lumivy::fetch_text("GET", "/api/notes", None, "").await;

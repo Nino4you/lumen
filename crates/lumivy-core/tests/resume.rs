@@ -133,10 +133,10 @@ fn malformed_nested_state_does_not_consume_outer_values() {
 fn nested_captures_flatten_into_the_outer_state() {
     let ((a, inner_state, c), outer_state) = __with_resume_capture(|| {
         let a = resumable_signal(1i64);
-        let ((b, inner_state), _) = __with_resume_capture(|| {
+        let (b, inner_state) = __with_resume_capture(|| {
             let b = resumable_signal(2i64);
             b.set(20);
-            (b, None::<String>)
+            b
         });
         let c = resumable_signal(3i64);
         b.set(22);

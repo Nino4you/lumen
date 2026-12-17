@@ -147,7 +147,7 @@ impl<T> Signal<T> {
         let next = pins - 1;
         header.pins.set(next);
         if next == SIGNAL_DETACHED {
-            unsafe { (header.drop_fn)(self.ptr as *mut SignalHeader) };
+            unsafe { drop_signal_box::<T>(self.ptr as *mut SignalHeader) };
         }
     }
 
@@ -345,7 +345,6 @@ pub fn signal<T: 'static>(initial: T) -> Signal<T> {
             many_subs: UnsafeCell::new(None),
             borrow: Cell::new(borrow_init),
             pins: Cell::new(0),
-            drop_fn: drop_signal_box::<T>,
         },
         value: UnsafeCell::new(initial),
     }));

@@ -99,8 +99,9 @@ returning. Signals created inside deferred view closures (`show`,
 Nested islands share the outer island's state sequence and only the outer
 marker carries `data-state`. Lazy islands restore state across the async
 factory and across future polls, so a `#[lumivy::lazy]` component in its
-own chunk resumes after its code and data have loaded. Malformed state logs
-a warning and starts from the initial values.
+own chunk resumes after its code and data have loaded. Malformed `data-state` arrays log a warning and start from the initial
+values; a single entry that does not decode for its signal silently falls
+back to that signal's initial value.
 
 ## Lazy islands
 
@@ -138,5 +139,5 @@ code loads only when someone needs it.
 ## Next
 
 Resumability is experimental in 0.4: islands can resume serialized signal
-state and load their handlers from their own split chunks. See the
+state and load their component code from split chunks. See the
 [roadmap](ROADMAP.md) for what remains before 1.0.

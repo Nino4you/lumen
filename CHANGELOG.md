@@ -49,9 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value at server render time into `data-state` and restores it when the
   island hydrates, instead of using the browser's initial fallback. Works
   for nested islands (sharing the outer state sequence) and lazy islands
-  whose state is restored across async factory polls; handlers can live in
-  their own split chunk through `#[lumivy::lazy]`. Malformed state warns
-  and falls back to initial values. See `docs/islands.md`.
+  whose state is restored across async factory polls; the component body
+  can live in its own split chunk through `#[lumivy::lazy]`. Malformed
+  state warns and falls back to initial values. See `docs/islands.md`.
 - Islands: `island(name, props, component)` and `island_with(..., HydrateOn)`
   render a component inside a `<lumivy-island>` marker with its props as
   `Transfer` JSON. In the browser `lumivy::islands().add(name, component).start()`
