@@ -169,28 +169,31 @@ pub fn hydrate(view: &View, container_selector: &str) -> Mount {
 /// Context and effects created by `build` belong to the returned [`Mount`].
 /// For a page root, call `mount_app("app", app).unwrap().forget()`.
 #[cfg(target_arch = "wasm32")]
-pub fn mount_app(id: &str, build: impl FnOnce() -> View) -> Result<Mount, String> {
+pub fn mount_app(id: &str, build: impl FnOnce() -> View + 'static) -> Result<Mount, String> {
     web::hooks::install_all();
     __mount_app_lazy(id, build)
 }
 
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
-pub fn __mount_app_lazy(id: &str, build: impl FnOnce() -> View) -> Result<Mount, String> {
+pub fn __mount_app_lazy(id: &str, build: impl FnOnce() -> View + 'static) -> Result<Mount, String> {
     web::attach_app::<false>(id, build)
 }
 
 /// Like [`mount_app`], reusing matching SSR nodes. The builder should return
 /// the same initial tree as the server. Provide any transferred data inside it.
 #[cfg(target_arch = "wasm32")]
-pub fn hydrate_app(id: &str, build: impl FnOnce() -> View) -> Result<Mount, String> {
+pub fn hydrate_app(id: &str, build: impl FnOnce() -> View + 'static) -> Result<Mount, String> {
     web::hooks::install_all();
     __hydrate_app_lazy(id, build)
 }
 
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
-pub fn __hydrate_app_lazy(id: &str, build: impl FnOnce() -> View) -> Result<Mount, String> {
+pub fn __hydrate_app_lazy(
+    id: &str,
+    build: impl FnOnce() -> View + 'static,
+) -> Result<Mount, String> {
     web::attach_app::<true>(id, build)
 }
 

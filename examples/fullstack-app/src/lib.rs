@@ -18,22 +18,13 @@ pub fn start() {
         islands::registry().start();
         return;
     }
-    let ssr = lumivy::read_ssr_data();
-    if app::lazy_chunk_for(&path).as_deref() == Some("report") {
-        // Load the lazy route chunk before hydrating so SSR and client match.
-        let _ = lumivy::spawn_local(async move {
-            let _ = report::report_page().await;
-            mount(path, ssr);
-        });
-        return;
-    }
-    mount(path, ssr);
+    mount(path, lumivy::read_ssr_data());
 }
 
 #[cfg(target_arch = "wasm32")]
 fn mount(path: String, ssr: lumivy::SsrData) {
     let path_for_build = path.clone();
-    let build = || {
+    let build = move || {
         lumivy::provide_ssr_data(ssr);
         let (page, router, _) = app::build_app(&path_for_build, true);
         router.attach_popstate(lumivy::current_scope().expect("app scope"));

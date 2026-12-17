@@ -266,7 +266,15 @@ fn level(table: Rc<Table>, active: Active, depth: usize) -> View {
             LevelKey::None if depth == 0 => table.fallback.as_ref().map_or(View::Empty, |f| f()),
             LevelKey::None => View::Empty,
             LevelKey::Page(page, params) => match table.pages[page].1.get(depth).map(|e| &**e) {
-                Some(Entry::Leaf(render) | Entry::Lazy { render, .. }) => render(params),
+                Some(Entry::Leaf(render)) => render(params),
+                Some(Entry::Lazy { chunk, render }) => {
+                    let page = render(params);
+                    lumivy_view::el("lumivy-route")
+                        .attr("data-lumivy-preload", chunk.as_str())
+                        .attr("style", "display:contents")
+                        .child(page)
+                        .build()
+                }
                 _ => View::Empty,
             },
             LevelKey::Layout(_) => {

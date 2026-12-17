@@ -37,9 +37,12 @@
 future loads from `chunk` in a `lumivy build --split` build. `page`
 receives `Params` and returns a future of `View`; `lazy_view` renders it
 directly when ready on first poll, otherwise shows `fallback` until it
-resolves. Links built from the resulting router preload the chunk;
-`router.lazy_chunk(path)` returns its chunk name, for example to load it
-before hydrating a direct SSR request.
+resolves. Links built from the resulting router preload the chunk. Server
+rendering wraps each lazy route in `<lumivy-route data-lumivy-preload="<chunk>"
+style="display:contents">`; during hydration `hydrate_app` finds these markers,
+waits for the required split chunks, and then builds and hydrates the view,
+so a direct SSR load reuses the server HTML without application code.
+`router.lazy_chunk(path)` stays available for manual preloads.
 
 ```rust
 use lumivy::router::{routes_view, Routes};

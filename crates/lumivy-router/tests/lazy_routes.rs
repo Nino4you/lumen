@@ -17,7 +17,7 @@ fn lazy_route_renders_page_and_params() {
     let router = routes.router_at("/report/7");
     assert_eq!(
         render_to_string(&routes_view(&router, &routes)),
-        "<p>Bericht 7</p>"
+        "<lumivy-route data-lumivy-preload=\"report\" style=\"display:contents\"><p>Bericht 7</p></lumivy-route>"
     );
 }
 
@@ -32,7 +32,7 @@ fn pending_lazy_route_renders_fallback() {
     let router = routes.router_at("/slow");
     assert_eq!(
         render_to_string(&routes_view(&router, &routes)),
-        "<p>wartet</p>"
+        "<lumivy-route data-lumivy-preload=\"slow\" style=\"display:contents\"><p>wartet</p></lumivy-route>"
     );
 }
 

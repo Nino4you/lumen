@@ -153,6 +153,36 @@ export function ls_watch_preload(exports, table) {
         }).observe(document.documentElement, { childList: true, subtree: true });
     }
 }
+export function ls_chunk_wait(chunk, exports, table) {
+    const key = chunk + '\\0';
+    const known = LOADS.get(key);
+    if (known !== undefined) { REF[known]++; return known; }
+    const id = alloc_state();
+    REF[id] = 1;
+    LOADS.set(key, id);
+    if (READY.has(chunk)) { STATE[id] = 1; return id; }
+    instantiate(chunk, exports, table).then((ex) => {
+        if (ex.error) {
+            STATE[id] = -1;
+            ERROR[id] = 'chunk `' + chunk + '`: ' + ex.error;
+            LOADS.delete(key);
+            reclaim(id);
+        } else {
+            STATE[id] = 1;
+        }
+        exports.__lumivy_chunk_ready();
+    });
+    return id;
+}
+export function ls_route_chunks() {
+    const out = [];
+    const seen = new Set();
+    for (const el of document.querySelectorAll('lumivy-route[data-lumivy-preload]')) {
+        const c = el.getAttribute('data-lumivy-preload');
+        if (c && !seen.has(c)) { seen.add(c); out.push(c); }
+    }
+    return out.join('\\n');
+}
 export function ls_throw_later(msg) {
     queueMicrotask(() => { throw new Error(msg); });
 }
@@ -164,6 +194,8 @@ extern "C" {
     fn ls_error(id: u32) -> String;
     fn ls_preload(chunk: &str, exports: JsValue, table: JsValue);
     fn ls_watch_preload(exports: JsValue, table: JsValue);
+    fn ls_chunk_wait(chunk: &str, exports: JsValue, table: JsValue) -> u32;
+    fn ls_route_chunks() -> String;
     fn ls_throw_later(msg: &str);
 }
 
@@ -222,6 +254,48 @@ pub fn preload_chunk(chunk: &str) {
 /// hover/focus or when the link enters the viewport.
 pub fn watch_preload() {
     ls_watch_preload(wasm_bindgen::exports(), wasm_bindgen::function_table());
+}
+
+pub fn wait_chunk(chunk: &str) -> impl Future<Output = Result<(), String>> {
+    let id = ls_chunk_wait(
+        chunk,
+        wasm_bindgen::exports(),
+        wasm_bindgen::function_table(),
+    );
+    ChunkWait { id }
+}
+
+pub fn route_chunks() -> Vec<String> {
+    ls_route_chunks()
+        .split('\n')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+struct ChunkWait {
+    id: u32,
+}
+
+impl Future for ChunkWait {
+    type Output = Result<(), String>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match ls_state(self.id) {
+            0 => {
+                WAITING.with(|w| w.borrow_mut().push(cx.waker().clone()));
+                Poll::Pending
+            }
+            -1 => Poll::Ready(Err(ls_error(self.id))),
+            _ => Poll::Ready(Ok(())),
+        }
+    }
+}
+
+impl Drop for ChunkWait {
+    fn drop(&mut self) {
+        ls_drop(self.id);
+    }
 }
 
 struct EntryLoad {

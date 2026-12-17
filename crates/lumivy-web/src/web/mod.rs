@@ -408,7 +408,7 @@ pub(crate) fn attach<const REUSE: bool>(view: &View, container: &web_sys::Elemen
 
 pub(crate) fn attach_app<const REUSE: bool>(
     id: &str,
-    build: impl FnOnce() -> View,
+    build: impl FnOnce() -> View + 'static,
 ) -> Result<Mount, String> {
     let Some(container) = bridge::by_id(id) else {
         return Err(lumivy_core::__concat_string(&[
@@ -417,6 +417,25 @@ pub(crate) fn attach_app<const REUSE: bool>(
             "'",
         ]));
     };
+    #[cfg(feature = "split")]
+    if REUSE {
+        let chunks = split::route_chunks();
+        if !chunks.is_empty() {
+            let root = Mount::root();
+            let scope = root.scope;
+            root.forget();
+            stream::spawn_local(async move {
+                for chunk in chunks {
+                    let _ = split::wait_chunk(&chunk).await;
+                }
+                let view = scope.run(build);
+                attach_arena::<true>(&view, &container, scope);
+                #[cfg(feature = "lens")]
+                lens_overlay::install();
+            });
+            return Ok(Mount { scope });
+        }
+    }
     let root = Mount::root();
     let view = root.scope.run(build);
     if REUSE {

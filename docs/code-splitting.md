@@ -83,9 +83,12 @@ chunk ready. `preload_chunk("<chunk>")` starts the fetch manually. A failed
 speculative load is discarded and retried on the next trigger.
 
 The fullstack example has a lazy `/report` route and is built with
-`--split` in the browser test. The engine waits for its chunk before
-hydrating a direct `/report` load, so server HTML and client view match. In
-an app with SSR, do the same before hydrating a lazy route directly.
+`--split` in the browser test. SSR wraps the lazy route in
+`<lumivy-route data-lumivy-preload="report" style="display:contents">`;
+`hydrate_app` finds these markers and waits for the required chunks before
+building and hydrating, so a direct `/report` load reuses the server HTML
+without application code. Client-side navigation still uses `lazy_view`
+and its fallback while the chunk arrives.
 
 ## Split builds
 
