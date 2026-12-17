@@ -59,10 +59,7 @@ impl<T: Clone + PartialEq + 'static> Computed<T> {
         }
         let owner = RT.with(|rt| explicit_owner.or_else(|| rt.resolve_owner_scope()));
         let initial = untrack(&mut f);
-        let signal_owner = match owner {
-            Some(sc) if RT.with(|rt| rt.is_scope_alive(sc)) => sc,
-            _ => NONE_KEY,
-        };
+        let signal_owner = owner.map_or(NONE_KEY, |sc| RT.with(|rt| rt.resolve_signal_owner(sc)));
         let inner = signal_with_owner(initial, Some(signal_owner));
         #[cfg(feature = "lens")]
         let at = std::panic::Location::caller();

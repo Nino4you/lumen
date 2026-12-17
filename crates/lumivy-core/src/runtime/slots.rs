@@ -105,6 +105,7 @@ pub(crate) struct ScopeSlot {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) inline_comps: [CompKey; 4],
     pub(crate) parent: ScopeKey,
+    pub(crate) is_run_scope: bool,
     pub(crate) comps: __Buf<CompKey>,
     pub(crate) children: __Buf<ScopeKey>,
     pub(crate) cleanups: __Buf<Box<dyn FnOnce()>>,

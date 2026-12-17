@@ -156,6 +156,7 @@ impl Runtime {
                 slot.inline_comp_len = 0;
             }
             slot.parent = NONE_KEY;
+            slot.is_run_scope = false;
             slot.comps.clear();
             slot.children.clear();
             slot.cleanups.clear();
@@ -179,6 +180,7 @@ impl Runtime {
                 #[cfg(not(target_arch = "wasm32"))]
                 inline_comps: [NONE_KEY; 4],
                 parent: NONE_KEY,
+                is_run_scope: false,
                 comps: __Buf::new(),
                 children: __Buf::new(),
                 cleanups: __Buf::new(),
@@ -455,6 +457,7 @@ impl Runtime {
                     let mut scopes = self.scopes.borrow_mut();
                     if let Some(sc_slot) = scopes.get_mut(new_idx) {
                         sc_slot.parent = owner_sc;
+                        sc_slot.is_run_scope = true;
                     }
                 }
                 let attached = unsafe {
@@ -477,6 +480,27 @@ impl Runtime {
             }
         }
         None
+    }
+
+    /// Nearest non-ephemeral owner for signals created in a computation.
+    /// Per-run scopes dispose without freeing signals, so backing signals
+    /// belong to the durable scope above them.
+    pub(crate) fn resolve_signal_owner(&self, scope: ScopeKey) -> ScopeKey {
+        let mut sc = scope;
+        loop {
+            if sc == NONE_KEY {
+                return NONE_KEY;
+            }
+            let (idx, gen) = unpack_key(sc);
+            let scopes = self.scopes.borrow();
+            let Some(slot) = scopes.get(idx).filter(|s| s.gen == gen) else {
+                return NONE_KEY;
+            };
+            if !slot.is_run_scope {
+                return sc;
+            }
+            sc = slot.parent;
+        }
     }
 
     pub(crate) fn create_effect_in_scope<F: FnMut() + 'static>(

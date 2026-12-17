@@ -515,6 +515,41 @@ fn computed_backing_signals_follow_owner_past_ssr_teardown() {
 }
 
 #[test]
+fn ssr_effect_computed_signals_reclaimed_after_rerun_and_teardown() {
+    #[derive(Clone, PartialEq)]
+    struct Tracked {
+        value: i64,
+        drops: Rc<Cell<usize>>,
+    }
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+        }
+    }
+    let trigger = signal(0i64);
+    let drops = Rc::new(Cell::new(0usize));
+    let runs = Rc::new(Cell::new(0usize));
+    let before = with_ssr_scope(|| {
+        let d = Rc::clone(&drops);
+        let r = Rc::clone(&runs);
+        let _eff = effect(move || {
+            r.set(r.get() + 1);
+            let _ = trigger.get();
+            let d = Rc::clone(&d);
+            let _c = lumivy_core::computed(move || Tracked {
+                value: trigger.get(),
+                drops: Rc::clone(&d),
+            });
+        });
+        assert_eq!(runs.get(), 1);
+        trigger.set(1);
+        assert_eq!(runs.get(), 2);
+        drops.get()
+    });
+    assert_eq!(drops.get(), before + 2);
+}
+
+#[test]
 fn ssr_effect_resource_is_cancelled_when_ssr_scope_ends() {
     let cancels = Rc::new(Cell::new(0usize));
     let c = Rc::clone(&cancels);
