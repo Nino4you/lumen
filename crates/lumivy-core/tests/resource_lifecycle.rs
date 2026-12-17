@@ -282,45 +282,58 @@ fn cancel_disposing_owner_with_spilled_subscribers_does_not_rerun_fetcher() {
 
 #[test]
 fn refetch_disposing_scope_all_keeps_replacement_subscriptions() {
-    use lumivy_core::{effect, Scope, Signal};
+    use lumivy_core::{effect, Effect, Scope, Signal};
     use std::cell::RefCell;
 
     let scope = Scope::new();
     let replacements: Rc<RefCell<Vec<Signal<i64>>>> = Rc::new(RefCell::new(Vec::new()));
-    let slot = Rc::clone(&replacements);
-    let res = scope.run(|| {
+    let replacement_effects: Rc<RefCell<Vec<Effect>>> = Rc::new(RefCell::new(Vec::new()));
+    let runs = Rc::new(Cell::new(0usize));
+    let outer_res = scope.run(|| {
+        let signals = Rc::clone(&replacements);
+        let effects = Rc::clone(&replacement_effects);
+        let run_slot = Rc::clone(&runs);
         create_resource(
             || (),
-            move |_, setter: ResourceSetter<i64, ()>| {
-                let slot = Rc::clone(&slot);
-                setter.on_cancel(move || {
-                    scope.dispose_all();
-                    let mut signals = slot.borrow_mut();
-                    for _ in 0..8 {
-                        signals.push(signal(0i64));
-                    }
-                });
+            move |_, _setter: ResourceSetter<i64, ()>| {
+                let signals = Rc::clone(&signals);
+                let effects = Rc::clone(&effects);
+                let run_slot = Rc::clone(&run_slot);
+                let _inner = create_resource(
+                    || (),
+                    move |_, inner: ResourceSetter<i64, ()>| {
+                        let signals = Rc::clone(&signals);
+                        let effects = Rc::clone(&effects);
+                        let run_slot = Rc::clone(&run_slot);
+                        inner.on_cancel(move || {
+                            scope.dispose_all();
+                            for _ in 0..64 {
+                                let sig = signal(0i64);
+                                let count = Rc::clone(&run_slot);
+                                let eff = effect(move || {
+                                    let _ = sig.get();
+                                    count.set(count.get() + 1);
+                                });
+                                signals.borrow_mut().push(sig);
+                                effects.borrow_mut().push(eff);
+                            }
+                        });
+                    },
+                );
+                let _ = &_inner;
             },
         )
     });
-    res.refetch();
+    outer_res.refetch();
     assert!(scope.is_disposed());
     let signals = replacements.borrow().clone();
-    let runs = Rc::new(Cell::new(0usize));
-    let mut effects = Vec::new();
-    for &sig in &signals {
-        let count = Rc::clone(&runs);
-        effects.push(effect(move || {
-            let _ = sig.get();
-            count.set(count.get() + 1);
-        }));
-    }
-    assert_eq!(runs.get(), signals.len());
-    for (i, &sig) in signals.iter().enumerate() {
+    let initial = runs.get();
+    assert_eq!(initial, 64);
+    for (i, sig) in signals.iter().enumerate() {
         sig.set(i as i64 + 1);
-        assert_eq!(runs.get(), signals.len() + i + 1, "signal {i}");
+        assert_eq!(runs.get(), initial + i + 1, "signal {i}");
     }
-    drop(effects);
+    assert_eq!(replacement_effects.borrow().len(), signals.len());
 }
 
 #[test]
@@ -360,4 +373,76 @@ fn cancel_disposing_owner_with_dispose_all_does_not_touch_freed_fetcher_signals(
         res.refetch();
         res.dispose();
     }
+}
+
+#[test]
+fn source_disposing_scope_all_skips_fetch() {
+    use lumivy_core::Scope;
+    let scope = Scope::new();
+    let fetches = Rc::new(Cell::new(0usize));
+    let count = Rc::clone(&fetches);
+    let _res = scope.run(|| {
+        create_resource(
+            move || {
+                scope.dispose_all();
+                1i64
+            },
+            move |_, _: ResourceSetter<i64, ()>| count.set(count.get() + 1),
+        )
+    });
+    assert!(scope.is_disposed());
+    assert_eq!(fetches.get(), 0);
+}
+
+#[test]
+fn loading_observer_disposing_scope_all_skips_second_fetch() {
+    use lumivy_core::{computed, Scope};
+    let scope = Scope::new();
+    let source = signal(0i64);
+    let fetches = Rc::new(Cell::new(0usize));
+    let count = Rc::clone(&fetches);
+    let res = scope.run(|| {
+        create_resource(
+            move || source.get(),
+            move |_, _: ResourceSetter<i64, ()>| count.set(count.get() + 1),
+        )
+    });
+    assert_eq!(fetches.get(), 1);
+    let armed = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&armed);
+    let observer = scope.run(|| {
+        computed(move || {
+            let state = res.state();
+            if flag.get() && matches!(state, ResourceState::Loading) {
+                scope.dispose_all();
+            }
+            state
+        })
+    });
+    let _ = observer.get();
+    armed.set(true);
+    source.set(2);
+    assert!(scope.is_disposed());
+    assert_eq!(fetches.get(), 1);
+}
+
+#[test]
+fn ssr_effect_resource_is_cancelled_when_ssr_scope_ends() {
+    let cancels = Rc::new(Cell::new(0usize));
+    let c = Rc::clone(&cancels);
+    with_ssr_scope(|| {
+        let trigger = signal(0i64);
+        let _eff = effect(move || {
+            let _ = trigger.get();
+            let c = Rc::clone(&c);
+            create_resource(
+                move || trigger.get(),
+                move |_, setter: ResourceSetter<i64, ()>| {
+                    let c = Rc::clone(&c);
+                    setter.on_cancel(move || c.set(c.get() + 1));
+                },
+            );
+        });
+    });
+    assert_eq!(cancels.get(), 1);
 }

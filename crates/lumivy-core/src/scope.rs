@@ -208,10 +208,17 @@ pub fn current_scope() -> Option<Scope> {
 pub(crate) fn resolved_owner_scope() -> Option<Scope> {
     crate::runtime::RT
         .try_with(|rt| {
-            let key = rt.resolve_owner_scope().or_else(|| {
+            let current = rt.current_scope.get();
+            let key = if current != NONE_KEY && rt.is_scope_alive(current) {
+                current
+            } else {
                 let ssr = rt.ssr_scope.get();
-                (ssr != NONE_KEY && rt.is_scope_alive(ssr)).then_some(ssr)
-            })?;
+                if ssr != NONE_KEY && rt.is_scope_alive(ssr) {
+                    ssr
+                } else {
+                    rt.resolve_owner_scope()?
+                }
+            };
             Some(Scope { key })
         })
         .ok()

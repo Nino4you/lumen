@@ -586,7 +586,7 @@ impl Runtime {
         }
         let owner_sc = {
             let sc = self.current_scope.get();
-            if sc != NONE_KEY {
+            if sc != NONE_KEY && self.is_scope_alive(sc) {
                 sc
             } else {
                 self.ssr_scope.get()

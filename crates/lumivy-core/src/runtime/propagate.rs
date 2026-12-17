@@ -451,12 +451,19 @@ impl Runtime {
             self.notify_spilled(header);
             return;
         }
+        let dead = unsafe {
+            let comps = &*self.comps.get();
+            let (idx, gen) = unpack_key(sub0);
+            comps.get_unchecked(idx).gen != gen
+        };
+        if dead {
+            header.sub0.set(NONE_KEY);
+            return;
+        }
+        let sig_id = header.sig_id;
         {
             let _prop = self.enter_prop();
-            let alive = self.notify_one(sub0, header.sig_id);
-            if !alive && header.sub0.get() == sub0 {
-                header.sub0.set(NONE_KEY);
-            }
+            let _ = self.notify_one(sub0, sig_id);
         }
         if self.state.get() == 0 {
             self.flush_effects();
@@ -510,11 +517,18 @@ impl Runtime {
                     }
                 }
 
-                let _prop = self.enter_prop();
-                let alive = self.notify_one(sub0, header.sig_id);
-                if !alive && header.sub0.get() == sub0 {
+                let dead = unsafe {
+                    let comps = &*self.comps.get();
+                    let (idx, gen) = unpack_key(sub0);
+                    comps.get_unchecked(idx).gen != gen
+                };
+                if dead {
                     header.sub0.set(NONE_KEY);
+                    return;
                 }
+                let sig_id = header.sig_id;
+                let _prop = self.enter_prop();
+                let _ = self.notify_one(sub0, sig_id);
                 drop(_prop);
                 if self.state.get() == 0 {
                     self.flush_effects();
@@ -532,23 +546,35 @@ impl Runtime {
     #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     fn notify_two(&self, header: &SignalHeader, sub0: CompKey, sub1: CompKey) {
+        let alive = |k| unsafe {
+            let comps = &*self.comps.get();
+            let (idx, gen) = unpack_key(k);
+            comps.get_unchecked(idx).gen == gen
+        };
+        let alive0 = alive(sub0);
+        let alive1 = alive(sub1);
+        let sig_id = header.sig_id;
+        if (!alive0 || !alive1) && header.sub0.get() != SPILLED_KEY {
+            match (alive0, alive1) {
+                (true, true) => {}
+                (true, false) => header.sub1.set(NONE_KEY),
+                (false, true) => {
+                    header.sub0.set(sub1);
+                    header.sub1.set(NONE_KEY);
+                }
+                (false, false) => {
+                    header.sub0.set(NONE_KEY);
+                    header.sub1.set(NONE_KEY);
+                }
+            }
+        }
         {
             let _prop = self.enter_prop();
-            let alive0 = self.notify_one(sub0, header.sig_id);
-            let alive1 = self.notify_one(sub1, header.sig_id);
-            if (!alive0 || !alive1) && header.sub0.get() != SPILLED_KEY {
-                match (alive0, alive1) {
-                    (true, true) => {}
-                    (true, false) => header.sub1.set(NONE_KEY),
-                    (false, true) => {
-                        header.sub0.set(sub1);
-                        header.sub1.set(NONE_KEY);
-                    }
-                    (false, false) => {
-                        header.sub0.set(NONE_KEY);
-                        header.sub1.set(NONE_KEY);
-                    }
-                }
+            if alive0 {
+                let _ = self.notify_one(sub0, sig_id);
+            }
+            if alive1 {
+                let _ = self.notify_one(sub1, sig_id);
             }
         }
         if self.state.get() == 0 {
@@ -568,16 +594,21 @@ impl Runtime {
                 }
             }
         };
+        let sig_id = header.sig_id;
+        let any_dead = unsafe {
+            let comps = &*self.comps.get();
+            subs.as_slice().iter().any(|&k| {
+                let (idx, gen) = unpack_key(k);
+                comps.get_unchecked(idx).gen != gen
+            })
+        };
+        if any_dead {
+            self.prune_many_subs(header);
+        }
         {
             let _prop = self.enter_prop();
-            let mut any_dead = false;
             for &k in subs.as_slice() {
-                if !self.notify_one(k, header.sig_id) {
-                    any_dead = true;
-                }
-            }
-            if any_dead {
-                self.prune_many_subs(header);
+                let _ = self.notify_one(k, sig_id);
             }
         }
         if self.state.get() == 0 {
@@ -660,6 +691,9 @@ impl Runtime {
             };
 
             if !any_computed {
+                if any_dead {
+                    self.prune_many_subs(header);
+                }
                 struct DirectFlushGuard<'a> {
                     rt: &'a Runtime,
                     prev_current: CompKey,
@@ -747,9 +781,6 @@ impl Runtime {
                     self.drain_effects();
                 }
                 drop(_fg);
-                if any_dead {
-                    self.prune_many_subs(header);
-                }
                 return;
             }
         }
@@ -819,6 +850,9 @@ impl Runtime {
             }
         }
 
+        if any_dead {
+            self.prune_many_subs(header);
+        }
         let comp_slice: &[CompKey] = match computeds_heap.as_deref() {
             Some(v) => v,
             None => unsafe {
@@ -829,9 +863,6 @@ impl Runtime {
             self.run_comp(k);
         }
 
-        if any_dead {
-            self.prune_many_subs(header);
-        }
         drop(prop_guard);
         if self.state.get() == 0 {
             self.flush_effects();

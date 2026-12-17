@@ -373,6 +373,9 @@ where
     let comp = spawn_computation_key(move || {
         let _ = refetch_tick.get();
         let src = source();
+        if !life_alive(life_slot, life_gen) {
+            return;
+        }
         if skip_initial {
             skip_initial = false;
             return;
@@ -389,6 +392,9 @@ where
             return;
         }
         untrack(|| state.set_always(ResourceState::Loading));
+        if !life_alive(life_slot, life_gen) || version.get_untracked() != next_ver {
+            return;
+        }
         let setter = ResourceSetter {
             state,
             version,
