@@ -244,6 +244,9 @@ def islands(page, dist):
         retry.route("**/chunks/lazy_counter.wasm", fail_first)
         try:
             retry.goto(url + "/islands")
+            expect(
+                retry.locator('lumivy-island[data-island="counter"]').first
+            ).to_have_attribute("data-hydrated", "")
             retry_first = retry.locator('lumivy-island[data-island="slow-counter"]')
             retry_first.get_by_role("button").click()
             for _ in range(100):

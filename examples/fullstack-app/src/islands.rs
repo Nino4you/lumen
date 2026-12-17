@@ -43,7 +43,7 @@ pub fn lazy_counter(start: i64) -> View {
     };
     let n = resumable_signal(initial);
     view! {
-        <button class="island-counter lazy" data-lazy="1" on:click={move || n.update(|v| *v += 2)}>
+        <button class="island-counter" on:click={move || n.update(|v| *v += 2)}>
             "Zähler: " {n}
         </button>
     }

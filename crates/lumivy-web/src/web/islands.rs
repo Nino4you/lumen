@@ -100,6 +100,7 @@ export function li_fail(i) {
     if (!el) return;
     PENDING[i] = null;
     delete el.__lumivyIsland;
+    if (!el.isConnected) return;
     // Interaction islands retry on the next input event; other strategies
     // can be picked up again by rescan_islands.
     if (el.getAttribute('data-hydrate') === 'interaction') {
