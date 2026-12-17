@@ -68,7 +68,7 @@ let routes = Routes::new().lazy_route(
 );
 let router = routes.router_at("/report");
 let page = routes_view(&router, &routes);
-assert_eq!(render_to_string(&page), "<h1>Bericht</h1>");
+assert_eq!(render_to_string(&page), "<lumivy-route data-lumivy-preload=\"report\" style=\"display:contents\"><h1>Bericht</h1></lumivy-route>");
 assert!(render_to_string(&link(&router, "/report", "Bericht"))
     .contains(r#"data-lumivy-preload="report""#));
 ```

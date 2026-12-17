@@ -331,7 +331,7 @@ mod wasm_facade {
         row: impl Fn(usize, &T) -> View + 'static,
     ) -> View {
         __hooks::enable_element();
-        __hooks::enable_dyn_view();
+        __hooks::enable_keyed_list();
         lumivy_view::virtual_list(
             items,
             scroll_offset,
@@ -395,7 +395,8 @@ macro_rules! assert_updates {
 
 #[cfg(target_arch = "wasm32")]
 pub use lumivy_web::{
-    __hydrate_app_lazy as hydrate_app, __mount_app_lazy as mount_app, node_ref_focus,
+    __hydrate_app_lazy as hydrate_app, __mount_app_lazy as mount_app, hydrate_app_auto,
+    node_ref_focus,
 };
 #[cfg(all(target_arch = "wasm32", feature = "web-sys"))]
 pub use lumivy_web::{__hydrate_lazy as hydrate, __mount_lazy as mount, node_ref_element};

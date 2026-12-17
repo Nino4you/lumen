@@ -49,25 +49,32 @@ struct LifeEntry {
     alive: bool,
 }
 
+struct LifeTable {
+    entries: Vec<LifeEntry>,
+    free: Vec<u32>,
+}
+
 crate::__local_storage! {
-    static LIVES: RefCell<Vec<LifeEntry>> = const { RefCell::new(Vec::new()) };
+    static LIVES: RefCell<LifeTable> = const {
+        RefCell::new(LifeTable {
+            entries: Vec::new(),
+            free: Vec::new(),
+        })
+    };
 }
 
 fn alloc_life() -> (u32, u32) {
     LIVES
         .try_with(|table| {
-            let mut entries = table.borrow_mut();
-            if let Some((idx, entry)) = entries
-                .iter_mut()
-                .enumerate()
-                .find(|(_, entry)| !entry.alive)
-            {
+            let mut table = table.borrow_mut();
+            if let Some(idx) = table.free.pop() {
+                let entry = &mut table.entries[idx as usize];
                 entry.generation = entry.generation.wrapping_add(1).max(1);
                 entry.alive = true;
-                (idx as u32, entry.generation)
+                (idx, entry.generation)
             } else {
-                let idx = entries.len() as u32;
-                entries.push(LifeEntry {
+                let idx = table.entries.len() as u32;
+                table.entries.push(LifeEntry {
                     generation: 1,
                     alive: true,
                 });
@@ -79,10 +86,11 @@ fn alloc_life() -> (u32, u32) {
 
 fn mark_life_dead(slot: u32, generation: u32) {
     let _ = LIVES.try_with(|table| {
-        let mut entries = table.borrow_mut();
-        if let Some(entry) = entries.get_mut(slot as usize) {
-            if entry.generation == generation {
+        let mut table = table.borrow_mut();
+        if let Some(entry) = table.entries.get_mut(slot as usize) {
+            if entry.generation == generation && entry.alive {
                 entry.alive = false;
+                table.free.push(slot);
             }
         }
     });
@@ -91,8 +99,9 @@ fn mark_life_dead(slot: u32, generation: u32) {
 fn life_alive(slot: u32, generation: u32) -> bool {
     LIVES
         .try_with(|table| {
-            let entries = table.borrow();
-            entries
+            let table = table.borrow();
+            table
+                .entries
                 .get(slot as usize)
                 .is_some_and(|entry| entry.alive && entry.generation == generation)
         })
@@ -155,6 +164,10 @@ impl<T: 'static, E: 'static> ResourceSetter<T, E> {
             return;
         }
         disarm_cancel(self.state_key, self.my_version);
+        if self.is_stale() {
+            untrack(|| cancel());
+            return;
+        }
         let mut cb: Option<CancelFn> = Some(Box::new(cancel));
         let stored = CANCELS
             .try_with(|slot| {
@@ -183,18 +196,26 @@ impl<T: 'static, E: 'static> ResourceSetter<T, E> {
 
     /// Transition the resource to [`ResourceState::Ready`] if this request is still current.
     pub fn resolve(&self, value: T) {
-        if !self.is_stale() {
-            disarm_cancel(self.state_key, self.my_version);
-            self.state.set_always(ResourceState::Ready(value));
+        if self.is_stale() {
+            return;
         }
+        disarm_cancel(self.state_key, self.my_version);
+        if self.is_stale() {
+            return;
+        }
+        self.state.set_always(ResourceState::Ready(value));
     }
 
     /// Transition the resource to [`ResourceState::Error`] if this request is still current.
     pub fn reject(&self, err: E) {
-        if !self.is_stale() {
-            disarm_cancel(self.state_key, self.my_version);
-            self.state.set_always(ResourceState::Error(err));
+        if self.is_stale() {
+            return;
         }
+        disarm_cancel(self.state_key, self.my_version);
+        if self.is_stale() {
+            return;
+        }
+        self.state.set_always(ResourceState::Error(err));
     }
 }
 
@@ -205,6 +226,8 @@ pub struct Resource<T, E = String> {
     refetch_tick: Signal<u64>,
     version: Signal<u64>,
     state_key: usize,
+    life_slot: u32,
+    life_gen: u32,
     comp: CompKey,
 }
 
@@ -238,22 +261,35 @@ impl<T: 'static, E: 'static> Resource<T, E> {
 
     /// Trigger a manual reload using the current source value.
     pub fn refetch(&self) {
-        self.refetch_tick.update(|n| *n = n.wrapping_add(1));
+        if life_alive(self.life_slot, self.life_gen) {
+            self.refetch_tick.update(|n| *n = n.wrapping_add(1));
+        }
     }
 
     /// Optimistically set a ready value and invalidate any in-flight fetches.
     pub fn set(&self, value: T) {
+        if !life_alive(self.life_slot, self.life_gen) {
+            return;
+        }
         self.version.update(|v| *v = v.wrapping_add(1));
+        let expected = self.version.get_untracked();
         cancel_resource(self.state_key);
+        if !life_alive(self.life_slot, self.life_gen) || self.version.get_untracked() != expected {
+            return;
+        }
         self.state.set_always(ResourceState::Ready(value));
     }
 
     /// Stop watching the source, cancel any in-flight fetch, and drop the
     /// underlying computation.
     pub fn dispose(&self) {
+        if !life_alive(self.life_slot, self.life_gen) {
+            return;
+        }
         self.version.update(|v| *v = v.wrapping_add(1));
         dispose_comp_key(self.comp);
         cancel_resource(self.state_key);
+        mark_life_dead(self.life_slot, self.life_gen);
     }
 }
 
@@ -348,8 +384,11 @@ where
                 next_ver = *v;
             });
             cancel_resource(state_key);
-            state.set_always(ResourceState::Loading);
         });
+        if !life_alive(life_slot, life_gen) || version.get_untracked() != next_ver {
+            return;
+        }
+        untrack(|| state.set_always(ResourceState::Loading));
         let setter = ResourceSetter {
             state,
             version,
@@ -366,6 +405,8 @@ where
         refetch_tick,
         version,
         state_key,
+        life_slot,
+        life_gen,
         comp,
     }
 }

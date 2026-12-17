@@ -60,7 +60,7 @@ let routes = Routes::new().lazy_route(
     || view! { <p>"Lade..."</p> },
 );
 let router = routes.router_at("/report");
-assert_eq!(render_to_string(&routes_view(&router, &routes)), "<h1>Bericht</h1>");
+assert_eq!(render_to_string(&routes_view(&router, &routes)), "<lumivy-route data-lumivy-preload=\"report\" style=\"display:contents\"><h1>Bericht</h1></lumivy-route>");
 ```
 
 ## Nested Routes & Layouts

@@ -36,7 +36,7 @@ fn mount(path: String, ssr: lumivy::SsrData) {
         .and_then(|root| root.first_element_child())
         .is_some();
     let mounted = if has_html {
-        lumivy::hydrate_app("app", build)
+        lumivy::hydrate_app_auto("app", build)
     } else {
         lumivy::mount_app("app", build)
     };

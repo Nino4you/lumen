@@ -207,7 +207,13 @@ pub fn current_scope() -> Option<Scope> {
 /// scope first, then the running effect's per-run scope (created if needed).
 pub(crate) fn resolved_owner_scope() -> Option<Scope> {
     crate::runtime::RT
-        .try_with(|rt| rt.resolve_owner_scope().map(|key| Scope { key }))
+        .try_with(|rt| {
+            let key = rt.resolve_owner_scope().or_else(|| {
+                let ssr = rt.ssr_scope.get();
+                (ssr != NONE_KEY && rt.is_scope_alive(ssr)).then_some(ssr)
+            })?;
+            Some(Scope { key })
+        })
         .ok()
         .flatten()
 }

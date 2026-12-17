@@ -23,7 +23,7 @@ fn facade_exposes_lazy_view_preload_chunk_and_lazy_routes() {
     let router = routes.router_at("/report");
     assert_eq!(
         render_to_string(&routes_view(&router, &routes)),
-        "<h1>Bericht</h1>"
+        "<lumivy-route data-lumivy-preload=\"report\" style=\"display:contents\"><h1>Bericht</h1></lumivy-route>"
     );
     assert!(render_to_string(&link(&router, "/report", "Bericht"))
         .contains(r#"data-lumivy-preload="report""#));

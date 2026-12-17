@@ -86,3 +86,53 @@ fn nested_resource_is_disposed_with_its_effect_run_scope() {
     assert!(second.is_stale());
     assert_eq!(cancels.get(), 2);
 }
+
+#[test]
+fn resource_created_in_ssr_fetcher_is_invalidated_on_scope_dispose() {
+    let inner: Rc<std::cell::RefCell<Option<ResourceSetter<i64, ()>>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let slot = Rc::clone(&inner);
+    with_ssr_scope(|| {
+        let _outer = create_resource(
+            || (),
+            move |_, setter: ResourceSetter<i64, ()>| {
+                setter.resolve(1);
+                let slot = Rc::clone(&slot);
+                let _inner = create_resource(
+                    move || (),
+                    move |_, inner_setter: ResourceSetter<i64, ()>| {
+                        *slot.borrow_mut() = Some(inner_setter);
+                    },
+                );
+            },
+        );
+    });
+    let setter = inner.borrow().unwrap();
+    assert!(setter.is_stale());
+    setter.resolve(10);
+    setter.reject(());
+    let ran = Rc::new(Cell::new(false));
+    let ran_cb = Rc::clone(&ran);
+    setter.on_cancel(move || ran_cb.set(true));
+    assert!(ran.get());
+}
+
+#[test]
+fn cancel_callback_disposing_owner_stops_superseded_fetch() {
+    use lumivy_core::Scope;
+
+    let scope = Scope::new();
+    let source = signal(1i64);
+    let res = scope.run(|| {
+        create_resource(
+            move || source.get(),
+            move |_, setter: ResourceSetter<i64, ()>| {
+                setter.on_cancel(move || scope.dispose_all());
+            },
+        )
+    });
+    source.set(2);
+    res.set(5);
+    res.refetch();
+    res.dispose();
+}

@@ -2,11 +2,10 @@
 //! those rows, leaving layout styling to the application.
 
 use crate::builder::el;
-use crate::control::keyed_list;
+use crate::control::for_each;
 use crate::fragment;
 use crate::view::View;
-use lumivy_core::{effect, signal, Signal};
-use std::cell::Cell;
+use lumivy_core::{computed, Signal};
 use std::rc::Rc;
 
 /// Visible slice of a fixed-row-height list and the spacer heights around it.
@@ -93,39 +92,27 @@ pub fn virtual_list<T: 'static>(
 ) -> View {
     let items: Rc<Vec<T>> = Rc::new(items.into_iter().collect());
     let items_len = items.len();
-    let indices: Rc<Vec<Signal<usize>>> = Rc::new((0..items_len).map(signal).collect());
-    let visible: Signal<Vec<Signal<usize>>> = signal(Vec::new());
-    let before_style = signal(String::from("height:0px"));
-    let after_style = signal(String::from("height:0px"));
-    let last_range = Cell::new(None);
-    let sync = {
-        let indices = Rc::clone(&indices);
-        move || {
-            let range = virtual_range(
-                items_len,
-                row_height,
-                viewport_height,
-                scroll_offset.get(),
-                overscan,
-            );
-            if last_range.get() == Some(range) {
-                return;
-            }
-            last_range.set(Some(range));
-            before_style.set(format!("height:{}px", range.before_px));
-            after_style.set(format!("height:{}px", range.after_px));
-            visible.set_always(indices[range.start..range.end].to_vec());
-        }
-    };
-    std::mem::forget(effect(sync));
+    let range = computed(move || {
+        virtual_range(
+            items_len,
+            row_height,
+            viewport_height,
+            scroll_offset.get(),
+            overscan,
+        )
+    });
+    let before_style = computed(move || format!("height:{}px", range.get().before_px)).as_signal();
+    let after_style = computed(move || format!("height:{}px", range.get().after_px)).as_signal();
+    let visible = computed(move || {
+        let range = range.get();
+        (range.start..range.end).collect::<Vec<usize>>()
+    })
+    .as_signal();
     let row = Rc::new(row);
-    let rows = keyed_list(
+    let rows = for_each(
         visible,
         |index: &usize| *index,
-        move |index: Signal<usize>| {
-            let i = index.get_untracked();
-            (row)(i, &items[i])
-        },
+        move |index: usize| (row)(index, &items[index]),
     );
     fragment(vec![
         el("div")

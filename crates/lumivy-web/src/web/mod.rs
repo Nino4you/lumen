@@ -408,6 +408,30 @@ pub(crate) fn attach<const REUSE: bool>(view: &View, container: &web_sys::Elemen
 
 pub(crate) fn attach_app<const REUSE: bool>(
     id: &str,
+    build: impl FnOnce() -> View,
+) -> Result<Mount, String> {
+    let Some(container) = bridge::by_id(id) else {
+        return Err(lumivy_core::__concat_string(&[
+            "Lumivy could not find a root element with id '",
+            id,
+            "'",
+        ]));
+    };
+    let root = Mount::root();
+    let view = root.scope.run(build);
+    if REUSE {
+        attach_arena::<true>(&view, &container, root.scope);
+    } else {
+        attach_arena_owned(view, &container, root.scope);
+    }
+    #[cfg(feature = "lens")]
+    lens_overlay::install();
+    Ok(root)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn attach_app_auto(
+    id: &str,
     build: impl FnOnce() -> View + 'static,
 ) -> Result<Mount, String> {
     let Some(container) = bridge::by_id(id) else {
@@ -418,31 +442,34 @@ pub(crate) fn attach_app<const REUSE: bool>(
         ]));
     };
     #[cfg(feature = "split")]
-    if REUSE {
-        let chunks = split::route_chunks();
+    {
+        let chunks = split::route_chunks(id);
         if !chunks.is_empty() {
             let root = Mount::root();
             let scope = root.scope;
-            root.forget();
-            stream::spawn_local(async move {
-                for chunk in chunks {
-                    let _ = split::wait_chunk(&chunk).await;
+            let task = stream::spawn_local(async move {
+                if let Err(error) = split::wait_chunks(&chunks).await {
+                    split::throw_later(&lumivy_core::__concat_string(&["Lumivy: ", &error]));
+                    return;
+                }
+                if scope.is_disposed() {
+                    return;
                 }
                 let view = scope.run(build);
+                if scope.is_disposed() {
+                    return;
+                }
                 attach_arena::<true>(&view, &container, scope);
                 #[cfg(feature = "lens")]
                 lens_overlay::install();
             });
-            return Ok(Mount { scope });
+            scope.on_cleanup(move || task.abort());
+            return Ok(root);
         }
     }
     let root = Mount::root();
     let view = root.scope.run(build);
-    if REUSE {
-        attach_arena::<true>(&view, &container, root.scope);
-    } else {
-        attach_arena_owned(view, &container, root.scope);
-    }
+    attach_arena::<true>(&view, &container, root.scope);
     #[cfg(feature = "lens")]
     lens_overlay::install();
     Ok(root)

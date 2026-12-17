@@ -174,10 +174,12 @@ export function ls_chunk_wait(chunk, exports, table) {
     });
     return id;
 }
-export function ls_route_chunks() {
+export function ls_route_chunks(rootId) {
+    const root = document.getElementById(rootId);
+    if (!root) return '';
     const out = [];
     const seen = new Set();
-    for (const el of document.querySelectorAll('lumivy-route[data-lumivy-preload]')) {
+    for (const el of root.querySelectorAll('lumivy-route[data-lumivy-preload]')) {
         const c = el.getAttribute('data-lumivy-preload');
         if (c && !seen.has(c)) { seen.add(c); out.push(c); }
     }
@@ -195,7 +197,7 @@ extern "C" {
     fn ls_preload(chunk: &str, exports: JsValue, table: JsValue);
     fn ls_watch_preload(exports: JsValue, table: JsValue);
     fn ls_chunk_wait(chunk: &str, exports: JsValue, table: JsValue) -> u32;
-    fn ls_route_chunks() -> String;
+    fn ls_route_chunks(root_id: &str) -> String;
     fn ls_throw_later(msg: &str);
 }
 
@@ -256,7 +258,7 @@ pub fn watch_preload() {
     ls_watch_preload(wasm_bindgen::exports(), wasm_bindgen::function_table());
 }
 
-pub fn wait_chunk(chunk: &str) -> impl Future<Output = Result<(), String>> {
+fn start_chunk_wait(chunk: &str) -> ChunkWait {
     let id = ls_chunk_wait(
         chunk,
         wasm_bindgen::exports(),
@@ -265,12 +267,29 @@ pub fn wait_chunk(chunk: &str) -> impl Future<Output = Result<(), String>> {
     ChunkWait { id }
 }
 
-pub fn route_chunks() -> Vec<String> {
-    ls_route_chunks()
+pub fn wait_chunk(chunk: &str) -> impl Future<Output = Result<(), String>> {
+    start_chunk_wait(chunk)
+}
+
+/// Start all chunk loads at once and wait until every one is ready.
+pub(crate) async fn wait_chunks(chunks: &[String]) -> Result<(), String> {
+    let waits: Vec<ChunkWait> = chunks.iter().map(|chunk| start_chunk_wait(chunk)).collect();
+    for wait in waits {
+        wait.await?;
+    }
+    Ok(())
+}
+
+pub(crate) fn route_chunks(root_id: &str) -> Vec<String> {
+    ls_route_chunks(root_id)
         .split('\n')
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+pub(crate) fn throw_later(msg: &str) {
+    ls_throw_later(msg);
 }
 
 struct ChunkWait {
