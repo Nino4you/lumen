@@ -58,8 +58,9 @@ pub fn resumable_signal<T: Transfer + 'static>(initial: T) -> Signal<T> {
 fn take_resumed<T: Transfer>() -> Option<T> {
     RESTORE.with(|slot| {
         let state = slot.borrow().clone()?;
+        let inner_rc = state.inner.as_ref()?;
         let raw = {
-            let mut inner = state.inner.borrow_mut();
+            let mut inner = inner_rc.borrow_mut();
             if inner.next >= inner.values.len() {
                 return None;
             }
@@ -79,9 +80,10 @@ struct CaptureGuard {
 impl Drop for CaptureGuard {
     fn drop(&mut self) {
         if self.armed {
-            CAPTURE.with(|frames| {
-                frames.borrow_mut().pop();
-            });
+            // Drop serializer closures after releasing the CAPTURE borrow so a
+            // signal's destructor may call back into the runtime.
+            let entries = CAPTURE.with(|frames| frames.borrow_mut().pop());
+            drop(entries);
         }
     }
 }
@@ -126,19 +128,14 @@ struct ResumeInner {
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct __ResumeState {
-    inner: Rc<RefCell<ResumeInner>>,
+    inner: Option<Rc<RefCell<ResumeInner>>>,
 }
 
 impl __ResumeState {
     /// A state that restores nothing; blocks an outer restore context.
     #[doc(hidden)]
     pub fn empty() -> Self {
-        Self {
-            inner: Rc::new(RefCell::new(ResumeInner {
-                values: Vec::new(),
-                next: 0,
-            })),
-        }
+        Self { inner: None }
     }
 
     /// Parse a `data-state` array. Returns `None` for malformed state.
@@ -146,7 +143,7 @@ impl __ResumeState {
     pub fn from_json(json: &str) -> Option<Self> {
         let values = Vec::<String>::from_transfer(json)?;
         Some(Self {
-            inner: Rc::new(RefCell::new(ResumeInner { values, next: 0 })),
+            inner: Some(Rc::new(RefCell::new(ResumeInner { values, next: 0 }))),
         })
     }
 

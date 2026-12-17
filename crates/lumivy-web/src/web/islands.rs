@@ -115,17 +115,14 @@ const LOADING: u32 = 2;
 struct InScope {
     scope: Scope,
     fut: LazyView,
-    state: Option<__ResumeState>,
+    state: __ResumeState,
 }
 
 impl Future for InScope {
     type Output = View;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<View> {
         let InScope { scope, fut, state } = self.get_mut();
-        match state {
-            Some(state) => scope.run(|| state.run(|| fut.as_mut().poll(cx))),
-            None => scope.run(|| fut.as_mut().poll(cx)),
-        }
+        scope.run(|| state.run(|| fut.as_mut().poll(cx)))
     }
 }
 
@@ -243,17 +240,19 @@ fn hydrate_one(i: u32) -> u32 {
     let props = props.as_deref().unwrap_or("null");
     let state = match li_attr(&el, "data-state") {
         Some(json) => match __ResumeState::from_json(&json) {
-            Some(state) => Some(state),
+            Some(state) => state,
             None => {
                 li_warn(&lumivy_core::__concat_string(&[
                     "Lumivy: island '",
                     &name,
                     "' has malformed data-state, starting from initial signals",
                 ]));
-                Some(__ResumeState::empty())
+                __ResumeState::empty()
             }
         },
-        None => None,
+        // No state still installs an empty context so an outer island's
+        // cursor can never be consumed by a nested marker.
+        None => __ResumeState::empty(),
     };
     let build = REGISTRY.with(|r| {
         r.borrow()
@@ -281,10 +280,7 @@ fn hydrate_one(i: u32) -> u32 {
     };
     match build {
         IslandFn::Now(f) => {
-            let view = root.scope.run(|| match &state {
-                Some(state) => state.run(|| f(props)),
-                None => f(props),
-            });
+            let view = root.scope.run(|| state.run(|| f(props)));
             let Some(view) = view else {
                 return bad_props();
             };
@@ -292,10 +288,7 @@ fn hydrate_one(i: u32) -> u32 {
             HYDRATED
         }
         IslandFn::Later(f) => {
-            let fut = root.scope.run(|| match &state {
-                Some(state) => state.run(|| f(props)),
-                None => f(props),
-            });
+            let fut = root.scope.run(|| state.run(|| f(props)));
             let Some(fut) = fut else {
                 return bad_props();
             };

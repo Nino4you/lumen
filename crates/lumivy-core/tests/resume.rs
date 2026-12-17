@@ -2,8 +2,33 @@
 
 use lumivy_core::{
     __ResumeState, __with_resume_capture, __with_resume_state, resumable_signal, signal,
-    with_ssr_scope, Scope,
+    with_ssr_scope, Scope, Transfer,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static NOISY_DROPPED: AtomicBool = AtomicBool::new(false);
+
+struct Noisy;
+
+impl Transfer for Noisy {
+    fn write_json(&self, out: &mut String) {
+        ().write_json(out);
+    }
+    fn read_json(r: &mut lumivy_core::transfer::JsonReader<'_>) -> Option<Self> {
+        <() as Transfer>::read_json(r)?;
+        Some(Noisy)
+    }
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        NOISY_DROPPED.store(true, Ordering::SeqCst);
+        // Must not panic while the capture frame is borrowed.
+        with_ssr_scope(|| {
+            let _ = resumable_signal(0i64);
+        });
+    }
+}
 
 #[test]
 fn capture_serializes_resumable_signals_and_skips_plain_ones() {
@@ -59,6 +84,37 @@ fn restore_falls_back_to_initial_on_missing_or_bad_values() {
     });
     assert_eq!(a, 1);
     assert_eq!(b, "fallback");
+}
+
+#[test]
+fn empty_state_blocks_outer_restore_context() {
+    let outer = __ResumeState::from_json(r#"["7","9"]"#).expect("outer state");
+    let (a, inner, b) = outer.run(|| {
+        let a = resumable_signal(0i64);
+        let inner = __ResumeState::empty().run(|| resumable_signal(5i64).get());
+        let b = resumable_signal(0i64);
+        (a.get(), inner, b.get())
+    });
+    assert_eq!((a, inner, b), (7, 5, 9));
+}
+
+#[test]
+fn capture_unwind_drops_detached_signal_destructors_safely() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    NOISY_DROPPED.store(false, Ordering::SeqCst);
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let _ = __with_resume_capture(|| {
+            let scope = Scope::new();
+            scope.run(|| {
+                let _ = resumable_signal(Noisy);
+                scope.dispose_all();
+                panic!("abort capture");
+            });
+        });
+    }));
+    assert!(result.is_err());
+    assert!(NOISY_DROPPED.load(Ordering::SeqCst));
 }
 
 #[test]
