@@ -42,6 +42,7 @@ Defined in `crates/lumivy-core/src/resource.rs` (runtime-agnostic so it works in
 - `create_resource(source, fetcher) -> Resource<T, E>`
   - `source: impl Fn() -> S + 'static` runs tracked; whenever dependencies read in `source` change (or `res.refetch()` is called), `state` transitions to `ResourceState::Loading` and `fetcher(src, setter)` runs untracked with a version-stamped `ResourceSetter<T, E>`.
   - `ResourceSetter::resolve(val)` / `reject(err)` check `!setter.is_stale()` so out-of-order completions from older requests never overwrite newer state.
+- `ResourceSetter::on_cancel(cancel)` registers a cleanup for the current fetch, such as aborting its `TaskHandle`. It runs when a newer fetch, `refetch`, `set`, `dispose` or owning-scope disposal supersedes the request, or immediately if the setter is already stale; `resolve`/`reject` disarm it.
 - Accessors on `Resource<T, E>` (`Copy`):
   - `state()`, `with_state(...)`, `loading()`, `ready() -> Option<T>`, `error() -> Option<E>`, `signal()`
   - `refetch()`, `set(val)` (optimistic write, bumps version so in-flight fetches become stale), `dispose()`

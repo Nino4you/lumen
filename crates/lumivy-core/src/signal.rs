@@ -126,6 +126,10 @@ impl<T> Clone for Signal<T> {
 }
 
 impl<T> Signal<T> {
+    pub(crate) fn __identity(&self) -> usize {
+        self.ptr as usize
+    }
+
     /// Keep the allocation alive if its owner scope is disposed before `unpin`.
     #[inline]
     pub(crate) fn pin(&self) {

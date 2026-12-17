@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scope (effects, listeners, cleanups) and cancels a pending lazy load
   instead of leaking the mount until page unload. See `docs/islands.md`.
 
+- Scoped, cancellable resources: `ResourceSetter::on_cancel` registers a per-fetch cleanup callback that runs when a newer fetch, `refetch`, `set`, `dispose` or scope disposal supersedes the request (and immediately if the setter is already stale). `resolve`/`reject` disarm it. Dropping a browser `fetch_text` future or aborting its `TaskHandle` now aborts the HTTP request with `AbortController`.
+
 - CI runs Miri for `lumivy-core` in its own nightly job and runs
   informational `cargo-semver-checks` for the public `lumivy` API against
   the `v0.3.0` tag. The task scheduler now stores its callback in an

@@ -8,19 +8,28 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = "
 let CB = null;
+const ABORT = new Map();
 export function lf_init(cb) { CB = cb; }
 export function lf_fetch(id, method, url, body, ctype) {
     const init = { method, credentials: 'same-origin', headers: {} };
     if (body !== undefined) { init.body = body; init.headers['content-type'] = ctype; }
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    if (ac) { if (typeof ac.signal !== 'undefined') init.signal = ac.signal; ABORT.set(id, ac); }
+    const done = (status, text) => { ABORT.delete(id); CB(id, status, text); };
     fetch(url, init).then(
-        (r) => r.text().then((t) => CB(id, r.status, t), (e) => CB(id, 0, String(e))),
-        (e) => CB(id, 0, String(e)),
+        (r) => r.text().then((t) => done(r.status, t), (e) => done(0, String(e))),
+        (e) => done(0, String(e)),
     );
+}
+export function lf_abort(id) {
+    const ac = ABORT.get(id);
+    if (ac) { ABORT.delete(id); ac.abort(); }
 }
 ")]
 extern "C" {
     fn lf_init(cb: &JsValue);
     fn lf_fetch(id: u32, method: &str, url: &str, body: Option<String>, ctype: &str);
+    fn lf_abort(id: u32);
 }
 
 #[derive(Default)]
@@ -139,6 +148,7 @@ impl Drop for FetchFuture {
                 slot.result = None;
             }
         });
+        lf_abort(self.id);
     }
 }
 

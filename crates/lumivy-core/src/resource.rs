@@ -1,6 +1,7 @@
 //! Asynchronous / deferred resource loading with stale-write protection.
 
 use crate::{dispose_comp_key, signal, spawn_computation_key, untrack, CompKey, Signal};
+use std::cell::RefCell;
 
 /// State of an async or deferred [`Resource`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +17,7 @@ pub enum ResourceState<T, E = String> {
 pub struct ResourceSetter<T, E = String> {
     state: Signal<ResourceState<T, E>>,
     version: Signal<u64>,
+    state_key: usize,
     my_version: u64,
 }
 
@@ -28,7 +30,91 @@ impl<T, E> Clone for ResourceSetter<T, E> {
     }
 }
 
+type CancelFn = Box<dyn FnOnce()>;
+
+struct CancelEntry {
+    key: usize,
+    version: u64,
+    cancel: Option<CancelFn>,
+}
+
+crate::__local_storage! {
+    static CANCELS: RefCell<Vec<CancelEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+fn cancel_resource(key: usize) {
+    let callbacks: Vec<CancelFn> = CANCELS
+        .try_with(|slot| {
+            let mut entries = slot.borrow_mut();
+            let mut callbacks = Vec::new();
+            entries.retain_mut(|entry| {
+                if entry.key == key {
+                    if let Some(cb) = entry.cancel.take() {
+                        callbacks.push(cb);
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            callbacks
+        })
+        .unwrap_or_default();
+    for cb in callbacks {
+        cb();
+    }
+}
+
+fn disarm_cancel(key: usize, version: u64) {
+    let old = CANCELS
+        .try_with(|slot| {
+            let mut entries = slot.borrow_mut();
+            let mut old = None;
+            entries.retain_mut(|entry| {
+                if entry.key == key && entry.version == version {
+                    old = entry.cancel.take();
+                    false
+                } else {
+                    true
+                }
+            });
+            old
+        })
+        .ok()
+        .flatten();
+    drop(old);
+}
+
 impl<T: 'static, E: 'static> ResourceSetter<T, E> {
+    /// Register a callback that runs if this fetch is superseded by a newer
+    /// fetch, invalidated by [`Resource::set`] or [`Resource::dispose`], or
+    /// its owning scope is disposed before [`resolve`](Self::resolve) or
+    /// [`reject`](Self::reject). Use it to abort the underlying work, for
+    /// example `let task = spawn_local(...); setter.on_cancel(move || task.abort());`.
+    /// If the fetch is already stale, the callback runs immediately.
+    pub fn on_cancel(self, cancel: impl FnOnce() + 'static) {
+        if self.is_stale() {
+            cancel();
+            return;
+        }
+        disarm_cancel(self.state_key, self.my_version);
+        let mut cb: Option<CancelFn> = Some(Box::new(cancel));
+        let stored = CANCELS
+            .try_with(|slot| {
+                slot.borrow_mut().push(CancelEntry {
+                    key: self.state_key,
+                    version: self.my_version,
+                    cancel: cb.take(),
+                });
+            })
+            .is_ok();
+        if !stored {
+            if let Some(cb) = cb {
+                cb();
+            }
+        }
+    }
+
     /// Returns `true` if a newer fetch or optimistic write has superseded this request.
     #[inline]
     pub fn is_stale(&self) -> bool {
@@ -38,6 +124,7 @@ impl<T: 'static, E: 'static> ResourceSetter<T, E> {
     /// Transition the resource to [`ResourceState::Ready`] if this request is still current.
     pub fn resolve(&self, value: T) {
         if !self.is_stale() {
+            disarm_cancel(self.state_key, self.my_version);
             self.state.set_always(ResourceState::Ready(value));
         }
     }
@@ -45,6 +132,7 @@ impl<T: 'static, E: 'static> ResourceSetter<T, E> {
     /// Transition the resource to [`ResourceState::Error`] if this request is still current.
     pub fn reject(&self, err: E) {
         if !self.is_stale() {
+            disarm_cancel(self.state_key, self.my_version);
             self.state.set_always(ResourceState::Error(err));
         }
     }
@@ -56,6 +144,7 @@ pub struct Resource<T, E = String> {
     state: Signal<ResourceState<T, E>>,
     refetch_tick: Signal<u64>,
     version: Signal<u64>,
+    state_key: usize,
     comp: CompKey,
 }
 
@@ -94,12 +183,15 @@ impl<T: 'static, E: 'static> Resource<T, E> {
 
     /// Optimistically set a ready value and invalidate any in-flight fetches.
     pub fn set(&self, value: T) {
+        cancel_resource(self.state_key);
         self.version.update(|v| *v = v.wrapping_add(1));
         self.state.set_always(ResourceState::Ready(value));
     }
 
-    /// Stop watching the source and drop the underlying computation.
+    /// Stop watching the source, cancel any in-flight fetch, and drop the
+    /// underlying computation.
     pub fn dispose(&self) {
+        cancel_resource(self.state_key);
         dispose_comp_key(self.comp);
     }
 }
@@ -169,6 +261,10 @@ where
     let state = signal(init_state);
     let refetch_tick = signal(0u64);
     let version = signal(0u64);
+    let state_key = state.__identity();
+    if let Some(scope) = crate::current_scope() {
+        scope.on_cleanup(move || cancel_resource(state_key));
+    }
     let mut skip_initial = has_initial;
 
     let comp = spawn_computation_key(move || {
@@ -178,6 +274,7 @@ where
             skip_initial = false;
             return;
         }
+        cancel_resource(state_key);
         let mut next_ver = 0u64;
         untrack(|| {
             version.update(|v| {
@@ -189,6 +286,7 @@ where
         let setter = ResourceSetter {
             state,
             version,
+            state_key,
             my_version: next_ver,
         };
         untrack(|| fetcher(src, setter));
@@ -198,6 +296,7 @@ where
         state,
         refetch_tick,
         version,
+        state_key,
         comp,
     }
 }
